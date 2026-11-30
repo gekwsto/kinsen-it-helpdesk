@@ -315,11 +315,14 @@ async function main() {
     // acquireOrganizationSyncLock fails FAST (never blocks/waits) when the
     // singleton lock is already held — so under true concurrency, exactly
     // one of the two wins the lock and succeeds immediately, while the
-    // other gets a retryable "lock is held" failure (never lost/corrupted,
-    // never a duplicate) and would succeed on its NEXT attempt, same as
-    // any other transient contention this worker already retries through.
+    // other is handed back as "lock_deferred": returned to PENDING WITHOUT
+    // consuming an attempt (lock contention must never cost retry budget —
+    // see deferClaimForLockContention), never lost/corrupted, never a
+    // duplicate, and it succeeds on its NEXT claim.
     const raceOutcomes = [raceOutcome1, raceOutcome2];
-    check("10. Exactly one of the two concurrent attempts succeeds immediately; the other is a retryable lock-contention failure (never lost, never corrupted)", raceOutcomes.filter((o) => o === "succeeded").length === 1 && raceOutcomes.filter((o) => o === "retrying").length === 1, `${raceOutcome1} / ${raceOutcome2}`);
+    check("10. Exactly one of the two concurrent attempts succeeds immediately; the other is deferred for lock contention (never lost, never corrupted)", raceOutcomes.filter((o) => o === "succeeded").length === 1 && raceOutcomes.filter((o) => o === "lock_deferred").length === 1, `${raceOutcome1} / ${raceOutcome2}`);
+    const deferredRow = await attempt(raceOutcome1 === "lock_deferred" ? userRace1 : userRace2);
+    check("10. The deferred attempt consumed NO retry budget and is PENDING again", deferredRow.status === "PENDING" && deferredRow.attemptCount === (raceOutcome1 === "lock_deferred" ? raceRow1 : raceRow2).attemptCount, JSON.stringify(deferredRow));
     const createdRace = await prisma.department.findMany({ where: { companyId: companyA.id, normalizedName: normalizeDepartmentName(deptNameRace) } });
     if (createdRace[0]) departmentIds.push(createdRace[0].id);
     check("10. Exactly ONE Department row was created for the race, never two", createdRace.length === 1, `found ${createdRace.length}`);
@@ -327,8 +330,8 @@ async function main() {
     // Drive the retrying one a second time — confirms it REUSES the
     // Department the winner already created, rather than being permanently
     // stuck or creating a second one on its own eventual success.
-    const retryingUser = raceOutcome1 === "retrying" ? userRace1 : userRace2;
-    const retryingUsername = raceOutcome1 === "retrying" ? "sgac-user-race1" : "sgac-user-race2";
+    const retryingUser = raceOutcome1 === "lock_deferred" ? userRace1 : userRace2;
+    const retryingUsername = raceOutcome1 === "lock_deferred" ? "sgac-user-race1" : "sgac-user-race2";
     const retryRow = await attempt(retryingUser);
     const retryToken = `token-${retryingUser}-${retryRow.attemptCount}-retry`;
     await prisma.sqlGeneralUserSyncAttempt.update({ where: { userId: retryingUser }, data: { status: "PROCESSING", claimedAt: new Date(), claimToken: retryToken } });

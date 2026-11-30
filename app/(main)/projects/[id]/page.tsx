@@ -47,6 +47,8 @@ export default async function ProjectDetailPage({
     include: {
       owner: { select: { id: true, name: true, email: true, image: true } },
       statusDefinition: { select: { id: true, label: true, color: true, isActive: true } },
+      // Project Parent: name only — never the Parent's other Projects.
+      parent: { select: { id: true, name: true } },
       // Request-origin Projects only (always empty for a manual one except
       // `owners`, which always mirrors the single `owner` above — see both
       // relations' own schema doc comments) — rendered in the Project
@@ -291,7 +293,8 @@ export default async function ProjectDetailPage({
   // should, per the invariant) so a People section is never left ownerless.
   const ownersToShow = project.owners.length > 0 ? project.owners : [project.owner];
 
-  const hasGeneralInfo = !!project.department || !!project.projectRequest;
+  // Always true now: Project Parent is shown for every Project (name or "Not linked").
+  const hasGeneralInfo = true;
   const hasTimeline =
     !!project.startDate ||
     !!project.endDate ||
@@ -391,6 +394,8 @@ export default async function ProjectDetailPage({
         isGoal={project.isGoal}
         canEditProject={canEditProject}
         canDeleteProject={canDeleteProject}
+        canLinkParent={canEditProject && !!project.projectRequestId}
+        currentParent={project.parent}
       />
 
       {/* Project Overview + Related Tickets (plus Success Target/Linked
@@ -429,11 +434,9 @@ export default async function ProjectDetailPage({
             {hasGeneralInfo && (
               <div className="space-y-2">
                 <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">General Information</p>
-                {/* Never more than 2 real fields here (Department, From Project
-                    Request) now that Expense Type moved into Financial
-                    Information below — sm:grid-cols-2 alone keeps this
-                    balanced instead of reserving an all-but-always-empty 3rd
-                    desktop column. */}
+                {/* Up to 3 fields (Department, Project Parent, From Project
+                    Request) — sm:grid-cols-2 wraps the third onto its own
+                    row, single column on mobile, as before. */}
                 <div className="grid gap-3 sm:grid-cols-2">
                   {project.department && (
                     <div>
@@ -441,6 +444,14 @@ export default async function ProjectDetailPage({
                       <p className="font-medium">{project.department.name}</p>
                     </div>
                   )}
+                  <div data-testid="project-parent-field">
+                    <p className="text-xs text-muted-foreground mb-1">Project Parent</p>
+                    {project.parent ? (
+                      <p className="font-medium">{project.parent.name}</p>
+                    ) : (
+                      <p className="text-muted-foreground">Not linked</p>
+                    )}
+                  </div>
                   {project.projectRequest && (
                     <div>
                       <p className="text-xs text-muted-foreground mb-1">From Project Request</p>

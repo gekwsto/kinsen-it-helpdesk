@@ -26,7 +26,7 @@
  * parallel mapping logic.
  */
 import { prisma } from "@/lib/prisma";
-import { AuthProvider, MembershipSource } from "@prisma/client";
+import { AuthProvider, MembershipSource, type Prisma } from "@prisma/client";
 import { getAppOnlyGraphAccessToken, GraphConfigurationError } from "@/lib/microsoft-graph";
 import { fetchWithGraphRetry } from "@/lib/microsoft-graph-retry";
 import { resolveDepartmentMemberships } from "@/lib/services/microsoft-mapping-service";
@@ -57,6 +57,9 @@ const GRAPH_USERS_SELECT = [
   "officeLocation",
   "employeeId",
   "employeeType",
+  // Hybrid accounts only (null for cloud-only) — read solely by the
+  // SQLGeneral "Synchronize Users" identity check; never written by this sync.
+  "onPremisesSamAccountName",
   // Deliberately NOT "manager" here — that's a navigation property, not a
   // plain field; Graph's application-permission `/users` list endpoint
   // can't bulk-expand it (the documented reason
@@ -93,6 +96,7 @@ export interface GraphDirectoryUser {
   officeLocation?: string | null;
   employeeId?: string | null;
   employeeType?: string | null;
+  onPremisesSamAccountName?: string | null;
 }
 
 interface GraphUsersPage {
@@ -310,6 +314,38 @@ interface DirectoryUserSyncResult {
  * `role`/`globalRoleSource` (untouched, see the module header) — purely the
  * plain organizational-placement FKs, same category as jobTitle.
  */
+/**
+ * The ONE shape of a brand-new Microsoft-linked User created from an Entra
+ * directory record — shared by this sync's create path and SQLGeneral
+ * "Synchronize Users" (sqlgeneral-user-directory-sync-service.ts), so both
+ * provision users identically: Entra identity fields + microsoftUserId
+ * (first Microsoft login then links by that oid / email, the existing
+ * mechanism), authProvider MICROSOFT, no password, and the configured
+ * Default Global Role (resolveDefaultGlobalRoleAssignment). `email` must
+ * already be normalized.
+ */
+export async function buildDirectoryUserCreateData(user: GraphDirectoryUser, email: string, companyId: string | null): Promise<Prisma.UserUncheckedCreateInput> {
+  const globalDefault = await resolveDefaultGlobalRoleAssignment();
+  return {
+    email,
+    name: user.displayName ?? null,
+    givenName: user.givenName ?? null,
+    surname: user.surname ?? null,
+    microsoftUserId: user.id,
+    authProvider: AuthProvider.MICROSOFT,
+    isActive: user.accountEnabled ?? true,
+    jobTitle: user.jobTitle ?? null,
+    employeeId: user.employeeId ?? null,
+    employeeType: user.employeeType ?? null,
+    entraAccountEnabled: user.accountEnabled ?? null,
+    entraUserType: user.userType ?? null,
+    organizationSyncedAt: new Date(),
+    companyId,
+    role: globalDefault.role,
+    customRoleId: globalDefault.customRoleId,
+  };
+}
+
 async function upsertOneDirectoryUser(
   user: GraphDirectoryUser,
   rawEmail: string,
@@ -394,26 +430,8 @@ async function upsertOneDirectoryUser(
     // tier that applies here; this resolves straight to the configured
     // Default Global Role (or the pre-existing role:USER/customRoleId:null
     // fallback when none is configured).
-    const globalDefault = await resolveDefaultGlobalRoleAssignment();
     const created = await prisma.user.create({
-      data: {
-        email,
-        name: user.displayName ?? null,
-        givenName: user.givenName ?? null,
-        surname: user.surname ?? null,
-        microsoftUserId: user.id,
-        authProvider: AuthProvider.MICROSOFT,
-        isActive: user.accountEnabled ?? true,
-        jobTitle: user.jobTitle ?? null,
-        employeeId: user.employeeId ?? null,
-        employeeType: user.employeeType ?? null,
-        entraAccountEnabled: user.accountEnabled ?? null,
-        entraUserType: user.userType ?? null,
-        organizationSyncedAt: new Date(),
-        companyId: placement.companyId,
-        role: globalDefault.role,
-        customRoleId: globalDefault.customRoleId,
-      },
+      data: await buildDirectoryUserCreateData(user, email, placement.companyId),
       select: { id: true, name: true },
     });
     console.log("[organization-directory-sync] user synced", { microsoftUserId: user.id, email, action: "created", company: placement.companyName, department: placement.departmentName });

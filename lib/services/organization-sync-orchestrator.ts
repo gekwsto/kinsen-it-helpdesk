@@ -33,24 +33,44 @@ const SINGLETON_LOCK_ID = "singleton";
  * concurrently against the same Department/Company rows, which is exactly
  * what this lock exists to prevent.
  */
-export async function acquireOrganizationSyncLock(runId: string): Promise<boolean> {
+export async function acquireOrganizationSyncLock(runId: string, options: { leaseMs?: number } = {}): Promise<boolean> {
   await prisma.organizationSyncLock.upsert({
     where: { id: SINGLETON_LOCK_ID },
     update: {},
     create: { id: SINGLETON_LOCK_ID },
   });
 
-  const staleThreshold = new Date(Date.now() - STALE_LOCK_TIMEOUT_MS);
-  await prisma.organizationSyncLock.updateMany({
-    where: { id: SINGLETON_LOCK_ID, isLocked: true, lockedAt: { lt: staleThreshold } },
-    data: { isLocked: false, lockedAt: null, runId: null },
-  });
-
+  // Per-owner lease (ownership-safe expiry): each holder declares how long
+  // its hold may last. Entra syncs keep the historical 30-minute default;
+  // short holders (SQLGeneral placement writes, "Synchronize Users" write
+  // chunks) pass a short lease, so a crashed short holder can never block
+  // an Entra sync for 30 minutes. Takeover is ONE atomic conditional update:
+  // it only matches a lock that is free or already EXPIRED at this instant,
+  // so a valid (unexpired / just-renewed) owner can never be displaced.
+  const now = new Date();
+  const legacyStaleThreshold = new Date(now.getTime() - STALE_LOCK_TIMEOUT_MS);
+  const leaseMs = options.leaseMs ?? STALE_LOCK_TIMEOUT_MS;
   const result = await prisma.organizationSyncLock.updateMany({
-    where: { id: SINGLETON_LOCK_ID, isLocked: false },
-    data: { isLocked: true, lockedAt: new Date(), runId },
+    where: {
+      id: SINGLETON_LOCK_ID,
+      OR: [
+        { isLocked: false },
+        { expiresAt: { lt: now } },
+        { expiresAt: null, lockedAt: { lt: legacyStaleThreshold } },
+      ],
+    },
+    data: { isLocked: true, lockedAt: now, runId, expiresAt: new Date(now.getTime() + leaseMs) },
   });
   return result.count === 1;
+}
+
+/** Extends the caller's own lease. False when the caller no longer holds the lock (never touches another owner's lock). */
+export async function renewOrganizationSyncLock(runId: string, leaseMs: number): Promise<boolean> {
+  const r = await prisma.organizationSyncLock.updateMany({
+    where: { id: SINGLETON_LOCK_ID, isLocked: true, runId },
+    data: { expiresAt: new Date(Date.now() + leaseMs) },
+  });
+  return r.count === 1;
 }
 
 export async function releaseOrganizationSyncLock(runId: string): Promise<void> {
@@ -59,7 +79,7 @@ export async function releaseOrganizationSyncLock(runId: string): Promise<void> 
   // acquire/release pairing below, but cheap insurance).
   await prisma.organizationSyncLock.updateMany({
     where: { id: SINGLETON_LOCK_ID, runId },
-    data: { isLocked: false, lockedAt: null, runId: null },
+    data: { isLocked: false, lockedAt: null, runId: null, expiresAt: null },
   });
 }
 
@@ -206,7 +226,9 @@ export async function runOrganizationSync(
 }
 
 export async function getLatestOrganizationSyncRun() {
-  return prisma.organizationSyncRun.findFirst({ orderBy: { startedAt: "desc" } });
+  // Entra (Microsoft Graph) runs only — SQLGeneral "Synchronize Users" runs
+  // share this table but have their own history (sqlgeneral-user-directory-sync-service.ts).
+  return prisma.organizationSyncRun.findFirst({ where: { type: { not: OrganizationSyncType.SQLGENERAL_USER_SYNC } }, orderBy: { startedAt: "desc" } });
 }
 
 export async function isOrganizationSyncRunning(): Promise<boolean> {
@@ -215,6 +237,7 @@ export async function isOrganizationSyncRunning(): Promise<boolean> {
   // A lock that's gone stale is reported as "not running" so the UI doesn't
   // show a perpetual spinner for a crashed run — the next real sync attempt
   // force-releases it via acquireOrganizationSyncLock above.
+  if (lock.expiresAt) return lock.expiresAt.getTime() > Date.now();
   if (lock.lockedAt && Date.now() - lock.lockedAt.getTime() > STALE_LOCK_TIMEOUT_MS) return false;
   return true;
 }

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { timingSafeEqual } from "crypto";
 import { processDueSqlGeneralUserSyncs } from "@/lib/services/sqlgeneral-user-sync-service";
+import { processSqlGeneralUserSyncJob } from "@/lib/services/sqlgeneral-user-directory-sync-service";
 
 // Worker trigger for SQLGeneral Organization Sync. Same scheduler
 // architecture as /api/internal/mention-reminders/process: Vercel Cron (GET,
@@ -29,7 +30,17 @@ function isAuthorized(req: NextRequest): boolean {
 async function handle(req: NextRequest) {
   if (!isAuthorized(req)) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   try {
-    return NextResponse.json({ success: true, ...(await processDueSqlGeneralUserSyncs()) });
+    // 1. One bounded tick of the durable "Synchronize Users" job (if any):
+    //    provisions / queues users from its stored plan. Isolated: a failure
+    //    here never prevents the placement step below.
+    let job: Awaited<ReturnType<typeof processSqlGeneralUserSyncJob>> | { outcome: "error" } = { outcome: "error" };
+    try {
+      job = await processSqlGeneralUserSyncJob();
+    } catch (err) {
+      console.error("[sqlgeneral-user-sync] Synchronize Users job tick failed:", err instanceof Error ? err.message : "unknown");
+    }
+    // 2. The existing per-user placement worker (unchanged).
+    return NextResponse.json({ success: true, ...(await processDueSqlGeneralUserSyncs()), job });
   } catch (err) {
     console.error("[sqlgeneral-user-sync] worker run failed:", err instanceof Error ? err.name : "unknown");
     return NextResponse.json({ error: "Processing failed" }, { status: 500 });

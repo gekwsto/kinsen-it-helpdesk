@@ -3,11 +3,12 @@
 import { useState } from "react";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
-import { Pencil, Plus } from "lucide-react";
+import { Network, Pencil, Plus } from "lucide-react";
 import { ProjectStatusBadge, type ProjectStatusDisplay } from "@/components/projects/project-status-badge";
 import { ProjectDeleteButton } from "@/components/projects/project-delete-button";
 import { ExportProjectButton } from "@/components/projects/export-project-button";
 import { ProjectQuickStatus } from "@/components/projects/project-quick-status";
+import { ProjectParentDialog } from "@/components/projects/project-parent-dialog";
 
 // Status pill + dropdown show the CONFIGURED Project Status (global
 // ProjectStatusDefinition — label/color/order set in Administration ->
@@ -26,6 +27,9 @@ interface ProjectDetailHeaderProps {
   canEditProject: boolean;
   /** Whether the current user holds project.delete in this Project's department — a SEPARATE, independently-grantable permission from project.edit (see prisma/seed.ts). */
   canDeleteProject: boolean;
+  /** "Link to Parent" — request-origin Projects with project.edit only (PUT /api/projects/[id]/parent re-checks both). */
+  canLinkParent: boolean;
+  currentParent: { id: string; name: string } | null;
 }
 
 /**
@@ -57,7 +61,10 @@ export function ProjectDetailHeader({
   isGoal,
   canEditProject,
   canDeleteProject,
+  canLinkParent,
+  currentParent,
 }: ProjectDetailHeaderProps) {
+  const [parentDialogOpen, setParentDialogOpen] = useState(false);
   const [status, setStatus] = useState<ProjectStatusDisplay>(initialStatus);
   const statusOptions = statusDefinitions
     .filter((d) => d.isActive !== false || d.id === status.id)
@@ -105,6 +112,15 @@ export function ProjectDetailHeader({
             Add Activity
           </Link>
         </Button>
+        {canLinkParent && (
+          <>
+            <Button variant="outline" onClick={() => setParentDialogOpen(true)}>
+              <Network className="h-4 w-4 mr-2" />
+              Link to Parent
+            </Button>
+            <ProjectParentDialog open={parentDialogOpen} onOpenChange={setParentDialogOpen} projectId={projectId} currentParent={currentParent} />
+          </>
+        )}
         {canDeleteProject && <ProjectDeleteButton projectId={projectId} projectTitle={title} />}
       </div>
     </div>

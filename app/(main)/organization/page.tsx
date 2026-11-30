@@ -1,6 +1,7 @@
 import { auth } from "@/lib/auth";
 import { redirect } from "next/navigation";
 import { OrganizationChartView } from "@/components/admin/organization-chart/organization-chart-view";
+import { hasPermission } from "@/lib/permissions";
 
 // Deliberately NOT requireAdmin()-gated — every authenticated user is
 // allowed to see this page, per the brief's "simple users can see at least
@@ -14,6 +15,8 @@ import { OrganizationChartView } from "@/components/admin/organization-chart/org
 export default async function OrganizationChartPage() {
   const session = await auth();
   if (!session?.user) redirect("/login");
+  // "SQLGeneral Users" tab — same permission as every SQLGeneral admin action (the APIs re-check).
+  const canManageSqlGeneralUsers = await hasPermission(session.user.role, "organization.sqlgeneralSync", session.user.customRoleId);
 
   return (
     <div className="flex h-[calc(100vh-8rem)] flex-col space-y-4">
@@ -24,7 +27,7 @@ export default async function OrganizationChartPage() {
         </p>
       </div>
       <div className="min-h-0 flex-1">
-        <OrganizationChartView />
+        <OrganizationChartView canManageSqlGeneralUsers={canManageSqlGeneralUsers} />
       </div>
     </div>
   );

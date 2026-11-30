@@ -45,6 +45,8 @@ import { ensureStatusAndPriorityConfigForDepartment, ensureActivityProgressConfi
 import { logDepartmentConfigHealth } from "@/lib/services/config-health";
 
 export const MAX_ATTEMPTS = 5;
+/** Placement writes hold the organization lock for one short transaction — a crashed holder's lock expires after this, never 30 minutes. */
+export const PLACEMENT_LOCK_LEASE_MS = 2 * 60 * 1000;
 /** A PROCESSING claim older than this is considered abandoned by a crashed worker and becomes re-claimable — same idiom and default as mention-reminder-service.ts's STALE_CLAIM_TIMEOUT_MS. */
 export const STALE_CLAIM_TIMEOUT_MS = 10 * 60 * 1000;
 export const DEFAULT_BATCH_SIZE = 25;
@@ -172,7 +174,14 @@ export async function requestManualSqlGeneralUserSyncRefreshAll(): Promise<{ req
 
 // ─── Atomic write (the only place SQLGeneral touches Department/Company/DepartmentMembership) ─
 
-export type ApplyOutcome = { ok: true } | { ok: false; reason: string };
+/**
+ * `lockBusy: true` = the shared OrganizationSyncLock was held by another run
+ * (Entra sync, "Synchronize Users", or another placement write). That is
+ * contention, not a failure of THIS user's sync — processOne gives the claim
+ * back WITHOUT consuming an attempt (see deferClaimForLockContention), so
+ * contention can never push a user to FAILED_PERMANENT.
+ */
+export type ApplyOutcome = { ok: true } | { ok: false; reason: string; lockBusy?: true };
 
 /**
  * Acquires the EXISTING shared OrganizationSyncLock (never a second lock —
@@ -509,8 +518,8 @@ async function resolveSqlGeneralPlacementTargetDryRun(
 
 async function applySqlGeneralDepartmentMembership(userId: string, placement: ResolvedDepartmentPlacement, sqlGeneralCompanyId: string | null): Promise<ApplyOutcome> {
   const lockRunId = `sqlgeneral:${randomUUID()}`;
-  const acquired = await acquireOrganizationSyncLock(lockRunId);
-  if (!acquired) return { ok: false, reason: "Organization sync lock is held by another sync run." };
+  const acquired = await acquireOrganizationSyncLock(lockRunId, { leaseMs: PLACEMENT_LOCK_LEASE_MS });
+  if (!acquired) return { ok: false, reason: "Organization sync lock is held by another sync run.", lockBusy: true };
 
   try {
     return await prisma.$transaction(async (tx) => {
@@ -567,8 +576,8 @@ async function applySqlGeneralDepartmentMembership(userId: string, placement: Re
  */
 async function applySqlGeneralPrimaryPlacement(userId: string, placement: ResolvedDepartmentPlacement, sqlGeneralCompanyId: string | null): Promise<ApplyOutcome> {
   const lockRunId = `sqlgeneral-primary:${randomUUID()}`;
-  const acquired = await acquireOrganizationSyncLock(lockRunId);
-  if (!acquired) return { ok: false, reason: "Organization sync lock is held by another sync run." };
+  const acquired = await acquireOrganizationSyncLock(lockRunId, { leaseMs: PLACEMENT_LOCK_LEASE_MS });
+  if (!acquired) return { ok: false, reason: "Organization sync lock is held by another sync run.", lockBusy: true };
 
   try {
     const resolved = await prisma.$transaction((tx) => resolveSqlGeneralPlacementTarget(tx, placement, sqlGeneralCompanyId, lockRunId));
@@ -614,14 +623,13 @@ async function claimBatch(now: Date, batchSize: number, staleAfterMs: number, re
   const nowUtc = now.toISOString();
   const staleBeforeUtc = new Date(now.getTime() - staleAfterMs).toISOString();
   const revalidationBeforeUtc = new Date(now.getTime() - revalidationIntervalMs).toISOString();
+  // MATERIALIZED CTE: the candidate subquery runs exactly ONCE. As a plain
+  // `WHERE id IN (SELECT … LIMIT n FOR UPDATE SKIP LOCKED)` Postgres may plan
+  // it as a nested-loop semi-join that RE-SCANS the subquery per outer row,
+  // claiming far more than `batchSize` rows in one go (observed locally) —
+  // which defeats the per-run bound the cron relies on to finish in time.
   const rows = await prisma.$queryRaw<{ id: string }[]>`
-    UPDATE "SqlGeneralUserSyncAttempt"
-    SET status = 'PROCESSING',
-        "claimedAt" = (${nowUtc}::timestamptz AT TIME ZONE 'UTC'),
-        "claimToken" = ${token},
-        "updatedAt" = (${nowUtc}::timestamptz AT TIME ZONE 'UTC'),
-        "attemptCount" = CASE WHEN status = 'SUCCEEDED' THEN 0 ELSE "attemptCount" END
-    WHERE id IN (
+    WITH candidates AS MATERIALIZED (
       SELECT id FROM "SqlGeneralUserSyncAttempt"
       WHERE status = 'PENDING'
          OR (status = 'PROCESSING' AND "claimedAt" < (${staleBeforeUtc}::timestamptz AT TIME ZONE 'UTC'))
@@ -630,6 +638,13 @@ async function claimBatch(now: Date, batchSize: number, staleAfterMs: number, re
       LIMIT ${batchSize}
       FOR UPDATE SKIP LOCKED
     )
+    UPDATE "SqlGeneralUserSyncAttempt"
+    SET status = 'PROCESSING',
+        "claimedAt" = (${nowUtc}::timestamptz AT TIME ZONE 'UTC'),
+        "claimToken" = ${token},
+        "updatedAt" = (${nowUtc}::timestamptz AT TIME ZONE 'UTC'),
+        "attemptCount" = CASE WHEN status = 'SUCCEEDED' THEN 0 ELSE "attemptCount" END
+    WHERE id IN (SELECT id FROM candidates)
     RETURNING id`;
   return rows.map((r) => ({ id: r.id, token }));
 }
@@ -639,7 +654,22 @@ async function finalize(id: string, token: string, data: Prisma.SqlGeneralUserSy
   return r.count === 1;
 }
 
-export type Outcome = "succeeded" | "skipped_no_username" | "retrying" | "failed_permanent" | "lost_claim" | "revalidation_deferred";
+export type Outcome = "succeeded" | "skipped_no_username" | "retrying" | "failed_permanent" | "lost_claim" | "revalidation_deferred" | "lock_deferred";
+
+export const LOCK_CONTENTION_NOTE = "Deferred: organization sync lock was held by another run (no attempt consumed).";
+
+/**
+ * Gives a claimed row back after lock contention WITHOUT consuming an
+ * attempt: attemptCount is left exactly as it was, and the row returns to
+ * the state it was claimed from — SUCCEEDED (lastSyncCompletedAt untouched,
+ * so it is re-claimed as a due revalidation) for a revalidation, PENDING
+ * otherwise. The existing cron simply picks it up on a later tick.
+ */
+async function deferClaimForLockContention(id: string, token: string, now: Date): Promise<Outcome> {
+  const attempt = await prisma.sqlGeneralUserSyncAttempt.findUnique({ where: { id }, select: { lastSyncCompletedAt: true } });
+  const status = attempt?.lastSyncCompletedAt ? SqlGeneralUserSyncStatus.SUCCEEDED : SqlGeneralUserSyncStatus.PENDING;
+  return (await finalize(id, token, { status, lastError: LOCK_CONTENTION_NOTE }, now)) ? "lock_deferred" : "lost_claim";
+}
 
 /** Exported so tests can drive claim/process ordering deterministically — same seam as mention-reminder-service.ts's processClaimedMentionReminder. `departments` is the SAME batch-fetched snapshot every row in one worker run shares (see processDueSqlGeneralUserSyncs) — never re-fetched per row. */
 export async function processClaimedSqlGeneralUserSync(id: string, token: string, now: Date, departments: SqlGeneralDepartmentRecord[]): Promise<Outcome> {
@@ -728,6 +758,7 @@ async function processOne(id: string, token: string, now: Date, departments: Sql
         return recordFailureAndMaybeFinalize(id, token, attempt.attemptCount, `SQLGeneral user "${attempt.sqlGeneralUsername}" is not Active — primary placement requires an active HR record.`, now, isRevalidation);
       }
       const appliedPrimary = await applySqlGeneralPrimaryPlacement(attempt.userId, placementResult.placement, sqlGeneralCompanyId);
+      if (!appliedPrimary.ok && appliedPrimary.lockBusy) return deferClaimForLockContention(id, token, now);
       if (!appliedPrimary.ok) {
         return recordFailureAndMaybeFinalize(id, token, attempt.attemptCount, appliedPrimary.reason, now, isRevalidation);
       }
@@ -735,6 +766,7 @@ async function processOne(id: string, token: string, now: Date, departments: Sql
     }
 
     const applied = await applySqlGeneralDepartmentMembership(attempt.userId, placementResult.placement, sqlGeneralCompanyId);
+    if (!applied.ok && applied.lockBusy) return deferClaimForLockContention(id, token, now);
     if (!applied.ok) {
       return recordFailureAndMaybeFinalize(id, token, attempt.attemptCount, applied.reason, now, isRevalidation);
     }
@@ -753,6 +785,8 @@ export interface ProcessResult {
   skippedNoUsername: number;
   errored: number;
   revalidationDeferred: number;
+  /** Claims given back unconsumed because the organization lock was busy (see deferClaimForLockContention). */
+  lockDeferred: number;
 }
 
 /**
@@ -766,7 +800,7 @@ export interface ProcessResult {
  * split into N separately-consumed per-row attempts.
  */
 export async function processDueSqlGeneralUserSyncs(options: { now?: Date; batchSize?: number; maxBatches?: number; staleAfterMs?: number; revalidationIntervalMs?: number } = {}): Promise<ProcessResult> {
-  const result: ProcessResult = { claimed: 0, succeeded: 0, retrying: 0, failedPermanent: 0, skippedNoUsername: 0, errored: 0, revalidationDeferred: 0 };
+  const result: ProcessResult = { claimed: 0, succeeded: 0, retrying: 0, failedPermanent: 0, skippedNoUsername: 0, errored: 0, revalidationDeferred: 0, lockDeferred: 0 };
   if (!isSqlGeneralSyncEnabled()) {
     console.info("[sqlgeneral-user-sync] SQLGENERAL_SYNC_ENABLED is not \"true\" — skipping run, no rows claimed");
     return result;
@@ -785,13 +819,23 @@ export async function processDueSqlGeneralUserSyncs(options: { now?: Date; batch
   const staleAfterMs = options.staleAfterMs ?? STALE_CLAIM_TIMEOUT_MS;
   const revalidationIntervalMs = options.revalidationIntervalMs ?? DAILY_REVALIDATION_INTERVAL_MS;
 
-  for (let i = 0; i < maxBatches; i++) {
+  let lockContended = false;
+  for (let i = 0; i < maxBatches && !lockContended; i++) {
     const batch = await claimBatch(now, batchSize, staleAfterMs, revalidationIntervalMs);
     result.claimed += batch.length;
     for (const { id, token } of batch) {
+      // Once the shared lock is contended, stop doing external calls this
+      // tick: hand the rest of the batch back unconsumed and stop claiming.
+      if (lockContended) {
+        if ((await deferClaimForLockContention(id, token, now)) === "lock_deferred") result.lockDeferred++;
+        continue;
+      }
       try {
         const outcome = await processOne(id, token, now, departments);
-        if (outcome === "succeeded") result.succeeded++;
+        if (outcome === "lock_deferred") {
+          result.lockDeferred++;
+          lockContended = true;
+        } else if (outcome === "succeeded") result.succeeded++;
         else if (outcome === "retrying") result.retrying++;
         else if (outcome === "failed_permanent") result.failedPermanent++;
         else if (outcome === "skipped_no_username") result.skippedNoUsername++;
@@ -805,7 +849,7 @@ export async function processDueSqlGeneralUserSyncs(options: { now?: Date; batch
     if (batch.length < batchSize) break;
   }
   console.info(
-    `[sqlgeneral-user-sync] run at ${now.toISOString()}: claimed=${result.claimed} succeeded=${result.succeeded} retrying=${result.retrying} failedPermanent=${result.failedPermanent} skippedNoUsername=${result.skippedNoUsername} errored=${result.errored} revalidationDeferred=${result.revalidationDeferred}`
+    `[sqlgeneral-user-sync] run at ${now.toISOString()}: claimed=${result.claimed} succeeded=${result.succeeded} retrying=${result.retrying} failedPermanent=${result.failedPermanent} skippedNoUsername=${result.skippedNoUsername} errored=${result.errored} revalidationDeferred=${result.revalidationDeferred} lockDeferred=${result.lockDeferred}`
   );
   return result;
 }

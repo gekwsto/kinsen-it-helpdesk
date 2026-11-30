@@ -160,6 +160,10 @@ enum OrganizationSyncType {
   FULL
   INCREMENTAL
   RELATIONSHIP_REFRESH
+  // Admin "Synchronize Users" from SQLGeneral (lib/services/sqlgeneral-user-directory-sync-service.ts):
+  // provisions missing Entra-verified users + queues placement for the
+  // existing SQLGeneral worker. Never shown as an Entra sync run.
+  SQLGENERAL_USER_SYNC
 }
 
 enum ProjectStatus {
@@ -674,6 +678,20 @@ model OrganizationSyncRun {
   // Admin User.id for a manual "Sync organization" click; null for any
   // future scheduled/automated trigger.
   triggeredById String?
+  // SQLGENERAL_USER_SYNC runs only (NULL for every Entra run): per-category
+  // counts, the user ids provisioned/queued by the run (placement outcome is
+  // read live from SqlGeneralUserSyncAttempt) and skipped/conflict/failed
+  // details. See SqlGeneralUserSyncRunSummary.
+  summary       Json?
+  // Durable SQLGENERAL_USER_SYNC job execution (NULL for every Entra run):
+  // the worker that currently owns the job (fencing token), its last
+  // heartbeat (stale owner -> another tick takes over), and the planned
+  // actionable rows (cleared when the job finishes). At most one RUNNING
+  // SQLGENERAL_USER_SYNC run exists (partial unique index, migration
+  // 20261203090000_sqlgeneral_user_sync_durable_jobs).
+  claimToken    String?
+  heartbeatAt   DateTime?
+  plan          Json?
 
   @@index([startedAt])
   @@index([status])
@@ -690,6 +708,9 @@ model OrganizationSyncLock {
   isLocked Boolean   @default(false)
   lockedAt DateTime?
   runId    String?
+  // Per-owner lease: a lock past expiresAt is abandoned and may be taken
+  // over. NULL (legacy rows) falls back to lockedAt + 30 minutes.
+  expiresAt DateTime?
 }
 
 // Five-state model for one user's SQLGeneral organizational-placement sync —

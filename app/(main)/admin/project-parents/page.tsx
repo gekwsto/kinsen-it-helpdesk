@@ -1,0 +1,30 @@
+import { auth } from "@/lib/auth";
+import { redirect } from "next/navigation";
+import { isAdmin } from "@/lib/permissions";
+import { listProjectParents } from "@/lib/services/project-parent-service";
+import { ProjectParentManager } from "@/components/admin/project-parent-manager";
+
+/**
+ * Administration -> Project Parent — ADMIN only (every API re-checks).
+ * Global groupings of Projects across Workspaces; organizational only —
+ * see lib/services/project-parent-service.ts.
+ */
+export default async function ProjectParentsAdminPage() {
+  const session = await auth();
+  if (!session?.user) redirect("/login");
+  if (!isAdmin(session.user.role)) redirect("/dashboard");
+
+  const parents = await listProjectParents();
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-bold">Project Parent</h1>
+        <p className="text-muted-foreground mt-1">
+          Group Projects from any Workspace under a common business initiative. A Parent is an organizational label only — it never changes a Project&apos;s Workspace, permissions, status or dates.
+        </p>
+      </div>
+      <ProjectParentManager initialParents={parents.map(({ id, name, description, projectCount }) => ({ id, name, description, projectCount }))} />
+    </div>
+  );
+}

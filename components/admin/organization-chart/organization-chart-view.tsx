@@ -12,6 +12,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { toast } from "sonner";
 import { RefreshCw, Search, Maximize2, AlertTriangle, Inbox, ArrowLeft } from "lucide-react";
+import { SqlGeneralUsersPanel } from "@/components/admin/organization-chart/sqlgeneral-users-panel";
 import { computeTreeLayout, toLayoutPositionMap, type LayoutTreeNode } from "@/lib/organization-chart-layout";
 import { DepartmentNode, type DepartmentNodeData } from "@/components/admin/organization-chart/department-node";
 import { PeopleNode, type PeopleNodeData } from "@/components/admin/organization-chart/people-node";
@@ -481,8 +482,11 @@ function SqlGeneralManagerExplorer({
   );
 }
 
-export function OrganizationChartView() {
+export function OrganizationChartView({ canManageSqlGeneralUsers = false }: { canManageSqlGeneralUsers?: boolean } = {}) {
   const [mode, setMode] = useState<Mode>("departments");
+  // "SQLGeneral Users" tab (organization.sqlgeneralSync) — separate from
+  // `mode`, so the chart's own data loading is untouched while it's shown.
+  const [showSqlGeneralUsers, setShowSqlGeneralUsers] = useState(false);
   const [activeOnly, setActiveOnly] = useState(true);
   const [data, setData] = useState<RawTreeNode[] | null>(null);
   const [fullAccess, setFullAccess] = useState(false);
@@ -674,15 +678,40 @@ export function OrganizationChartView() {
     return find(data);
   }, [selectedId, data]);
 
+  const modeTabs = (
+    <Tabs
+      value={showSqlGeneralUsers ? "sqlgeneral-users" : mode}
+      onValueChange={(v) => {
+        if (v === "sqlgeneral-users") {
+          setShowSqlGeneralUsers(true);
+          return;
+        }
+        setShowSqlGeneralUsers(false);
+        setMode(v as Mode);
+        setSelectedId(null);
+      }}
+    >
+      <TabsList>
+        <TabsTrigger value="departments">Departments</TabsTrigger>
+        <TabsTrigger value="sqlgeneral">Org. Chart</TabsTrigger>
+        {canManageSqlGeneralUsers && <TabsTrigger value="sqlgeneral-users">SQLGeneral Users</TabsTrigger>}
+      </TabsList>
+    </Tabs>
+  );
+
+  if (showSqlGeneralUsers && canManageSqlGeneralUsers) {
+    return (
+      <div className="flex h-full min-h-[600px] flex-col gap-4">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">{modeTabs}</div>
+        <SqlGeneralUsersPanel />
+      </div>
+    );
+  }
+
   return (
     <div className="flex h-full min-h-[600px] flex-col gap-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <Tabs value={mode} onValueChange={(v) => { setMode(v as Mode); setSelectedId(null); }}>
-          <TabsList>
-            <TabsTrigger value="departments">Departments</TabsTrigger>
-            <TabsTrigger value="sqlgeneral">Org. Chart</TabsTrigger>
-          </TabsList>
-        </Tabs>
+        {modeTabs}
 
         <div className="flex flex-wrap items-center gap-3">
           {mode !== "sqlgeneral" && (
