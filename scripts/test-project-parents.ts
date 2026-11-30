@@ -55,7 +55,9 @@ async function main() {
 
   const { prisma } = await import("@/lib/prisma");
   const { NextRequest } = await import("next/server");
-  const { Role, AuthProvider, DepartmentRole, MembershipSource, ProjectStatus, ProjectRequestStatus } = await import("@prisma/client");
+  const { Role, AuthProvider, DepartmentRole, MembershipSource, ProjectStatus, ProjectRequestStatus, RoleScope } = await import("@prisma/client");
+  const { getNavVisibilityFlags } = await import("@/lib/services/department-scope-service");
+  const { default: ProjectParentsAdminPage } = await import("@/app/(main)/admin/project-parents/page");
   const { createDepartment } = await import("@/lib/services/department-service");
   const adminList = await import("@/app/api/admin/project-parents/route");
   const adminOne = await import("@/app/api/admin/project-parents/[id]/route");
@@ -84,7 +86,7 @@ async function main() {
   const putParent = (projectId: string, body: unknown) => projectParent.PUT(jreq("PUT", `/api/projects/${projectId}/parent`, body), P(projectId));
   const parentOf = async (projectId: string) => (await prisma.project.findUniqueOrThrow({ where: { id: projectId }, select: { parentId: true } })).parentId;
 
-  const deptIds: string[] = [], userIds: string[] = [], projectIds: string[] = [], requestIds: string[] = [];
+  const deptIds: string[] = [], userIds: string[] = [], projectIds: string[] = [], requestIds: string[] = [], customRoleKeys: string[] = [];
   const parentNamePrefix = `${TAG}`;
   try {
     const deptA = await createDepartment({ name: `${TAG} A`, slug: `pp-a-${RUN_ID}` });
@@ -127,6 +129,41 @@ async function main() {
     ]);
     check("A2. every Admin endpoint -> 403 for a non-admin (even with project.edit)", nonAdmin.every((r) => r.status === 403), nonAdmin.map((r) => r.status));
     check("A2. ...and nothing was created", (await prisma.projectParent.count({ where: { name: { startsWith: parentNamePrefix } } })) === 0);
+
+    // Dedicated permission projectParent.manage (GLOBAL-only).
+    const perm = await prisma.permission.findUnique({ where: { key: "projectParent.manage" }, include: { roles: true } });
+    check("A3. permission projectParent.manage exists (module admin), granted by default to ADMIN only", perm?.module === "admin" && JSON.stringify(perm.roles.map((r) => r.roleKey).sort()) === JSON.stringify(["ADMIN"]), perm?.roles.map((r) => r.roleKey));
+    const globalRole = await prisma.customRole.create({ data: { key: `${TAG}-pp-global`, name: `${TAG} PP Global`, isBuiltIn: false, scope: RoleScope.GLOBAL, isActive: true } });
+    customRoleKeys.push(globalRole.key);
+    await prisma.rolePermission.create({ data: { roleKey: globalRole.key, permissionId: perm!.id } });
+    const ppManager = await mkUser("pp-manager");
+    await prisma.user.update({ where: { id: ppManager.id }, data: { customRoleId: globalRole.id } });
+    const deptRole = await prisma.customRole.create({ data: { key: `${TAG}-pp-dept`, name: `${TAG} PP Dept`, isBuiltIn: false, scope: RoleScope.DEPARTMENT, isActive: true } });
+    customRoleKeys.push(deptRole.key);
+    await prisma.rolePermission.create({ data: { roleKey: deptRole.key, permissionId: perm!.id } });
+    const deptHolder = await mkUser("pp-dept");
+    await prisma.departmentMembership.create({ data: { userId: deptHolder.id, departmentId: deptA.id, role: DepartmentRole.VIEWER, customRoleId: deptRole.id, source: MembershipSource.MANUAL, isActive: true } });
+    currentSession = { user: { id: ppManager.id, role: Role.USER, customRoleId: globalRole.id } };
+    let gRes = await create(`${TAG} Granted Parent`);
+    const granted: any = await gRes.json();
+    check("A4. non-ADMIN with a GLOBAL custom role granting projectParent.manage can create (201)", gRes.status === 201, granted);
+    const gList = await adminList.GET(jreq("GET", `/api/admin/project-parents?search=${encodeURIComponent(`${TAG} Granted`)}`));
+    const gDel = await adminOne.DELETE(jreq("DELETE", `/api/admin/project-parents/${granted.id}`), P(granted.id));
+    check("A4. ...and list / delete through the Admin API", gList.status === 200 && gDel.status === 200);
+    const flags = await getNavVisibilityFlags(ppManager.id, Role.USER, globalRole.id);
+    check("A5. 'Project Parent' menu flag on for that user", flags.canManageProjectParents === true);
+    let pageRedirect: string | null = null;
+    try { await ProjectParentsAdminPage(); } catch (e: any) { pageRedirect = e?.digest ?? "error"; }
+    check("A6. Administration -> Project Parent page renders for that user (no redirect)", pageRedirect === null, pageRedirect);
+    currentSession = { user: { id: deptHolder.id, role: Role.USER, customRoleId: null } };
+    gRes = await create(`${TAG} Dept Attempt`);
+    check("A7. a DEPARTMENT-scoped role holding the key does NOT grant it (global-only) -> 403", gRes.status === 403);
+    check("A7. ...menu flag off", (await getNavVisibilityFlags(deptHolder.id, Role.USER, null)).canManageProjectParents === false);
+    pageRedirect = null;
+    try { await ProjectParentsAdminPage(); } catch (e: any) { pageRedirect = e?.digest ?? "error"; }
+    check("A7. ...page redirects away", typeof pageRedirect === "string" && pageRedirect.startsWith("NEXT_REDIRECT"), pageRedirect);
+    as(pmA);
+    check("A8. PROJECT_MANAGER (project.edit, no projectParent.manage): menu flag off", (await getNavVisibilityFlags(pmA.id, Role.USER, null)).canManageProjectParents === false);
 
     // ── B. CRUD + names ──
     console.log("\n=== B. CRUD and unique names ===\n");
@@ -320,6 +357,8 @@ async function main() {
     await prisma.departmentMembership.deleteMany({ where: { userId: { in: userIds } } }).catch(() => {});
     await prisma.notification.deleteMany({ where: { userId: { in: userIds } } }).catch(() => {});
     await prisma.user.deleteMany({ where: { id: { in: userIds } } }).catch((e) => console.warn("cleanup users", e.message));
+    await prisma.rolePermission.deleteMany({ where: { roleKey: { in: customRoleKeys } } }).catch(() => {});
+    await prisma.customRole.deleteMany({ where: { key: { in: customRoleKeys } } }).catch((e) => console.warn("cleanup roles", e.message));
     for (const t of ["ticketStatus", "ticketPriority", "ticketCategory"] as const) await (prisma as any)[t].deleteMany({ where: { departmentId: { in: deptIds } } }).catch(() => {});
     await prisma.department.deleteMany({ where: { id: { in: deptIds } } }).catch((e) => console.warn("cleanup depts", e.message));
     await prisma.$disconnect();

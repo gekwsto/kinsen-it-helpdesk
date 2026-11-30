@@ -1,18 +1,18 @@
 import { auth } from "@/lib/auth";
 import { redirect } from "next/navigation";
-import { isAdmin } from "@/lib/permissions";
+import { hasPermission } from "@/lib/permissions";
 import { listProjectParents } from "@/lib/services/project-parent-service";
 import { ProjectParentManager } from "@/components/admin/project-parent-manager";
 
 /**
- * Administration -> Project Parent — ADMIN only (every API re-checks).
+ * Administration -> Project Parent — projectParent.manage (every API re-checks).
  * Global groupings of Projects across Workspaces; organizational only —
  * see lib/services/project-parent-service.ts.
  */
 export default async function ProjectParentsAdminPage() {
   const session = await auth();
   if (!session?.user) redirect("/login");
-  if (!isAdmin(session.user.role)) redirect("/dashboard");
+  if (!(await hasPermission(session.user.role, "projectParent.manage", session.user.customRoleId))) redirect("/dashboard");
 
   const parents = await listProjectParents();
 

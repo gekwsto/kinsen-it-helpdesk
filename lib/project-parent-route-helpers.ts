@@ -1,16 +1,21 @@
 import { NextResponse } from "next/server";
-import { Role } from "@prisma/client";
-import { requireAuth } from "@/lib/permissions";
+import { requireAuth, hasPermission } from "@/lib/permissions";
 import { ProjectParentError } from "@/lib/services/project-parent-service";
 
-/** ADMIN-only gate for /api/admin/project-parents/... — null when the caller is signed in but not ADMIN. */
+/**
+ * Gate for /api/admin/project-parents/... — the dedicated, GLOBAL-only
+ * projectParent.manage permission (ADMIN has it unconditionally via
+ * hasPermission; any other global role / global custom role only when
+ * granted in /admin/roles). Null when signed in but not permitted.
+ */
 export async function requireProjectParentAdmin() {
   const session = await requireAuth();
-  return session.user.role === Role.ADMIN ? session : null;
+  const allowed = await hasPermission(session.user.role, "projectParent.manage", session.user.customRoleId);
+  return allowed ? session : null;
 }
 
 export const forbiddenProjectParentAdmin = () =>
-  NextResponse.json({ code: "forbidden", error: "Only administrators can manage Project Parents." }, { status: 403 });
+  NextResponse.json({ code: "forbidden", error: "You do not have permission to manage Project Parents." }, { status: 403 });
 
 /** Maps service errors / auth errors to the shared { code, error, ...details } contract. */
 export function projectParentErrorResponse(error: any, label: string) {

@@ -569,6 +569,8 @@ export interface NavVisibilityFlags {
   canManageProjectRequestTypes: boolean;
   canManageProjectExpenseTypes: boolean;
   canManageTaskTypes: boolean;
+  /** Administration -> Project Parent — projectParent.manage, GLOBAL-only, same rationale as the three above. */
+  canManageProjectParents: boolean;
 }
 
 // cache()-wrapped: app/(main)/layout.tsx computes this once for Sidebar,
@@ -592,6 +594,7 @@ export const getNavVisibilityFlags = cache(async (
     const canManageProjectRequestTypes = await hasPermission(role, "projectRequestType.manage", customRoleId);
     const canManageProjectExpenseTypes = await hasPermission(role, "projectExpenseType.manage", customRoleId);
     const canManageTaskTypes = await hasPermission(role, "taskType.manage", customRoleId);
+    const canManageProjectParents = await hasPermission(role, "projectParent.manage", customRoleId);
     return {
       canViewAdminSubDepartments: true,
       canViewMyDepartments: true,
@@ -614,6 +617,7 @@ export const getNavVisibilityFlags = cache(async (
       canManageProjectRequestTypes,
       canManageProjectExpenseTypes,
       canManageTaskTypes,
+      canManageProjectParents,
     };
   }
 
@@ -649,6 +653,7 @@ export const getNavVisibilityFlags = cache(async (
     canManageProjectRequestTypes,
     canManageProjectExpenseTypes,
     canManageTaskTypes,
+    canManageProjectParents,
   ] = await Promise.all([
     getAccessibleDepartmentSummaries(userId, role, "subdepartment.view"),
     getUserDepartmentMemberships(userId),
@@ -683,6 +688,7 @@ export const getNavVisibilityFlags = cache(async (
     hasPermission(role, "projectRequestType.manage", customRoleId),
     hasPermission(role, "projectExpenseType.manage", customRoleId),
     hasPermission(role, "taskType.manage", customRoleId),
+    hasPermission(role, "projectParent.manage", customRoleId),
   ]);
 
   return {
@@ -707,6 +713,7 @@ export const getNavVisibilityFlags = cache(async (
     canManageProjectRequestTypes,
     canManageProjectExpenseTypes,
     canManageTaskTypes,
+    canManageProjectParents,
   };
 });
 

@@ -217,6 +217,10 @@ const PERMISSIONS = [
   // in practice today, same rationale as taskType.manage.
   { key: "projectRequestType.manage", description: "Create, edit, and delete Task Types (a global Activity classification)", module: "admin" },
   { key: "projectExpenseType.manage", description: "Create, edit, and delete Project Expense Types", module: "admin" },
+  // Administration -> Project Parent (global groupings of Projects). GLOBAL-
+  // only, same tier as projectExpenseType.manage; ADMIN-only by default.
+  // Also created by migration 20261204090000_project_parent_manage_permission.
+  { key: "projectParent.manage", description: "Create, edit, and delete Project Parents and link Projects to them", module: "admin" },
   // Project Feedback — GLOBAL-only review capability, same tier as
   // taskType.manage above (see GLOBAL_ONLY_PERMISSION_KEYS in
   // app/api/admin/roles/[id]/permissions/[permId]/route.ts and
@@ -696,6 +700,7 @@ async function main() {
       "taskType.manage",
       "projectRequestType.manage",
       "projectExpenseType.manage",
+      "projectParent.manage",
       "projectFeedback.view",
       "organization.sync",
       "organization.tree.view",
