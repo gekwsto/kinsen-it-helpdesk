@@ -136,6 +136,7 @@ async function main() {
         title: `${TAG} request`,
         description: "Activity request-origin fixture — description long enough.",
         importance: 2,
+        departmentId: dept.id,
         projectTypeId: reqType.id,
         teamConcerned: "Engineering",
         expectedBenefits: "Benefits text long enough for validation.",

@@ -60,6 +60,8 @@ const RUN_ID = Date.now();
 
 const VALID_BASE = {
   title: `PR Replace Base ${RUN_ID}`,
+  // Destination Department (now required) — the route sections override it with the real fixture department.
+  departmentId: "some-department-id",
   description: "A description that is definitely long enough.",
   importance: 2,
   teamConcerned: "Engineering",
@@ -262,7 +264,7 @@ async function main() {
 
     console.log("\n-- 6. Checkbox off + forged description via a direct API call -> stored as NULL, never the forged text --\n");
     const forgedFalseRes = await requestsPOST(
-      jsonReq({ ...VALID_BASE, title: `PR Replace ForgedFalse ${RUN_ID}`, projectTypeId: type.id, replacesExisting: false, replacementDescription: "forged text that must be discarded", intermediateApproverIds: [intermediateApprover.id] })
+      jsonReq({ ...VALID_BASE, departmentId: dept.id, title: `PR Replace ForgedFalse ${RUN_ID}`, projectTypeId: type.id, replacesExisting: false, replacementDescription: "forged text that must be discarded", intermediateApproverIds: [intermediateApprover.id] })
     );
     check("replacesExisting:false with a forged description -> 201 (request itself is valid)", forgedFalseRes.status === 201);
     const forgedFalseBody = await forgedFalseRes.json();
@@ -274,7 +276,7 @@ async function main() {
     const countBefore = await prisma.projectRequest.count();
     const notifCountBefore = await prisma.notification.count({ where: { userId: systemApprover.id } });
     const whitespaceRes = await requestsPOST(
-      jsonReq({ ...VALID_BASE, title: `PR Replace Whitespace ${RUN_ID}`, projectTypeId: type.id, replacesExisting: true, replacementDescription: "   \n\t   ", intermediateApproverIds: [intermediateApprover.id] })
+      jsonReq({ ...VALID_BASE, departmentId: dept.id, title: `PR Replace Whitespace ${RUN_ID}`, projectTypeId: type.id, replacesExisting: true, replacementDescription: "   \n\t   ", intermediateApproverIds: [intermediateApprover.id] })
     );
     check("10. Whitespace-only replacementDescription with replacesExisting:true -> 422 (validation failure)", whitespaceRes.status === 422);
     const countAfter = await prisma.projectRequest.count();
@@ -284,7 +286,7 @@ async function main() {
 
     console.log("\n-- 5. Checkbox on + a valid description -> successful creation, TRIMMED persistence --\n");
     const validRes = await requestsPOST(
-      jsonReq({ ...VALID_BASE, title: `PR Replace Valid ${RUN_ID}`, projectTypeId: type.id, replacesExisting: true, replacementDescription: "  The legacy on-prem ticketing tool.  ", intermediateApproverIds: [intermediateApprover.id] })
+      jsonReq({ ...VALID_BASE, departmentId: dept.id, title: `PR Replace Valid ${RUN_ID}`, projectTypeId: type.id, replacesExisting: true, replacementDescription: "  The legacy on-prem ticketing tool.  ", intermediateApproverIds: [intermediateApprover.id] })
     );
     check("Valid replacesExisting:true submission -> 201", validRes.status === 201);
     const validBody = await validRes.json();

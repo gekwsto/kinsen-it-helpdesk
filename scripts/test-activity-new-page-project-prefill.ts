@@ -141,6 +141,7 @@ async function main() {
         title: `${TAG} request`,
         description: "Activity Project-prefill fixture — description long enough.",
         importance: 2,
+        departmentId: dept.id,
         projectTypeId: reqType.id,
         teamConcerned: "Engineering",
         expectedBenefits: "Benefits text long enough for validation.",

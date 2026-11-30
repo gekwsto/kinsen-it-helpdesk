@@ -1,18 +1,18 @@
 import { auth } from "@/lib/auth";
 import { redirect } from "next/navigation";
-import { isAdmin } from "@/lib/permissions";
+import { hasPermission } from "@/lib/permissions";
 import { getProjectStatusUsageCounts, listProjectStatusDefinitions } from "@/lib/services/project-status-service";
 import { ProjectStatusManager } from "@/components/admin/project-status-manager";
 
 /**
- * Administration -> Project Statuses — ADMIN only (the API re-checks).
+ * Administration -> Project Statuses — projectStatus.manage (the APIs re-check).
  * One GLOBAL set shared by every Workspace; see
  * lib/services/project-status-service.ts for the model and protections.
  */
 export default async function ProjectStatusesAdminPage() {
   const session = await auth();
   if (!session?.user) redirect("/login");
-  if (!isAdmin(session.user.role)) redirect("/dashboard");
+  if (!(await hasPermission(session.user.role, "projectStatus.manage", session.user.customRoleId))) redirect("/dashboard");
 
   const [definitions, usage] = await Promise.all([listProjectStatusDefinitions(), getProjectStatusUsageCounts()]);
 

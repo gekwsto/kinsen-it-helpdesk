@@ -27,6 +27,42 @@ export type DepartmentResolution =
   | { ok: true; departmentId: string }
   | { ok: false; reason: "no_department" | "not_a_member" | "ambiguous" | "all_workspaces_not_allowed" };
 
+// ─── Project Request DESTINATION department ──────────────────────────────────
+//
+// A Project Request's Department is its DESTINATION (who the request is
+// for), not the requester's own membership: any signed-in active user may
+// submit to any ACTIVE Department, in any Company. Submitting never grants
+// a membership, permission or Project access — the requester only keeps
+// access to their OWN request (canViewProjectRequest: requesterId). Request
+// routing (eligible approvers, notifications, Final-Approval skip) keeps
+// using this department exactly as before.
+
+export interface DestinationDepartmentOption {
+  id: string;
+  name: string;
+}
+
+/** Every active Department, alphabetical; a name shared by several Departments is disambiguated with its Company. */
+export async function listProjectRequestDestinationDepartments(): Promise<DestinationDepartmentOption[]> {
+  const rows = await prisma.department.findMany({ where: { isActive: true }, select: { id: true, name: true, company: { select: { name: true } } } });
+  const nameCount = new Map<string, number>();
+  for (const d of rows) nameCount.set(d.name.trim().toLowerCase(), (nameCount.get(d.name.trim().toLowerCase()) ?? 0) + 1);
+  return rows
+    .map((d) => ({ id: d.id, name: (nameCount.get(d.name.trim().toLowerCase()) ?? 0) > 1 ? `${d.name} · ${d.company?.name ?? "No company"}` : d.name }))
+    .sort((a, b) => a.name.localeCompare(b.name, "el", { sensitivity: "base" }));
+}
+
+export type DestinationDepartmentResolution = { ok: true; departmentId: string } | { ok: false; reason: "missing" | "all_workspaces_not_allowed" | "inactive_or_unknown" };
+
+/** Server-side destination check for a NEW Project Request: required, real, ACTIVE. Membership is deliberately not required. */
+export async function resolveProjectRequestDestinationDepartment(departmentId: string | null | undefined): Promise<DestinationDepartmentResolution> {
+  if (!departmentId) return { ok: false, reason: "missing" };
+  if (departmentId === ALL_WORKSPACES_VALUE) return { ok: false, reason: "all_workspaces_not_allowed" };
+  const dept = await prisma.department.findFirst({ where: { id: departmentId, isActive: true }, select: { id: true } });
+  if (!dept) return { ok: false, reason: "inactive_or_unknown" };
+  return { ok: true, departmentId: dept.id };
+}
+
 /**
  * Resolves the ONE department a submission is filed under — server-side,
  * from the SAME canonical accessible-departments rule the workspace

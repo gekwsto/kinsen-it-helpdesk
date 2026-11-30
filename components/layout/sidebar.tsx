@@ -218,7 +218,8 @@ export function Sidebar({ userRole, navFlags }: SidebarProps) {
         navFlags.canManageProjectRequestTypes ||
         navFlags.canManageProjectExpenseTypes ||
         navFlags.canManageTaskTypes ||
-        navFlags.canManageProjectParents,
+        navFlags.canManageProjectParents ||
+        navFlags.canManageProjectStatuses,
       children: [
         { label: "Users", href: "/admin/users", roles: ["ADMIN"] as Role[] },
         { label: "Role Permissions", href: "/admin/roles", roles: ["ADMIN"] as Role[] },
@@ -245,7 +246,8 @@ export function Sidebar({ userRole, navFlags }: SidebarProps) {
         { label: "Categories", href: "/admin/categories", roles: ["ADMIN"] as Role[] },
         { label: "Priorities", href: "/admin/priorities", roles: ["ADMIN"] as Role[] },
         { label: "Statuses", href: "/admin/statuses", roles: ["ADMIN"] as Role[] },
-        { label: "Project Statuses", href: "/admin/project-statuses", roles: ["ADMIN"] as Role[] },
+        // Permission-gated (projectStatus.manage, GLOBAL-only), same pattern as Project Parent below.
+        { label: "Project Statuses", href: "/admin/project-statuses", visible: navFlags.canManageProjectStatuses },
         // Permission-gated (projectParent.manage), same pattern as Task Types / Project Expense Types above.
         { label: "Project Parent", href: "/admin/project-parents", visible: navFlags.canManageProjectParents },
         { label: "Cancel Reasons", href: "/admin/cancel-reasons", roles: ["ADMIN"] as Role[] },

@@ -99,6 +99,8 @@ async function main() {
     expectedBenefits: "Benefits text that is definitely long enough for validation.",
     replacesExisting: false,
     intermediateApproverIds: ["some-approver-id"],
+    // The destination Department is now required (any active Department).
+    departmentId: "some-department-id",
   };
   check("2. createProjectRequestSchema accepts a payload with NO businessAssessment at all", createProjectRequestSchema.safeParse(minimalPayload).success);
   check("2. POST /api/project-requests never writes businessAssessment into the create() call", !/businessAssessment:\s*data\.businessAssessment/.test(routeSrc));
@@ -325,6 +327,7 @@ async function main() {
       expectedBenefits: "Benefits text that is definitely long enough for validation.",
       replacesExisting: false,
       intermediateApproverIds: [intermediateApproverUser.id],
+      departmentId: dept.id,
     };
 
     // ══════════════════════ 3. Forged create-time assessment never fills approval fields ══════════════════════

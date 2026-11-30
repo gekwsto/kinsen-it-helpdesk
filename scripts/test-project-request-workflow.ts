@@ -241,6 +241,7 @@ async function main() {
     currentSession = { user: { id: requester.id, role: Role.USER, customRoleId: null } };
     const basePayload = {
       title: `PR Workflow Request ${RUN_ID}`,
+      departmentId: deptA.id,
       description: "A description that is definitely long enough.",
       importance: 2,
       projectTypeId: typeActive.id,
@@ -295,14 +296,26 @@ async function main() {
     await addMembership(multiRequester.id, deptB.id);
     currentSession = { user: { id: multiRequester.id, role: Role.USER, customRoleId: null } };
 
-    const noDeptRes = await requestsPOST(jsonReq("POST", { ...basePayload, title: `PR Multi No Dept ${RUN_ID}` }));
-    check("Multi-department requester with NO departmentId -> rejected (ambiguous, not auto-guessed)", noDeptRes.status === 400);
+    const noDeptRes = await requestsPOST(jsonReq("POST", { ...basePayload, title: `PR Multi No Dept ${RUN_ID}`, departmentId: undefined }));
+    const noDeptBody: any = await noDeptRes.json().catch(() => ({}));
+    check("NO departmentId -> rejected by validation (422 on departmentId; the destination is required, never auto-guessed)", noDeptRes.status === 422 && JSON.stringify(noDeptBody).includes("departmentId") && (await prisma.projectRequest.count({ where: { title: `PR Multi No Dept ${RUN_ID}` } })) === 0, `status ${noDeptRes.status}`);
 
     const otherDept = await createDepartment({ name: `PR Workflow Forged ${RUN_ID}`, slug: `pr-workflow-forged-${RUN_ID}` });
     deptIds.push(otherDept.id);
+    // Business rule: the Department is the request's DESTINATION, not the
+    // requester's membership — a department the requester doesn't belong to
+    // is a valid destination; inactive / nonexistent ones are rejected.
+    const nonMemberRes = await requestsPOST(jsonReq("POST", { ...basePayload, title: `PR NonMember Dept ${RUN_ID}`, departmentId: otherDept.id }));
+    const nonMember = await nonMemberRes.json().catch(() => ({}));
+    if (nonMember?.id) requestIds.push(nonMember.id);
+    check("A destination department the requester does NOT belong to -> 201 (destination, not membership)", nonMemberRes.status === 201 && (await prisma.projectRequest.findUnique({ where: { id: nonMember.id } }))?.departmentId === otherDept.id);
+    check("...and no membership was granted by submitting", (await prisma.departmentMembership.count({ where: { userId: multiRequester.id, departmentId: otherDept.id } })) === 0);
+    await prisma.department.update({ where: { id: otherDept.id }, data: { isActive: false } });
     const forgedRes = await requestsPOST(jsonReq("POST", { ...basePayload, title: `PR Forged Dept ${RUN_ID}`, departmentId: otherDept.id }));
-    check("Forged departmentId for a department the requester does NOT belong to -> rejected", forgedRes.status === 400);
-    check("...zero ProjectRequest rows were created by the forged attempt", (await prisma.projectRequest.count({ where: { title: `PR Forged Dept ${RUN_ID}` } })) === 0);
+    check("An INACTIVE destination department -> rejected", forgedRes.status === 400);
+    const unknownRes = await requestsPOST(jsonReq("POST", { ...basePayload, title: `PR Forged Dept ${RUN_ID}`, departmentId: "not-a-real-department" }));
+    check("A NONEXISTENT destination department -> rejected", unknownRes.status === 400);
+    check("...zero ProjectRequest rows were created by the rejected attempts", (await prisma.projectRequest.count({ where: { title: `PR Forged Dept ${RUN_ID}` } })) === 0);
 
     const validMultiRes = await requestsPOST(jsonReq("POST", { ...basePayload, title: `PR Multi Valid ${RUN_ID}`, departmentId: deptB.id }));
     check("An explicit, REAL membership match (deptB) -> 201", validMultiRes.status === 201);
@@ -312,11 +325,20 @@ async function main() {
     check("Server-side re-verification stored the EXACT department the requester actually chose and belongs to", validMultiRow.departmentId === deptB.id);
     await clearIntermediate(validMulti.id, { id: admin.id, role: Role.ADMIN, customRoleId: null }, { id: multiRequester.id, role: Role.USER, customRoleId: null });
 
-    console.log("\n-- Inactive Project Type cannot be used, even with a forged request --\n");
+    // Project Type is no longer accepted on creation (it moved to Activity —
+    // createProjectRequestSchema strips it). These two checks used to pass
+    // only because the request was rejected earlier for an AMBIGUOUS
+    // department; with an explicit destination they now assert the actual,
+    // documented behavior: a forged projectTypeId is never persisted.
+    console.log("\n-- A forged Project Type is never persisted (Project Type no longer accepted on creation) --\n");
     const inactiveTypeRes = await requestsPOST(jsonReq("POST", { ...basePayload, title: `PR Inactive Type ${RUN_ID}`, projectTypeId: typeInactive.id }));
-    check("Forged projectTypeId pointing at an INACTIVE type -> rejected", inactiveTypeRes.status === 400);
+    const inactiveTypeBody: any = await inactiveTypeRes.json().catch(() => ({}));
+    if (inactiveTypeBody?.id) requestIds.push(inactiveTypeBody.id);
+    check("Forged projectTypeId pointing at an INACTIVE type -> never persisted (stripped)", inactiveTypeRes.status !== 201 || (await prisma.projectRequest.findUnique({ where: { id: inactiveTypeBody.id } }))?.projectTypeId === null);
     const forgedTypeRes = await requestsPOST(jsonReq("POST", { ...basePayload, title: `PR Forged Type ${RUN_ID}`, projectTypeId: "not-a-real-id" }));
-    check("Forged projectTypeId pointing at a NONEXISTENT type -> rejected", forgedTypeRes.status === 400);
+    const forgedTypeBody: any = await forgedTypeRes.json().catch(() => ({}));
+    if (forgedTypeBody?.id) requestIds.push(forgedTypeBody.id);
+    check("Forged projectTypeId pointing at a NONEXISTENT type -> never persisted (stripped)", forgedTypeRes.status !== 201 || (await prisma.projectRequest.findUnique({ where: { id: forgedTypeBody.id } }))?.projectTypeId === null);
 
     // ══════════════ 4. Approval authorization — global, department-scoped, out-of-scope ══════════════
     console.log("\n=== 4. Out-of-scope department approver is rejected ===\n");

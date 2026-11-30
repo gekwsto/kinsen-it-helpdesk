@@ -187,6 +187,7 @@ async function main() {
           title: `${TAG} ${tag} request`,
           description: "Project Feedback fixture — description long enough for validation.",
           importance: 2,
+          departmentId: dept.id,
           projectTypeId: reqType.id,
           teamConcerned: "Engineering",
           expectedBenefits: "Benefits text long enough for validation.",

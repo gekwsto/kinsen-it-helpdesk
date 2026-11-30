@@ -35,6 +35,10 @@ interface WorkspaceComboboxProps {
    * zero-network client-side filter, exactly as before.
    */
   remoteSearch?: (query: string) => Promise<WorkspaceComboboxOption[]>;
+  /** Optional text overrides — default to the original Workspace wording, so existing usages are unchanged. */
+  searchPlaceholder?: string;
+  emptyText?: string;
+  noMatchText?: string;
 }
 
 /**
@@ -49,7 +53,18 @@ interface WorkspaceComboboxProps {
  * never decides eligibility, it only searches/renders it (optionally
  * reaching further via `remoteSearch`, under the exact same rule).
  */
-export function WorkspaceCombobox({ workspaces, value, onChange, disabled, placeholder = "Choose a workspace…", id, remoteSearch }: WorkspaceComboboxProps) {
+export function WorkspaceCombobox({
+  workspaces,
+  value,
+  onChange,
+  disabled,
+  placeholder = "Choose a workspace…",
+  id,
+  remoteSearch,
+  searchPlaceholder = "Search workspaces…",
+  emptyText = "No workspaces available.",
+  noMatchText = "No workspaces match your search.",
+}: WorkspaceComboboxProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [remoteResults, setRemoteResults] = useState<WorkspaceComboboxOption[] | null>(null);
@@ -167,17 +182,17 @@ export function WorkspaceCombobox({ workspaces, value, onChange, disabled, place
               autoFocus
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search workspaces…"
+              placeholder={searchPlaceholder}
               className="flex h-9 w-full bg-transparent py-2 text-sm outline-none placeholder:text-muted-foreground"
             />
             {searching && <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground flex-shrink-0" />}
           </div>
           <div role="listbox" className="max-h-64 overflow-y-auto p-1">
             {workspaces.length === 0 ? (
-              <p className="px-2 py-4 text-center text-sm text-muted-foreground">No workspaces available.</p>
+              <p className="px-2 py-4 text-center text-sm text-muted-foreground">{emptyText}</p>
             ) : filtered.length === 0 ? (
               <p className="px-2 py-4 text-center text-sm text-muted-foreground">
-                {searching ? "Searching…" : "No workspaces match your search."}
+                {searching ? "Searching…" : noMatchText}
               </p>
             ) : (
               filtered.map((w) => (

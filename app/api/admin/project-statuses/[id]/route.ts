@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { Role } from "@prisma/client";
-import { requireAuth } from "@/lib/permissions";
+import { requireAuth, hasPermission } from "@/lib/permissions";
 import { apiError, unauthorizedResponse, forbiddenResponse, internalErrorResponse } from "@/lib/api-errors";
 import { deleteProjectStatusDefinition, getProjectStatusUsageCounts, updateProjectStatusDefinition } from "@/lib/services/project-status-service";
 import { publishProjectListInvalidation } from "@/lib/realtime/project-list-invalidation";
@@ -11,14 +10,15 @@ import { publishProjectListInvalidation } from "@/lib/realtime/project-list-inva
  * DELETE -> CUSTOM + unused only.
  * Rejections carry a clear message and, for in-use statuses, `usageCount`.
  */
-async function requireAdmin() {
+/** projectStatus.manage (GLOBAL-only; ADMIN always has it via hasPermission). Null when signed in but not permitted. */
+async function requireProjectStatusManager() {
   const session = await requireAuth();
-  return session.user.role === Role.ADMIN ? session : null;
+  return (await hasPermission(session.user.role, "projectStatus.manage", session.user.customRoleId)) ? session : null;
 }
 
 export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
-    if (!(await requireAdmin())) return forbiddenResponse("Only administrators can manage Project Statuses.");
+    if (!(await requireProjectStatusManager())) return forbiddenResponse("You do not have permission to manage Project Statuses.");
     const { id } = await params;
     const body = await req.json().catch(() => ({}));
     const result = await updateProjectStatusDefinition(id, body ?? {});
@@ -40,7 +40,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
 
 export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
-    if (!(await requireAdmin())) return forbiddenResponse("Only administrators can manage Project Statuses.");
+    if (!(await requireProjectStatusManager())) return forbiddenResponse("You do not have permission to manage Project Statuses.");
     const { id } = await params;
     const result = await deleteProjectStatusDefinition(id);
     if (!result.ok) {

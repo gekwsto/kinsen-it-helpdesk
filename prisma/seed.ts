@@ -62,6 +62,12 @@ const PERMISSIONS = [
   // project.view + activity.view since it's a view over exactly that data,
   // not a new capability of its own.
   { key: "resourcePlanning.view", description: "View the resource planning timeline", module: "projects" },
+  // Administration -> Project Statuses (ONE global set for every Workspace).
+  // GLOBAL-only (see GLOBAL_ONLY_PERMISSION_KEYS); ADMIN-only by default.
+  // Never needed to view Projects or to change a Project's status (those
+  // stay project.view / project.edit). Also created by migration
+  // 20261206090000_project_status_manage_permission.
+  { key: "projectStatus.manage", description: "Manage Project Statuses", module: "projects" },
   // Project Request Form — a separate business workflow from Project itself
   // (see prisma/schema.prisma's ProjectRequest model doc comment). Gates the
   // FINAL approval stage (PENDING_APPROVAL -> APPROVED/REJECTED) — reaching
@@ -701,6 +707,7 @@ async function main() {
       "projectRequestType.manage",
       "projectExpenseType.manage",
       "projectParent.manage",
+      "projectStatus.manage",
       "projectFeedback.view",
       "organization.sync",
       "organization.tree.view",

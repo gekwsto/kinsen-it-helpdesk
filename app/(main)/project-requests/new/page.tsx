@@ -2,7 +2,8 @@ import { auth } from "@/lib/auth";
 import { redirect } from "next/navigation";
 import { getActiveWorkspace } from "@/lib/services/workspace-service";
 import { resolveIntermediateApproverCandidates } from "@/lib/services/project-request-service";
-import { canSkipFinalApproval } from "@/lib/services/project-request-approver-eligibility-service";
+import { listSkipFinalApprovalDepartmentIds } from "@/lib/services/project-request-approver-eligibility-service";
+import { listProjectRequestDestinationDepartments } from "@/lib/services/project-request-service";
 import { ProjectRequestForm } from "@/components/project-requests/project-request-form";
 import { FileText } from "lucide-react";
 
@@ -31,9 +32,15 @@ export default async function NewProjectRequestPage() {
   // "All Workspaces" state, where `isAllSelected` is true and
   // `departmentId` is null) — never as an authorization decision by
   // itself; the submit route re-verifies it regardless.
+  // The Department is the request's DESTINATION: every active Department in
+  // every Company is offered, regardless of the requester's memberships or
+  // active workspace (resolveProjectRequestDestinationDepartment re-checks
+  // on submit). The active workspace only pre-selects a default when it is
+  // a real, active department — still editable.
   const workspace = await getActiveWorkspace(session.user.id, session.user.role);
-  const departments = workspace.departments;
-  const defaultDepartmentId = workspace.isAllSelected ? undefined : workspace.departmentId ?? undefined;
+  const departments = await listProjectRequestDestinationDepartments();
+  const workspaceDefault = workspace.isAllSelected ? undefined : workspace.departmentId ?? undefined;
+  const defaultDepartmentId = workspaceDefault && departments.some((d) => d.id === workspaceDefault) ? workspaceDefault : undefined;
 
   // Skip-intermediate-approval permission (REQUIRED #2, #6): when held,
   // SQLGeneral verification is NOT required at all for this requester, so
@@ -55,9 +62,7 @@ export default async function NewProjectRequestPage() {
   // projectRequest.skipFinalApproval — a UI hint only; the checkbox is shown
   // just for these and re-evaluated whenever the selected department
   // changes. POST /api/project-requests re-checks it authoritatively.
-  const skipFinalDepartmentIds = (
-    await Promise.all(departments.map(async (d) => ((await canSkipFinalApproval(session.user.id, session.user.role, session.user.customRoleId, d.id)) ? d.id : null)))
-  ).filter((id): id is string => id !== null);
+  const skipFinalDepartmentIds = await listSkipFinalApprovalDepartmentIds(session.user.id, session.user.role, session.user.customRoleId, departments.map((d) => d.id));
 
   return (
     <div className="space-y-6 max-w-2xl">
@@ -73,8 +78,7 @@ export default async function NewProjectRequestPage() {
         <div className="text-center py-20 border rounded-lg">
           <FileText className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
           <p className="text-muted-foreground">
-            You don&apos;t belong to any active department, so you can&apos;t submit a Project Request. Contact an
-            administrator.
+            There are no active departments to send a Project Request to. Contact an administrator.
           </p>
         </div>
       ) : (

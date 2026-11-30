@@ -335,6 +335,7 @@ async function main() {
 
     const basePRPayload = {
       title: `PR Creation Request ${RUN_ID}`,
+      departmentId: dept.id,
       description: "A description that is definitely long enough.",
       importance: 3,
       projectTypeId: type.id,

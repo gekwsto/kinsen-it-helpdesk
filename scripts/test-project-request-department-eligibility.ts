@@ -235,7 +235,8 @@ async function main() {
     const multiPageEl = await NewProjectRequestPage();
     const { ProjectRequestForm } = await import("@/components/project-requests/project-request-form");
     const [formEl] = findElementsByType(multiPageEl, ProjectRequestForm);
-    check("6. The form receives BOTH accessible departments (the real dropdown data)", formEl?.props.departments?.length === 2 && formEl.props.departments.some((d: any) => d.id === deptA.id) && formEl.props.departments.some((d: any) => d.id === deptB.id));
+    const activeDeptCount = await prisma.department.count({ where: { isActive: true } });
+    check("6. The form receives EVERY active department as a destination (incl. both of the user's own) — not just memberships", formEl?.props.departments?.length === activeDeptCount && formEl.props.departments.some((d: any) => d.id === deptA.id) && formEl.props.departments.some((d: any) => d.id === deptB.id));
     check("6. ...and defaultDepartmentId is the REAL active workspace (deptB), pre-selecting it without forcing it", formEl?.props.defaultDepartmentId === deptB.id);
 
     // ══════════════════════ 7. "All Workspaces" is never a real department ══════════════════════
@@ -310,7 +311,9 @@ async function main() {
     currentCookieValue = undefined;
     const noDeptPageEl = await NewProjectRequestPage();
     const noDeptBodyStr = JSON.stringify(noDeptPageEl, (_k, v) => (typeof v === "function" ? undefined : v));
-    check("A user with a TRULY empty accessible set still sees the 'no department' empty state (never hidden by this fix)", /don.t belong to any active department/i.test(noDeptBodyStr));
+    const { ProjectRequestForm: NoDeptForm } = await import("@/components/project-requests/project-request-form");
+    const [noDeptForm] = findElementsByType(noDeptPageEl, NoDeptForm);
+    check("A user with NO department membership now gets the form with every active department (destination rule), not an empty state", !!noDeptForm && noDeptForm.props.departments.length === (await prisma.department.count({ where: { isActive: true } })) && !/don.t belong to any active department/i.test(noDeptBodyStr));
     const noDeptResolution = await resolveDepartmentForRequest(noDeptUser.id, Role.USER, undefined);
     check("...and resolveDepartmentForRequest itself reports no_department", !noDeptResolution.ok && noDeptResolution.reason === "no_department");
 

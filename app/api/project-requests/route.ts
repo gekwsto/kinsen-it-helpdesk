@@ -3,7 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/permissions";
 import { createProjectRequestSchema } from "@/lib/validations";
 import { apiError, zodErrorResponse, unauthorizedResponse, internalErrorResponse } from "@/lib/api-errors";
-import { resolveDepartmentForRequest, resolveIntermediateApprovers, notifyIntermediateApprovers, notifyEligibleApproversOfSubmission, notifyEligibleApproversReadyForProjectCreation, nextProjectRequestStatus } from "@/lib/services/project-request-service";
+import { resolveProjectRequestDestinationDepartment, resolveIntermediateApprovers, notifyIntermediateApprovers, notifyEligibleApproversOfSubmission, notifyEligibleApproversReadyForProjectCreation, nextProjectRequestStatus } from "@/lib/services/project-request-service";
 import { canSkipFinalApproval } from "@/lib/services/project-request-approver-eligibility-service";
 import { scheduleSetupReminderInTx } from "@/lib/services/project-request-setup-reminder-service";
 
@@ -11,11 +11,11 @@ import { scheduleSetupReminderInTx } from "@/lib/services/project-request-setup-
 // (requesterId, department membership, status) is resolved/verified
 // SERVER-SIDE only — the client never supplies, and the server never
 // trusts, an id for any of them. Submission itself needs no special
-// permission beyond an active department membership (or, for a
-// global-scope role, canViewAllDepartments) — ANY authenticated user may
-// submit a request; approval is a separate, department-scoped permission
-// checked only later, at decision time. See
-// lib/services/project-request-service.ts for resolveDepartmentForRequest.
+// permission — ANY signed-in active user may submit a request, to any
+// ACTIVE destination Department (no membership required; see
+// resolveProjectRequestDestinationDepartment in
+// lib/services/project-request-service.ts). Approval is a separate,
+// department-scoped permission checked only later, at decision time.
 export async function POST(req: NextRequest) {
   try {
     const session = await requireAuth();
@@ -25,22 +25,21 @@ export async function POST(req: NextRequest) {
     if (!parsed.success) return zodErrorResponse(parsed.error);
     const data = parsed.data;
 
-    // Department: resolved from the SAME canonical accessible-departments
-    // set the workspace selector uses (see resolveDepartmentForRequest's own
-    // doc comment) — a single accessible department is auto-selected; more
-    // than one requires an explicit, real match — a forged departmentId (or
-    // the synthetic "All Workspaces" value) is rejected here, never
-    // silently accepted or substituted.
-    const departmentResolution = await resolveDepartmentForRequest(session.user.id, session.user.role, data.departmentId);
+    // Department = the request's DESTINATION (who it is for), never the
+    // requester's membership: any signed-in active user may submit to any
+    // ACTIVE Department in any Company (resolveProjectRequestDestinationDepartment).
+    // Required; a missing, inactive, unknown or "All Workspaces" value is
+    // rejected here, never substituted. Submitting grants no membership or
+    // permission — routing below (approvers, notifications, Final-Approval
+    // skip) uses this department exactly as before.
+    const departmentResolution = await resolveProjectRequestDestinationDepartment(data.departmentId);
     if (!departmentResolution.ok) {
       const message =
-        departmentResolution.reason === "no_department"
-          ? "You don't belong to any active department, so you can't submit a Project Request."
-          : departmentResolution.reason === "ambiguous"
-          ? "You belong to more than one department — select which one this request is for."
+        departmentResolution.reason === "missing"
+          ? "Select the department this request is for."
           : departmentResolution.reason === "all_workspaces_not_allowed"
           ? "Select a specific department — \"All Workspaces\" isn't a real department."
-          : "You don't have access to the selected department.";
+          : "The selected department doesn't exist or is no longer active.";
       return NextResponse.json(apiError("invalid_department", message, { field: "departmentId" }), { status: 400 });
     }
 

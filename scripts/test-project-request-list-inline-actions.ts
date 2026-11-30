@@ -264,6 +264,7 @@ async function main() {
 
     const basePayload = {
       title: `PR List Request ${RUN_ID}`,
+      departmentId: dept.id,
       description: "A description that is definitely long enough.",
       importance: 2,
       projectTypeId: type.id,

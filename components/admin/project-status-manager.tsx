@@ -39,7 +39,7 @@ type FormState = { id: string | null; label: string; color: string; sortOrder: s
 const EMPTY_FORM: FormState = { id: null, label: "", color: "#94a3b8", sortOrder: "", canonicalStatus: "IN_PROGRESS", isActive: true };
 
 /**
- * Administration -> Project Statuses (ADMIN only). Same Card + Table +
+ * Administration -> Project Statuses (projectStatus.manage — enforced by the page and every API). Same Card + Table +
  * Dialog conventions as the Ticket/Activity Status admin screens. Business
  * protections are enforced server-side (lib/services/project-status-service.ts);
  * the disabled controls here only mirror them:

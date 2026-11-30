@@ -76,6 +76,24 @@ export async function hasExplicitProjectRequestGrant(
   return hasDepartmentPermission(membership.role, permissionKey, membership.customRoleId);
 }
 
+/**
+ * Batch form of canSkipFinalApproval for MANY candidate departments (the
+ * Project Request form lists every active department): a global grant
+ * covers all of them; otherwise only departments where the user holds an
+ * active membership whose role grants it — exactly canSkipFinalApproval's
+ * rule, without one query pair per department.
+ */
+export async function listSkipFinalApprovalDepartmentIds(userId: string, role: Role, customRoleId: string | null | undefined, departmentIds: string[]): Promise<string[]> {
+  if (await hasExplicitGlobalGrant(role, customRoleId, SKIP_FINAL_APPROVAL_PERMISSION_KEY)) return departmentIds;
+  const candidates = new Set(departmentIds);
+  const memberships = await prisma.departmentMembership.findMany({ where: { userId, isActive: true }, select: { departmentId: true } });
+  const result: string[] = [];
+  for (const m of memberships) {
+    if (candidates.has(m.departmentId) && (await canSkipFinalApproval(userId, role, customRoleId, m.departmentId))) result.push(m.departmentId);
+  }
+  return result;
+}
+
 /** Convenience: effective Skip Final Approval for this department (see SKIP_FINAL_APPROVAL_PERMISSION_KEY). */
 export function canSkipFinalApproval(userId: string, role: Role, customRoleId: string | null | undefined, departmentId: string): Promise<boolean> {
   return hasExplicitProjectRequestGrant(userId, role, customRoleId, departmentId, SKIP_FINAL_APPROVAL_PERMISSION_KEY);

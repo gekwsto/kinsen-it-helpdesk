@@ -1196,12 +1196,11 @@ export const createProjectRequestSchema = z
     // whatever a client happened to submit. max(5000) matches every other
     // free-text Project Request field.
     replacementDescription: z.string().trim().max(5000).optional(),
-    // Only meaningful (and only ever consulted) when the requester belongs to
-    // more than one active department — resolveDepartmentForRequest ignores
-    // this entirely for a single-department requester and auto-selects
-    // instead. A value here that isn't one of the requester's OWN real,
-    // active memberships is always rejected server-side.
-    departmentId: z.string().optional(),
+    // REQUIRED destination Department (who the request is for) — any ACTIVE
+    // Department in any Company, independent of the requester's own
+    // memberships; existence + active re-checked server-side
+    // (resolveProjectRequestDestinationDepartment).
+    departmentId: z.string({ required_error: "Select the department this request is for" }).trim().min(1, "Select the department this request is for"),
     // The requester's OWN explicit choice among their verified SQLGeneral
     // direct manager(s) — NOT a free pick among permission-holders any
     // more. Whether this must be non-empty depends on the requester's own

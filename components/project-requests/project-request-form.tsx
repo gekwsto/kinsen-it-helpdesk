@@ -35,9 +35,9 @@ interface IntermediateApproverOption {
 }
 
 interface ProjectRequestFormProps {
-  /** The caller's own real, canonical accessible-departments set — the SAME one the workspace selector itself uses (see app/(main)/project-requests/new/page.tsx). A single entry is auto-selected and the picker is hidden entirely. */
+  /** Destination options: every ACTIVE Department across all Companies (listProjectRequestDestinationDepartments), independent of the requester's memberships. Always shown as a required, searchable picker. */
   departments: DepartmentOption[];
-  /** The active workspace's departmentId, ONLY when it's a real department (never the synthetic "All Workspaces" state) and already confirmed by the page to be in `departments` — a pre-selected default when there's more than one option, never an authorization decision; the server re-verifies whatever is actually submitted regardless. */
+  /** Optional pre-selection (the active workspace's department when it's a real, active one) — still editable; never an authorization decision (the server re-validates the submitted destination). */
   defaultDepartmentId?: string;
   /**
    * Every eligible manager in the requester's OWN verified SQLGeneral
@@ -84,7 +84,7 @@ export function ProjectRequestForm({ departments, defaultDepartmentId, intermedi
     defaultValues: {
       importance: 2,
       replacesExisting: false,
-      departmentId: departments.length === 1 ? departments[0].id : defaultDepartmentId,
+      departmentId: defaultDepartmentId,
       intermediateApproverIds: [],
       skipIntermediateApproval: false,
       skipFinalApproval: false,
@@ -179,36 +179,28 @@ export function ProjectRequestForm({ departments, defaultDepartmentId, intermedi
     <Card>
       <CardContent className="pt-6">
         <form onSubmit={handleSubmit(onSubmit)} className="space-y-5">
-          {departments.length > 1 && (
-            <div className="space-y-2">
-              <Label htmlFor="departmentId">
-                Department <span className="text-destructive">*</span>
-              </Label>
-              <WorkspaceCombobox
-                id="departmentId"
-                workspaces={departments}
-                value={departmentId ?? ""}
-                onChange={(v) => setValue("departmentId", v, { shouldValidate: true })}
-                placeholder="Select a department"
-                // `departments` here is the active-workspace resolver's
-                // own take-bounded initial list (WORKSPACE_LIST_TAKE, see
-                // lib/services/workspace-service.ts) — a Department beyond
-                // that bound wouldn't otherwise be reachable at all. Reuses
-                // the EXACT same listAccessibleWorkspaces call (via the
-                // pre-existing /api/workspace/search endpoint the header
-                // workspace switcher already relies on) that built
-                // `departments` in the first place — same eligibility rule,
-                // no new endpoint, no authorization change.
-                remoteSearch={async (q) => {
-                  const res = await fetch(`/api/workspace/search?q=${encodeURIComponent(q)}`);
-                  if (!res.ok) return [];
-                  const data = await res.json().catch(() => null);
-                  return Array.isArray(data?.workspaces) ? data.workspaces : [];
-                }}
-              />
-              {errors.departmentId && <p className="text-xs text-destructive">{errors.departmentId.message}</p>}
-            </div>
-          )}
+          {/* Destination Department (who the request is FOR) — always shown,
+              required, searchable; every active Department in every Company,
+              independent of the requester's memberships. Changing it re-
+              evaluates the Department-dependent Skip Final Approval option
+              below (cleared when not allowed for the new Department). */}
+          <div className="space-y-2">
+            <Label htmlFor="departmentId">
+              Department <span className="text-destructive">*</span>
+            </Label>
+            <WorkspaceCombobox
+              id="departmentId"
+              workspaces={departments}
+              value={departmentId ?? ""}
+              onChange={(v) => setValue("departmentId", v, { shouldValidate: true })}
+              placeholder="Select department"
+              searchPlaceholder="Search departments..."
+              emptyText="No departments found"
+              noMatchText="No departments found"
+            />
+            <p className="text-xs text-muted-foreground">The department this request is for — any active department.</p>
+            {errors.departmentId && <p className="text-xs text-destructive">{errors.departmentId.message}</p>}
+          </div>
 
           <div className="space-y-2">
             <Label htmlFor="title">

@@ -137,6 +137,7 @@ async function main() {
         title: `${TAG} request`,
         description: "Financials fixture — description long enough for validation.",
         importance: 2,
+        departmentId: dept.id,
         projectTypeId: reqType.id,
         teamConcerned: "Engineering",
         expectedBenefits: "Benefits text long enough for validation.",
@@ -399,7 +400,7 @@ async function main() {
     console.log("\n=== 33-44. Project aggregation: exact sum, null-safe, isolated, consistent across endpoints ===\n");
     currentSession = { user: { id: worker1.id, role: Role.USER, customRoleId: null } };
     const emptyReqRes = await requestsPOST(
-      jsonReq({ title: `${TAG} empty request`, description: "Empty Project fixture, long enough description.", importance: 1, projectTypeId: reqType.id, teamConcerned: "Eng", expectedBenefits: "Benefits long enough.", replacesExisting: false, intermediateApproverIds: [fixtureManager.id] })
+      jsonReq({ title: `${TAG} empty request`, departmentId: dept.id, description: "Empty Project fixture, long enough description.", importance: 1, projectTypeId: reqType.id, teamConcerned: "Eng", expectedBenefits: "Benefits long enough.", replacesExisting: false, intermediateApproverIds: [fixtureManager.id] })
     );
     const emptyReqBody = await emptyReqRes.json();
     requestIds.push(emptyReqBody.id);
