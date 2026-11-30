@@ -25,6 +25,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-project-activity-realtime-mutation-inventory.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
 (globalThis as any).React = React;
@@ -335,7 +336,7 @@ async function main() {
       }
       const scopedEditor = await prisma.user.create({ data: { email: `rt-inv-expected-editor-${RUN_ID}@kinsen.gr`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true } });
       userIds.push(scopedEditor.id);
-      await prisma.departmentMembership.create({ data: { userId: scopedEditor.id, departmentId: scopedDept.id, role: "VIEWER", customRoleId: editRole.id, source: "MANUAL", isPrimary: true, isActive: true } });
+      await membershipFixture.create({ data: { userId: scopedEditor.id, departmentId: scopedDept.id, role: "VIEWER", customRoleId: editRole.id, source: "MANUAL", isPrimary: true, isActive: true } });
       currentSession = { user: { id: scopedEditor.id, role: Role.USER, customRoleId: null } };
       const waitScoped = waitForNotification(activityListener, 1_500);
       const waitScopedP = waitForNotification(projectListener, 1_500);
@@ -477,7 +478,7 @@ async function main() {
     await prisma.rolePermission.createMany({ data: [{ roleKey: customRole.key, permissionId: projViewPerm.id }, { roleKey: customRole.key, permissionId: actViewPerm.id }] });
     const scopedUser = await prisma.user.create({ data: { email: `rt-inv-scoped-${RUN_ID}@kinsen.gr`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true } });
     userIds.push(scopedUser.id);
-    const membership = await prisma.departmentMembership.create({ data: { userId: scopedUser.id, departmentId: dept.id, role: "AGENT_ASSIGNEE" as any, customRoleId: customRole.id, source: "MANUAL" as any, isPrimary: true, isActive: true } });
+    const membership = await membershipFixture.create({ data: { userId: scopedUser.id, departmentId: dept.id, role: "AGENT_ASSIGNEE" as any, customRoleId: customRole.id, source: "MANUAL" as any, isPrimary: true, isActive: true } });
 
     currentSession = { user: { id: scopedUser.id, role: Role.USER, customRoleId: null } };
     const { default: ProjectsPage } = await import("@/app/(main)/projects/page");

@@ -10,6 +10,7 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-membership-and-feedback-recipients.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { chromium, type Browser, type Page } from "playwright";
 import { prisma } from "@/lib/prisma";
 import { createDepartment } from "@/lib/services/department-service";
@@ -51,7 +52,7 @@ async function main() {
     ids.depts.push(active.id, inactive.id);
     const admin = await mkUser("admin", Role.ADMIN);
     const target = await mkUser("target");
-    await prisma.departmentMembership.create({ data: { userId: target.id, departmentId: inactive.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL, isPrimary: false, isActive: true } });
+    await membershipFixture.create({ data: { userId: target.id, departmentId: inactive.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL, isPrimary: false, isActive: true } });
     await prisma.department.update({ where: { id: inactive.id }, data: { isActive: false } });
 
     console.log("\n=== 1. Add Membership: active departments only ===\n");

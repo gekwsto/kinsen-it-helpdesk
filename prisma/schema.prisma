@@ -89,6 +89,48 @@ enum MembershipSource {
   SQLGENERAL_DEPARTMENT
 }
 
+enum AccessGrantSource {
+  MANUAL
+  MICROSOFT_MAPPING
+  SQLGENERAL_HR
+  LEGACY_UNVERIFIED
+}
+
+enum PlacementSource {
+  MANUAL
+  SQLGENERAL
+  MICROSOFT
+  LEGACY
+}
+
+enum MembershipSyncSource {
+  MICROSOFT
+  SQLGENERAL
+}
+
+enum MembershipAuditAction {
+  GRANT_CREATED
+  GRANT_UPDATED
+  GRANT_REMOVED
+  PLACEMENT_SET
+  PLACEMENT_CLEARED
+  PLACEMENT_LOCKED
+  PLACEMENT_UNLOCKED
+  SUPPRESSION_CREATED
+  SUPPRESSION_REMOVED
+  EFFECTIVE_CHANGED
+  MIGRATED
+}
+
+enum MembershipActorType {
+  ADMIN
+  MICROSOFT_LOGIN
+  MICROSOFT_DIRECTORY_SYNC
+  SQLGENERAL_WORKER
+  MIGRATION
+  SYSTEM
+}
+
 // Marks a Department/Company row as created BY the SQLGeneral Organization
 // Sync (as opposed to manually by an admin, or by Microsoft Directory Sync,
 // which currently tags no provenance on nodes at all). Null on every
@@ -319,6 +361,9 @@ model Department {
   subDepartments          SubDepartment[]
   users                   User[]
   memberships             DepartmentMembership[]
+  userPlacements          UserDepartmentPlacement[]
+  accessGrants            DepartmentAccessGrant[]
+  accessSuppressions      DepartmentAccessSuppression[]
   microsoftMappings       MicrosoftDepartmentMapping[]
   tickets                 Ticket[]
   pendingTickets          PendingTicket[]
@@ -403,6 +448,110 @@ model DepartmentMembership {
   @@index([departmentId])
   @@index([userId])
   @@index([customRoleId])
+}
+
+// ─── Department access: placement + source-owned grants (membership v2) ────
+// DepartmentMembership (above) is the EFFECTIVE, computed membership every
+// authorization consumer reads. It is written ONLY by
+// lib/services/membership/membership-service.ts, which derives it from the
+// tables below inside one per-user locked transaction (a database trigger
+// rejects any other writer — see the 20261207090000 migration).
+
+/// The single organizational placement ("primary department") of a user.
+model UserDepartmentPlacement {
+  userId       String          @id
+  user         User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  departmentId String
+  department   Department      @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+  source       PlacementSource
+  /// LEGACY placements only: the pre-migration DepartmentMembership.source, so the effective row keeps reporting it.
+  sourceDetail MembershipSource?
+  /// Role carried by the placement's own (implicit) access to its department.
+  role         DepartmentRole
+  customRoleId String?
+  customRole   CustomRole?     @relation("PlacementCustomRole", fields: [customRoleId], references: [id], onDelete: SetNull)
+  placedById   String?
+  placedAt     DateTime        @default(now())
+  /// Explicit primary lock (DepartmentMembership.primaryLocked* mirrors it).
+  lockedById   String?
+  lockedAt     DateTime?
+  updatedAt    DateTime        @updatedAt
+
+  @@index([departmentId])
+  @@index([customRoleId])
+}
+
+/// One access grant per (user, department, source). Sources coexist and never touch each other's rows.
+model DepartmentAccessGrant {
+  id           String            @id @default(cuid())
+  userId       String
+  user         User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  departmentId String
+  department   Department        @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+  source       AccessGrantSource
+  role         DepartmentRole
+  customRoleId String?
+  customRole   CustomRole?       @relation("GrantCustomRole", fields: [customRoleId], references: [id], onDelete: SetNull)
+  /// MICROSOFT_MAPPING: the mapping type (MICROSOFT_GROUP/_APP_ROLE/_JOB_TITLE/_DEPARTMENT). LEGACY_UNVERIFIED: the pre-migration source.
+  sourceDetail MembershipSource?
+  /// e.g. the SQLGeneral HR department id.
+  sourceRef    String?
+  grantedById  String?
+  reason       String?
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
+
+  @@unique([userId, departmentId, source])
+  @@index([departmentId])
+  @@index([customRoleId])
+}
+
+/// Persistent admin block: the department stays inaccessible whatever grants or placement exist, until an admin lifts it.
+model DepartmentAccessSuppression {
+  id           String     @id @default(cuid())
+  userId       String
+  user         User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  departmentId String
+  department   Department @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+  createdById  String
+  reason       String
+  createdAt    DateTime   @default(now())
+
+  @@unique([userId, departmentId])
+  @@index([departmentId])
+}
+
+/// Out-of-order protection: the observation time of the newest external result applied per (user, sync source).
+model MembershipSyncWatermark {
+  userId         String
+  user           User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  source         MembershipSyncSource
+  lastObservedAt DateTime
+  updatedAt      DateTime            @updatedAt
+
+  @@id([userId, source])
+}
+
+/// Append-only membership history, written in the same transaction as the change. No foreign keys: survives user/department deletion.
+model MembershipAuditEvent {
+  id             String                @id @default(cuid())
+  userId         String
+  userEmail      String
+  departmentId   String?
+  departmentName String?
+  action         MembershipAuditAction
+  actorType      MembershipActorType
+  actorUserId    String?
+  source         String?
+  correlationId  String?
+  reason         String
+  before         Json?
+  after          Json?
+  createdAt      DateTime              @default(now())
+
+  @@index([userId, createdAt])
+  @@index([departmentId, createdAt])
+  @@index([correlationId])
 }
 
 // Pure data table: maps a Microsoft/Entra signal (profile department string,
@@ -1054,6 +1203,10 @@ model User {
   customRoleId String?
 
   departmentMemberships    DepartmentMembership[]
+  departmentPlacement      UserDepartmentPlacement?
+  departmentAccessGrants   DepartmentAccessGrant[]
+  departmentAccessSuppressions DepartmentAccessSuppression[]
+  membershipSyncWatermarks MembershipSyncWatermark[]
   subDepartmentMemberships SubDepartmentMembership[]
 
   requestedTickets                    Ticket[]                             @relation("TicketRequester")
@@ -2966,6 +3119,8 @@ model CustomRole {
   scope                             RoleScope                    @default(GLOBAL)
   users                             User[]                       @relation("UserCustomRole")
   departmentMemberships             DepartmentMembership[]       @relation("DepartmentMembershipCustomRole")
+  departmentPlacements              UserDepartmentPlacement[]    @relation("PlacementCustomRole")
+  departmentAccessGrants            DepartmentAccessGrant[]      @relation("GrantCustomRole")
   // Microsoft mappings that grant this role — see MicrosoftDepartmentMapping's
   // globalCustomRoleId/departmentCustomRoleId comments. Referenced by the
   // role-deletion guard (app/api/admin/roles/[id]/route.ts) so a role in use

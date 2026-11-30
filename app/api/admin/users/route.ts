@@ -191,32 +191,29 @@ export async function POST(req: NextRequest) {
         },
       });
 
+      const actor = { type: "ADMIN" as const, userId: session.user.id, correlationId: `admin-user-create:${newUser.id}` };
       for (const row of rows) {
         await grantManualMembership(
           newUser.id,
           row.departmentId,
           row.customRoleId ? { customRoleId: row.customRoleId } : { role: row.role! },
-          tx
+          tx,
+          actor
         );
+      }
+
+      // Placement (primary department) in the SAME transaction — membership
+      // v2 writes are atomic with the account they belong to.
+      if (resolvedPrimaryId) {
+        await setPrimaryDepartmentMembership(newUser.id, resolvedPrimaryId, MembershipSource.MANUAL, {
+          role: translateGlobalRoleToDepartmentRole(data.role),
+          actor,
+          tx,
+        });
       }
 
       return newUser;
     });
-
-    // The primary department is a UI convenience over the real source of
-    // truth (DepartmentMembership) — setPrimaryDepartmentMembership is the
-    // single atomic write path for it, always called when a primary was
-    // resolved (whether or not that department was ALSO one of the explicit
-    // membership rows above — it's idempotent-safe either way: reuses the
-    // row grantManualMembership may have just created, or creates a fresh
-    // one, then marks it primary and mirrors User.departmentId in one
-    // transaction). A bounded transaction of its own, run after the outer
-    // one commits — matches this app's established "never one giant shared
-    // transaction across a multi-step write" rule.
-    if (resolvedPrimaryId) {
-      const desiredRole = translateGlobalRoleToDepartmentRole(data.role);
-      await setPrimaryDepartmentMembership(created.id, resolvedPrimaryId, MembershipSource.MANUAL, { role: desiredRole });
-    }
 
     const user = await prisma.user.findUnique({ where: { id: created.id }, include: USER_INCLUDE });
 

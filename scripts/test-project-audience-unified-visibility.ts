@@ -21,6 +21,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-project-audience-unified-visibility.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
 (globalThis as any).React = React;
@@ -99,7 +100,7 @@ async function main() {
     return u;
   }
   async function addMembership(userId: string, departmentId: string, isActive = true) {
-    const m = await prisma.departmentMembership.create({
+    const m = await membershipFixture.create({
       data: { userId, departmentId, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL, isPrimary: true, isActive },
     });
     membershipIds.push(m.id);
@@ -265,7 +266,7 @@ async function main() {
     const afterJoinWhere = await buildProjectListWhere(freshUser.id, Role.USER);
     const afterJoinMatches = "denied" in afterJoinWhere ? [] : await prisma.project.findMany({ where: { AND: [afterJoinWhere as any, { id: projectId }] } });
     check("Immediately after joining (no Project edit) — list where now matches", afterJoinMatches.length === 1);
-    await prisma.departmentMembership.update({ where: { id: freshMembership.id }, data: { isActive: false } });
+    await membershipFixture.update({ where: { id: freshMembership.id }, data: { isActive: false } });
     const afterLeaveWhere = await buildProjectListWhere(freshUser.id, Role.USER);
     const afterLeaveMatches = "denied" in afterLeaveWhere ? [] : await prisma.project.findMany({ where: { AND: [afterLeaveWhere as any, { id: projectId }] } });
     check("Deactivating the membership immediately revokes list-level access too", afterLeaveMatches.length === 0);

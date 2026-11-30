@@ -16,6 +16,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-project-request-replacement-description.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
 (globalThis as any).React = React;
@@ -200,7 +201,7 @@ async function main() {
 
     const requester = await prisma.user.create({ data: { email: `pr-replace-requester-${RUN_ID}@kinsen.gr`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true } });
     userIds.push(requester.id);
-    await prisma.departmentMembership.create({ data: { userId: requester.id, departmentId: dept.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL, isPrimary: true, isActive: true } });
+    await membershipFixture.create({ data: { userId: requester.id, departmentId: dept.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL, isPrimary: true, isActive: true } });
 
     const globalApproverRole = await prisma.customRole.create({ data: { key: `PR_REPLACE_APPROVER_${RUN_ID}`, name: `PR Replace Approver ${RUN_ID}`, isBuiltIn: false, scope: "GLOBAL" as any, isActive: true } });
     customRoleIds.push(globalApproverRole.id);
@@ -214,7 +215,7 @@ async function main() {
     await prisma.rolePermission.create({ data: { roleKey: globalApproverRole.key, permissionId: projectAssignablePerm.id } });
     const systemApprover = await prisma.user.create({ data: { email: `pr-replace-sysapprover-${RUN_ID}@kinsen.gr`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true } });
     userIds.push(systemApprover.id);
-    await prisma.departmentMembership.create({ data: { userId: systemApprover.id, departmentId: dept.id, role: DepartmentRole.VIEWER, customRoleId: globalApproverRole.id, source: MembershipSource.MANUAL, isPrimary: true, isActive: true } });
+    await membershipFixture.create({ data: { userId: systemApprover.id, departmentId: dept.id, role: DepartmentRole.VIEWER, customRoleId: globalApproverRole.id, source: MembershipSource.MANUAL, isPrimary: true, isActive: true } });
 
     const intermediateApproverRole = await prisma.customRole.create({ data: { key: `PR_REPLACE_INTERMEDIATE_${RUN_ID}`, name: `PR Replace Intermediate Approver ${RUN_ID}`, isBuiltIn: false, scope: "GLOBAL" as any, isActive: true } });
     customRoleIds.push(intermediateApproverRole.id);

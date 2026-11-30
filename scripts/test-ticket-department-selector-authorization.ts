@@ -23,6 +23,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-ticket-department-selector-authorization.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
@@ -86,7 +87,7 @@ async function main() {
     // ticket.create by default), no membership/permission in Dept B at all.
     const requesterA = await prisma.user.create({ data: { email: `dept-selector-requester-a-${RUN_ID}@kinsen.gr`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS } });
     userIds.push(requesterA.id);
-    const membershipA = await prisma.departmentMembership.create({
+    const membershipA = await membershipFixture.create({
       data: { userId: requesterA.id, departmentId: deptA.id, role: DepartmentRole.REQUESTER, source: MembershipSource.MANUAL, isPrimary: true, isActive: true },
     });
     membershipIds.push(membershipA.id);
@@ -94,7 +95,7 @@ async function main() {
     // agentB: eligible full-view agent of Dept B ONLY.
     const agentB = await prisma.user.create({ data: { email: `dept-selector-agent-b-${RUN_ID}@kinsen.gr`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS } });
     userIds.push(agentB.id);
-    const membershipB = await prisma.departmentMembership.create({
+    const membershipB = await membershipFixture.create({
       data: { userId: agentB.id, departmentId: deptB.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL, isPrimary: true, isActive: true },
     });
     membershipIds.push(membershipB.id);
@@ -169,7 +170,7 @@ async function main() {
     // Give requesterA's own ticket a Dept-A full-view agent to check against too.
     const agentA = await prisma.user.create({ data: { email: `dept-selector-agent-a-${RUN_ID}@kinsen.gr`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS } });
     userIds.push(agentA.id);
-    const membershipAgentA = await prisma.departmentMembership.create({
+    const membershipAgentA = await membershipFixture.create({
       data: { userId: agentA.id, departmentId: deptA.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL, isPrimary: true, isActive: true },
     });
     membershipIds.push(membershipAgentA.id);

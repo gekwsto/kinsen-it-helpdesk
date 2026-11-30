@@ -14,6 +14,7 @@
  *
  * Usage: npx tsx scripts/test-director-scope.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { AuthProvider, MembershipSource, Role } from "@prisma/client";
 import { canViewAllDepartments, getPermissionsForRole } from "@/lib/permissions";
@@ -109,7 +110,7 @@ async function main() {
     otherDeptUser = await prisma.user.create({
       data: { email: `test-director-other-${RUN_ID}@kinsen.gr`, authProvider: AuthProvider.CREDENTIALS, role: Role.USER },
     });
-    const otherMembership = await prisma.departmentMembership.create({
+    const otherMembership = await membershipFixture.create({
       data: { userId: otherDeptUser.id, departmentId: deptA.id, role: "REQUESTER", source: MembershipSource.MANUAL, isActive: true },
     });
     membershipIds.push(otherMembership.id);

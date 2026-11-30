@@ -12,6 +12,7 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-project-request-list-inline-actions.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { chromium, type Page, type ConsoleMessage } from "playwright";
 import { prisma } from "@/lib/prisma";
 import { createDepartment } from "@/lib/services/department-service";
@@ -98,7 +99,7 @@ async function main() {
     const requesterUser = await prisma.user.findFirstOrThrow({ where: { email: REQUESTER_EMAIL } });
     const existingMembership = await prisma.departmentMembership.findFirst({ where: { userId: requesterUser.id, isActive: true } });
     if (!existingMembership) {
-      await prisma.departmentMembership.create({
+      await membershipFixture.create({
         data: { userId: requesterUser.id, departmentId: dept.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL, isPrimary: true, isActive: true },
       });
     } else {
@@ -106,7 +107,7 @@ async function main() {
       // department too so the create form auto-selects it unambiguously is
       // not guaranteed, but the explicit departmentId picker will still let
       // us choose it.
-      await prisma.departmentMembership.create({
+      await membershipFixture.create({
         data: { userId: requesterUser.id, departmentId: dept.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL, isPrimary: false, isActive: true },
       });
     }

@@ -36,6 +36,7 @@
  * Must run with --experimental-test-module-mocks (Node 24).
  * Usage: node --experimental-test-module-mocks --import tsx scripts/test-sqlgeneral-primary-placement.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { AuthProvider, DepartmentRole, MembershipSource, Role, OrganizationNodeSource } from "@prisma/client";
 
@@ -199,7 +200,7 @@ async function main() {
       // 2b. Exactly ONE purely-automatic (non-MANUAL) secondary membership,
       // no primary — the original production bug's exact shape — must stay pending.
       const userOne = await makeUser("pending-one-auto");
-      await prisma.departmentMembership.create({
+      await membershipFixture.create({
         data: { userId: userOne, departmentId: deptSecondary.id, role: DepartmentRole.VIEWER, source: MembershipSource.MICROSOFT_DEPARTMENT, isPrimary: false, isActive: true },
       });
       const ctxOne = await workspaceSvc.resolveActiveWorkspace(userOne, Role.USER, undefined);
@@ -210,10 +211,10 @@ async function main() {
       // broadened half of DO #2: must ALSO stay pending, not just the
       // single-membership case.
       const userTwo = await makeUser("pending-two-auto");
-      await prisma.departmentMembership.create({
+      await membershipFixture.create({
         data: { userId: userTwo, departmentId: deptSecondary.id, role: DepartmentRole.VIEWER, source: MembershipSource.MICROSOFT_DEPARTMENT, isPrimary: false, isActive: true },
       });
-      await prisma.departmentMembership.create({
+      await membershipFixture.create({
         data: { userId: userTwo, departmentId: deptA.id, role: DepartmentRole.VIEWER, source: MembershipSource.SQLGENERAL_DEPARTMENT, isPrimary: false, isActive: true },
       });
       const ctxTwo = await workspaceSvc.resolveActiveWorkspace(userTwo, Role.USER, undefined);
@@ -234,7 +235,7 @@ async function main() {
       // no narrowing" ergonomics for 2+ memberships.
       const userMixed = await makeUser("legit-secondary-mixed");
       await membershipSvc.grantManualMembership(userMixed, deptSecondary.id, { role: DepartmentRole.VIEWER });
-      await prisma.departmentMembership.create({
+      await membershipFixture.create({
         data: { userId: userMixed, departmentId: deptA.id, role: DepartmentRole.VIEWER, source: MembershipSource.MICROSOFT_DEPARTMENT, isPrimary: false, isActive: true },
       });
       const ctxMixed = await workspaceSvc.resolveActiveWorkspace(userMixed, Role.USER, undefined);

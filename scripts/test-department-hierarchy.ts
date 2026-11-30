@@ -27,6 +27,7 @@
  * Requires a reachable DATABASE_URL for tests 7-10 — reports clearly and
  * exits if unreachable; tests 1-6 are pure and always run.
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { Role, DepartmentRole, AuthProvider, MembershipSource } from "@prisma/client";
 import { canViewAllDepartments } from "@/lib/permissions";
@@ -146,21 +147,21 @@ async function runDbBackedTests() {
       data: { email: `hier-amber-${RUN_ID}@kinsen.gr`, name: `Amber Agent ${RUN_ID}`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true },
     });
 
-    const mgrMembership = await prisma.departmentMembership.create({
+    const mgrMembership = await membershipFixture.create({
       data: { userId: managerUser.id, departmentId: dept.id, role: DepartmentRole.DEPARTMENT_MANAGER, source: MembershipSource.MANUAL },
     });
     membershipIds.push(mgrMembership.id);
 
-    const inactiveMembership = await prisma.departmentMembership.create({
+    const inactiveMembership = await membershipFixture.create({
       data: { userId: inactiveMembershipUser.id, departmentId: dept.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL, isActive: false },
     });
     membershipIds.push(inactiveMembership.id);
 
-    const zMembership = await prisma.departmentMembership.create({
+    const zMembership = await membershipFixture.create({
       data: { userId: zUser.id, departmentId: dept.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL },
     });
     membershipIds.push(zMembership.id);
-    const aMembership = await prisma.departmentMembership.create({
+    const aMembership = await membershipFixture.create({
       data: { userId: aUser.id, departmentId: dept.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL },
     });
     membershipIds.push(aMembership.id);

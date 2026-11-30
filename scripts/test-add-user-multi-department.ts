@@ -23,6 +23,7 @@
  * applied (DepartmentMembership.customRoleId) — reports clearly and exits if
  * either is missing.
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { AuthProvider, DepartmentRole, MembershipSource, Role } from "@prisma/client";
 import { grantManualMembership } from "@/lib/services/department-membership-service";
@@ -230,7 +231,7 @@ async function main() {
 
     console.log("\nTesting canAssignUserToDepartment permission gate for a department.user.assign-only caller...\n");
     managerUser = await prisma.user.create({ data: { email: `test-multi-manager-${RUN_ID}@kinsen.gr`, authProvider: AuthProvider.CREDENTIALS, role: Role.USER } });
-    const managerMembership = await prisma.departmentMembership.create({
+    const managerMembership = await membershipFixture.create({
       data: { userId: managerUser.id, departmentId: deptA.id, role: DepartmentRole.DEPARTMENT_MANAGER, source: MembershipSource.MANUAL, isActive: true },
     });
     membershipIds.push(managerMembership.id);

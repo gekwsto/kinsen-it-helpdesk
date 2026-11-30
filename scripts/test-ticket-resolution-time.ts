@@ -21,6 +21,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-ticket-resolution-time.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import fs from "fs";
 import path from "path";
@@ -145,7 +146,7 @@ async function main() {
       return u;
     };
     const member = (userId: string, departmentId: string, role: DepartmentRole, customRoleId?: string) =>
-      prisma.departmentMembership.create({ data: { userId, departmentId, role, customRoleId: customRoleId ?? null, source: MembershipSource.MANUAL, isActive: true } });
+      membershipFixture.create({ data: { userId, departmentId, role, customRoleId: customRoleId ?? null, source: MembershipSource.MANUAL, isActive: true } });
     const mkCustomRole = async (suffix: string, keys: string[]) => {
       const r = await prisma.customRole.create({ data: { key: `${TAG}-${suffix}`, name: `${TAG} ${suffix}`, isBuiltIn: false, scope: RoleScope.DEPARTMENT, isActive: true } });
       customRoleKeys.push(r.key);

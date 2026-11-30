@@ -13,6 +13,7 @@
  * Requires a reachable DATABASE_URL — prints a clear message and exits if
  * one isn't configured/reachable, rather than failing confusingly.
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { DepartmentRole, GlobalRoleSource, MembershipSource, MicrosoftMappingSourceType, Role, AuthProvider } from "@prisma/client";
 import { syncMicrosoftUserDepartment, handleMicrosoftJwtSignIn } from "@/lib/services/microsoft-department-sync-service";
@@ -276,7 +277,7 @@ async function main() {
 
     console.log("\nScenario 6: MANUAL DepartmentMembership is protected\n");
     const manualMemberUser = await createTestUser();
-    await prisma.departmentMembership.create({
+    await membershipFixture.create({
       data: {
         userId: manualMemberUser.id,
         departmentId: department.id,

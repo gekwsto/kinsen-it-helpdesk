@@ -20,6 +20,7 @@
  * Usage: npx tsx scripts/test-role-in-use-and-hard-delete.ts
  * Requires a reachable DATABASE_URL — reports clearly and exits if unreachable.
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { Role, RoleScope, DepartmentRole } from "@prisma/client";
 
@@ -113,7 +114,7 @@ async function main() {
       data: { key: `TEST_MEMBERSHIP_IN_USE_${RUN_ID}`, name: `Membership In Use ${RUN_ID}`, isBuiltIn: false, scope: RoleScope.DEPARTMENT },
       select: { id: true, key: true },
     });
-    testDepartmentMembership = await prisma.departmentMembership.create({
+    testDepartmentMembership = await membershipFixture.create({
       data: {
         userId: testUser.id,
         departmentId: "dept-it",

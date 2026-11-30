@@ -22,6 +22,7 @@
  * Must run with --experimental-test-module-mocks (Node 24).
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-project-activity-detail-view-authorization.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
 (globalThis as any).React = React;
@@ -238,7 +239,7 @@ async function main() {
     // ── 4/5/6. Department A grant opens only Department A; workspace can't override ──
     console.log("\n4/5/6. Department A grant: only Department A; the active workspace never overrides the entity's department ===\n");
     const deptAUser = await makeUser("dept-a-user", Role.USER, noopGlobal.id);
-    await prisma.departmentMembership.create({ data: { userId: deptAUser.id, departmentId: deptA.id, role: DepartmentRole.REQUESTER, customRoleId: deptAViewRole.id, source: MembershipSource.MANUAL, isActive: true } });
+    await membershipFixture.create({ data: { userId: deptAUser.id, departmentId: deptA.id, role: DepartmentRole.REQUESTER, customRoleId: deptAViewRole.id, source: MembershipSource.MANUAL, isActive: true } });
     asUser(deptAUser.id, Role.USER, noopGlobal.id);
     currentCookieDepartmentId = null;
     check("4a. Department A project page renders", (await renderProject(projectA.id)).rendered);

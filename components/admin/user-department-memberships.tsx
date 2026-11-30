@@ -1,36 +1,22 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { toast } from "sonner";
 import { DepartmentRole, MembershipSource } from "@prisma/client";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 import { Button } from "@/components/ui/button";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { Badge } from "@/components/ui/badge";
+import { Textarea } from "@/components/ui/textarea";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { formatDateTime } from "@/lib/utils";
-import { Loader2, UserCheck, UserX, Plus } from "lucide-react";
-import {
-  MEMBERSHIP_SOURCE_LABELS,
-  MEMBERSHIP_SOURCE_COLORS,
-} from "@/components/admin/department-role-info";
+import { Loader2, Plus, ShieldOff, ShieldCheck, Star, Lock, History, RotateCcw, Trash2, CheckCircle2 } from "lucide-react";
+import type { MembershipState, MembershipStateDepartment } from "@/lib/services/membership/membership-service";
 
+/** Kept for compatibility with callers that still type a user's DepartmentMembership rows. */
 export interface UserMembership {
   id: string;
   departmentId: string;
   role: DepartmentRole;
-  /** Set when this membership's real role is a custom department role — `role` above is then just the required-but-unused VIEWER placeholder (see grantManualMembership). */
   customRoleId: string | null;
   customRole: { id: string; name: string; isActive: boolean } | null;
   source: MembershipSource;
@@ -49,40 +35,95 @@ interface DeptRoleOption {
   isActive: boolean;
 }
 
-/** The <Select> value for a membership's current role — matches how Microsoft Mapping's role selects encode the same built-in/custom distinction. */
-function membershipRoleValue(m: Pick<UserMembership, "role" | "customRoleId">): string {
-  return m.customRoleId ? `custom:${m.customRoleId}` : m.role;
+interface AuditEventView {
+  id: string;
+  createdAt: string;
+  action: string;
+  departmentName: string | null;
+  actorType: string;
+  actorName: string | null;
+  source: string | null;
+  reason: string;
 }
+
+const JUSTIFICATION_LABEL: Record<string, string> = {
+  MANUAL: "Manual (admin)",
+  PLACEMENT: "Primary placement",
+  MICROSOFT_MAPPING: "Microsoft mapping",
+  SQLGENERAL_HR: "SQLGeneral HR department",
+  LEGACY_UNVERIFIED: "Legacy — unverified",
+};
+const PLACEMENT_SOURCE_LABEL: Record<string, string> = { MANUAL: "set by admin", SQLGENERAL: "SQLGeneral", MICROSOFT: "Microsoft", LEGACY: "legacy" };
+const ACTOR_LABEL: Record<string, string> = {
+  ADMIN: "Admin",
+  MICROSOFT_LOGIN: "Microsoft login",
+  MICROSOFT_DIRECTORY_SYNC: "Microsoft directory sync",
+  SQLGENERAL_WORKER: "SQLGeneral sync",
+  MIGRATION: "Migration",
+  SYSTEM: "System",
+};
+
+const roleValueOf = (role: DepartmentRole | null | undefined, customRoleId: string | null | undefined) => (customRoleId ? `custom:${customRoleId}` : role ?? "");
 
 interface UserDepartmentMembershipsProps {
   userId: string;
-  memberships: UserMembership[];
+  /** Departments offered by "Add Membership" (active departments). */
   departments: { id: string; name: string; slug: string }[];
-  onChange: (memberships: UserMembership[]) => void;
+  /** Fresh state after every load / action — the parent uses `version` and `placement` for Save. */
+  onStateChange?: (state: MembershipState | null) => void;
+  /** Bump to force a reload (e.g. after the parent's Save got a version conflict). */
+  reloadKey?: number;
 }
 
 /**
- * Read/manage a single user's DepartmentMembership rows from the admin user
- * edit dialog. Reuses the exact same department-scoped endpoints Phase 3
- * built for the per-department members page
- * (POST/DELETE /api/admin/departments/{departmentId}/members[...]) — no new
- * backend, just a user-centric view over the same data.
+ * Membership v2 editor for one user (Edit User dialog). Always shows the
+ * CURRENT server state: it loads GET /api/admin/users/{id}/membership-state on
+ * open, and every action (POST /api/admin/users/{id}/memberships) sends the
+ * stateVersion it was built from and replaces the local state with the
+ * server's response — a concurrent change (another admin, a login, a sync)
+ * is surfaced as a 409 with the fresh state, never silently overwritten.
  */
-export function UserDepartmentMemberships({ userId, memberships, departments, onChange }: UserDepartmentMembershipsProps) {
-  const [busyId, setBusyId] = useState<string | null>(null);
-
-  // ── Add Membership (collapsed until opened, keeps the modal compact) ──
+export function UserDepartmentMemberships({ userId, departments, onStateChange, reloadKey = 0 }: UserDepartmentMembershipsProps) {
+  const [state, setState] = useState<MembershipState | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [allDeptRoleOptions, setAllDeptRoleOptions] = useState<DeptRoleOption[]>([]);
+  const assignableRoleOptions = allDeptRoleOptions.filter((o) => o.isActive);
   const [addOpen, setAddOpen] = useState(false);
   const [addDeptId, setAddDeptId] = useState("");
   const [addRoleValue, setAddRoleValue] = useState("");
-  const [adding, setAdding] = useState(false);
-  // Fetched WITH disabled roles included (includeInactive=true) so an
-  // existing membership already on a since-disabled role can still be shown
-  // correctly (see membershipRoleOptions below) — `assignableRoleOptions`
-  // (active only) is what's actually offered for a NEW selection, exactly
-  // matching the pre-existing "Add Membership" behavior.
-  const [allDeptRoleOptions, setAllDeptRoleOptions] = useState<DeptRoleOption[]>([]);
-  const assignableRoleOptions = allDeptRoleOptions.filter((o) => o.isActive);
+  const [blockTarget, setBlockTarget] = useState<MembershipStateDepartment | null>(null);
+  const [blockReason, setBlockReason] = useState("");
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [history, setHistory] = useState<AuditEventView[] | null>(null);
+
+  // The parent's callback lives in a ref so a new function identity on every
+  // parent render never retriggers the load effect.
+  const onStateChangeRef = useRef(onStateChange);
+  onStateChangeRef.current = onStateChange;
+  const applyState = useCallback((next: MembershipState | null) => {
+    setState(next);
+    onStateChangeRef.current?.(next);
+  }, []);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await fetch(`/api/admin/users/${userId}/membership-state`, { cache: "no-store" });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error ?? "Failed to load memberships");
+      applyState(await res.json());
+    } catch (e: any) {
+      toast.error(e.message ?? "Failed to load memberships");
+      applyState(null);
+    } finally {
+      setLoading(false);
+    }
+  }, [userId, applyState]);
+
+  useEffect(() => {
+    load();
+    setHistory(null);
+  }, [load, reloadKey]);
 
   useEffect(() => {
     fetch("/api/admin/department-roles/options?includeInactive=true")
@@ -91,300 +132,255 @@ export function UserDepartmentMemberships({ userId, memberships, departments, on
       .catch(() => {});
   }, []);
 
-  /**
-   * The options a SPECIFIC membership row's Select should render: the
-   * normal assignable (active) list, plus — only if this row's CURRENT role
-   * isn't already in that list (i.e. it's since been disabled) — a
-   * synthetic entry built from the row's own persisted data so the real
-   * current role is shown clearly instead of silently falling back to
-   * nothing/a default. Selecting anything else from the list still only
-   * ever offers active roles, per the "disabled roles aren't offered for
-   * new assignments" requirement.
-   */
-  function membershipRoleOptions(m: UserMembership): DeptRoleOption[] {
-    const currentValue = membershipRoleValue(m);
-    if (assignableRoleOptions.some((o) => o.value === currentValue)) return assignableRoleOptions;
-    const known = allDeptRoleOptions.find((o) => o.value === currentValue);
-    const currentLabel = m.customRoleId
-      ? (m.customRole?.name ?? known?.label ?? "Unknown role")
-      : (known?.label ?? m.role);
-    return [
-      {
-        value: currentValue,
-        label: `${currentLabel} (disabled)`,
-        isCustom: !!m.customRoleId,
-        customRoleId: m.customRoleId ?? undefined,
-        isActive: false,
-      },
-      ...assignableRoleOptions,
-    ];
+  const loadHistory = useCallback(async () => {
+    const res = await fetch(`/api/admin/users/${userId}/membership-audit?take=30`, { cache: "no-store" });
+    if (res.ok) setHistory((await res.json()).events);
+  }, [userId]);
+
+  async function act(key: string, body: Record<string, unknown>, success: string) {
+    if (!state) return false;
+    setBusyKey(key);
+    try {
+      const res = await fetch(`/api/admin/users/${userId}/memberships`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...body, expectedVersion: state.version }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (json.state) applyState(json.state);
+      if (!res.ok) {
+        if (json.code === "membership_version_conflict") toast.warning(json.error);
+        else toast.error(typeof json.error === "string" ? json.error : "Membership update failed");
+        return false;
+      }
+      toast.success(success);
+      if (historyOpen) loadHistory();
+      return true;
+    } catch {
+      toast.error("Membership update failed");
+      return false;
+    } finally {
+      setBusyKey(null);
+    }
   }
 
-  // Departments the user doesn't already have an active membership in —
-  // adding one where they're already active would just be a role change,
-  // which the existing per-row Select below already handles.
-  const activeDeptIds = new Set(memberships.filter((m) => m.isActive).map((m) => m.departmentId));
+  const roleBody = (value: string) => {
+    const option = allDeptRoleOptions.find((o) => o.value === value);
+    return option?.isCustom && option.customRoleId ? { customRoleId: option.customRoleId } : { role: value as DepartmentRole };
+  };
+
+  function rowRoleOptions(d: MembershipStateDepartment): DeptRoleOption[] {
+    const current = currentRoleValue(d);
+    if (!current || assignableRoleOptions.some((o) => o.value === current)) return assignableRoleOptions;
+    const known = allDeptRoleOptions.find((o) => o.value === current);
+    return [{ value: current, label: `${known?.label ?? current} (disabled)`, isCustom: current.startsWith("custom:"), isActive: false }, ...assignableRoleOptions];
+  }
+  const currentRoleValue = (d: MembershipStateDepartment) =>
+    d.effective.isActive ? roleValueOf(d.effective.role, d.effective.customRoleId) : roleValueOf(d.row?.role, d.row?.customRoleId);
+
+  const departmentsShown = (state?.departments ?? []).filter((d) => d.row || d.grants.length > 0 || d.isPlacement || d.suppression);
+  const activeDeptIds = new Set(departmentsShown.filter((d) => d.effective.isActive).map((d) => d.departmentId));
   const availableDepartments = departments.filter((d) => !activeDeptIds.has(d.id));
 
-  const resetAdd = () => {
-    setAddDeptId("");
-    setAddRoleValue("");
-    setAddOpen(false);
-  };
+  if (loading && !state) {
+    return (
+      <div className="flex items-center gap-2 py-4 text-sm text-muted-foreground" data-testid="memberships-loading">
+        <Loader2 className="h-4 w-4 animate-spin" /> Loading current memberships…
+      </div>
+    );
+  }
 
-  const handleAddMembership = async () => {
-    if (!addDeptId || !addRoleValue) return;
-    // A brand-new membership only ever offers currently-assignable
-    // (active) roles — never the disabled-role synthetic entry, which only
-    // ever appears for an EXISTING row via membershipRoleOptions above.
-    const option = assignableRoleOptions.find((o) => o.value === addRoleValue);
-    const body = option?.isCustom && option.customRoleId ? { userId, customRoleId: option.customRoleId } : { userId, role: addRoleValue };
-    setAdding(true);
-    try {
-      const res = await fetch(`/api/admin/departments/${addDeptId}/members`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.error ?? "Failed to add membership");
-      }
-      const created = await res.json();
-      const department = departments.find((d) => d.id === addDeptId)!;
-      const existingIndex = memberships.findIndex((m) => m.departmentId === addDeptId);
-      const newRow: UserMembership = {
-        id: created.id,
-        departmentId: addDeptId,
-        role: created.role,
-        customRoleId: created.customRoleId ?? null,
-        customRole: option?.isCustom && option.customRoleId ? { id: option.customRoleId, name: option.label, isActive: true } : null,
-        source: created.source,
-        isActive: true,
-        createdAt: created.createdAt ?? new Date().toISOString(),
-        updatedAt: created.updatedAt ?? new Date().toISOString(),
-        department,
-      };
-      onChange(
-        existingIndex >= 0
-          ? memberships.map((m, i) => (i === existingIndex ? newRow : m))
-          : [...memberships, newRow]
-      );
-      toast.success(`Added to ${department.name}`);
-      resetAdd();
-    } catch (error: any) {
-      toast.error(error.message ?? "Failed to add membership");
-    } finally {
-      setAdding(false);
-    }
-  };
+  return (
+    <div className="space-y-3" data-testid="user-department-memberships" data-version={state?.version ?? ""}>
+      {state?.placementSuppressed && (
+        <p className="text-xs rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-amber-800 dark:border-amber-800 dark:bg-amber-900/20 dark:text-amber-300">
+          The organizational primary department ({state.placement?.departmentName}) is blocked for this user, so it gives no access. Unblock it, or change the primary department.
+        </p>
+      )}
 
-  /** `value` is whatever membershipRoleOptions(m) offered — a built-in DepartmentRole enum string or `custom:<id>` (see membershipRoleValue). */
-  const handleChangeRole = async (membership: UserMembership, value: string) => {
-    const option = [...assignableRoleOptions, ...allDeptRoleOptions].find((o) => o.value === value);
-    const body =
-      option?.isCustom && option.customRoleId
-        ? { userId, customRoleId: option.customRoleId }
-        : { userId, role: (option?.value ?? value) as DepartmentRole };
-    setBusyId(membership.id);
-    try {
-      const res = await fetch(`/api/admin/departments/${membership.departmentId}/members`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.error ?? "Failed to update membership");
-      }
-      const updated = await res.json();
-      onChange(
-        memberships.map((m) =>
-          m.id === membership.id
-            ? {
-                ...m,
-                role: updated.role,
-                customRoleId: updated.customRoleId ?? null,
-                customRole: option?.isCustom && option.customRoleId ? { id: option.customRoleId, name: option.label, isActive: option.isActive } : null,
-                source: MembershipSource.MANUAL,
-                isActive: true,
-                updatedAt: updated.updatedAt ?? new Date().toISOString(),
-              }
-            : m
-        )
-      );
-      toast.success("Membership updated");
-    } catch (error: any) {
-      toast.error(error.message ?? "Failed to update membership");
-    } finally {
-      setBusyId(null);
-    }
-  };
+      {departmentsShown.length === 0 ? (
+        <p className="text-sm text-muted-foreground py-2">No department memberships yet.</p>
+      ) : (
+        <ul className="divide-y rounded-lg border">
+          {departmentsShown.map((d) => {
+            const manual = d.grants.find((g) => g.source === "MANUAL");
+            const legacy = d.grants.find((g) => g.source === "LEGACY_UNVERIFIED");
+            const busy = busyKey?.startsWith(d.departmentId) ?? false;
+            return (
+              <li key={d.departmentId} className="p-3 space-y-2" data-testid="membership-row" data-department-id={d.departmentId} data-active={d.effective.isActive}>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-medium text-sm">{d.departmentName}</span>
+                  {d.isPlacement && (
+                    <Badge variant="outline" className="gap-1 text-[11px]">
+                      <Star className="h-3 w-3" /> Primary · {PLACEMENT_SOURCE_LABEL[state!.placement!.source] ?? state!.placement!.source}
+                      {state!.placement!.lockedById && <Lock className="h-3 w-3" aria-label="Locked" />}
+                    </Badge>
+                  )}
+                  {d.suppression ? (
+                    <Badge variant="destructive" className="gap-1 text-[11px]"><ShieldOff className="h-3 w-3" /> Blocked</Badge>
+                  ) : d.effective.isActive ? (
+                    <Badge className="text-[11px] bg-emerald-100 text-emerald-800 hover:bg-emerald-100 dark:bg-emerald-900/30 dark:text-emerald-300">Active</Badge>
+                  ) : (
+                    <Badge variant="secondary" className="text-[11px]">Revoked</Badge>
+                  )}
+                  {!d.departmentIsActive && <Badge variant="secondary" className="text-[11px]">Department inactive</Badge>}
+                </div>
 
-  const handleRevoke = async (membership: UserMembership) => {
-    setBusyId(membership.id);
-    try {
-      const res = await fetch(`/api/admin/departments/${membership.departmentId}/members/${membership.id}`, {
-        method: "DELETE",
-      });
-      if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.error ?? "Failed to revoke membership");
-      }
-      onChange(memberships.map((m) => (m.id === membership.id ? { ...m, isActive: false } : m)));
-      toast.success("Membership revoked");
-    } catch (error: any) {
-      toast.error(error.message ?? "Failed to revoke membership");
-    } finally {
-      setBusyId(null);
-    }
-  };
+                <div className="flex flex-wrap items-center gap-2">
+                  <Select
+                    value={currentRoleValue(d)}
+                    onValueChange={(v) => act(`${d.departmentId}:role`, { action: "set_manual", departmentId: d.departmentId, ...roleBody(v) }, "Role updated (manual grant)")}
+                    disabled={busy || !!d.suppression}
+                  >
+                    <SelectTrigger className="h-8 w-48 text-xs" aria-label={`Role in ${d.departmentName}`}><SelectValue placeholder="Role…" /></SelectTrigger>
+                    <SelectContent>
+                      {rowRoleOptions(d).map((o) => (
+                        <SelectItem key={o.value} value={o.value} className="text-xs">{o.label}{o.isCustom ? " (Custom)" : ""}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  {busy && <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />}
+                </div>
 
-  const addMembershipControl = (
-    <div className="space-y-2">
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground" data-testid="membership-justifications">
+                  <span>Access from:</span>
+                  {d.effective.justifications.length === 0 ? (
+                    <span className="italic">nothing</span>
+                  ) : (
+                    d.effective.justifications.map((j) => (
+                      <span key={j} className={`rounded-full border px-2 py-0.5 ${d.effective.winner === j ? "border-primary/50 text-foreground" : ""}`}>
+                        {JUSTIFICATION_LABEL[j] ?? j}
+                      </span>
+                    ))
+                  )}
+                  {d.effective.legacyPinned && <span className="text-amber-700 dark:text-amber-400">· role kept from legacy access until reviewed</span>}
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {!d.effective.isActive && !d.suppression && (
+                    <Button size="sm" variant="outline" className="h-7 text-xs gap-1" disabled={busy || !currentRoleValue(d)}
+                      onClick={() => act(`${d.departmentId}:restore`, { action: "set_manual", departmentId: d.departmentId, ...roleBody(currentRoleValue(d)) }, `Restored ${d.departmentName}`)}>
+                      <RotateCcw className="h-3.5 w-3.5" /> Restore
+                    </Button>
+                  )}
+                  {manual && (
+                    <Button size="sm" variant="outline" className="h-7 text-xs gap-1" disabled={busy}
+                      onClick={() => act(`${d.departmentId}:remove`, { action: "remove_manual", departmentId: d.departmentId }, "Manual access removed")}
+                      title="Removes the admin grant only; automatically justified access remains">
+                      <Trash2 className="h-3.5 w-3.5" /> Remove manual access
+                    </Button>
+                  )}
+                  {legacy && (
+                    <>
+                      <Button size="sm" variant="outline" className="h-7 text-xs gap-1" disabled={busy}
+                        onClick={() => act(`${d.departmentId}:confirm`, { action: "confirm_legacy", departmentId: d.departmentId }, "Legacy access confirmed as a manual grant")}>
+                        <CheckCircle2 className="h-3.5 w-3.5" /> Confirm legacy access
+                      </Button>
+                      <Button size="sm" variant="outline" className="h-7 text-xs gap-1" disabled={busy}
+                        onClick={() => act(`${d.departmentId}:rmlegacy`, { action: "remove_legacy", departmentId: d.departmentId }, "Legacy access removed")}>
+                        Remove legacy access
+                      </Button>
+                    </>
+                  )}
+                  {d.suppression ? (
+                    <Button size="sm" variant="outline" className="h-7 text-xs gap-1" disabled={busy}
+                      onClick={() => act(`${d.departmentId}:unblock`, { action: "unblock", departmentId: d.departmentId }, `Unblocked ${d.departmentName}`)}>
+                      <ShieldCheck className="h-3.5 w-3.5" /> Unblock
+                    </Button>
+                  ) : (
+                    !d.isPlacement && (
+                      <Button size="sm" variant="ghost" className="h-7 text-xs gap-1 text-destructive hover:text-destructive" disabled={busy}
+                        onClick={() => { setBlockTarget(d); setBlockReason(""); }}>
+                        <ShieldOff className="h-3.5 w-3.5" /> Block…
+                      </Button>
+                    )
+                  )}
+                </div>
+                {d.suppression && <p className="text-[11px] text-muted-foreground">Blocked: {d.suppression.reason}</p>}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
       {!addOpen ? (
-        <Button type="button" size="sm" variant="outline" onClick={() => setAddOpen(true)} disabled={availableDepartments.length === 0}>
-          <Plus className="h-3.5 w-3.5 mr-1" />
-          Add Membership
+        <Button type="button" size="sm" variant="outline" onClick={() => setAddOpen(true)} disabled={availableDepartments.length === 0 || !state}>
+          <Plus className="h-3.5 w-3.5 mr-1" /> Add Membership
         </Button>
       ) : (
         <div className="flex flex-wrap items-center gap-2 rounded-lg border p-2.5">
           <Select value={addDeptId} onValueChange={setAddDeptId}>
             <SelectTrigger className="h-8 w-40 text-xs"><SelectValue placeholder="Department…" /></SelectTrigger>
             <SelectContent>
-              {availableDepartments.map((d) => (
-                <SelectItem key={d.id} value={d.id} className="text-xs">{d.name}</SelectItem>
-              ))}
+              {availableDepartments.map((d) => (<SelectItem key={d.id} value={d.id} className="text-xs">{d.name}</SelectItem>))}
             </SelectContent>
           </Select>
           <Select value={addRoleValue} onValueChange={setAddRoleValue}>
             <SelectTrigger className="h-8 w-40 text-xs"><SelectValue placeholder="Role…" /></SelectTrigger>
             <SelectContent>
-              {assignableRoleOptions.map((o) => (
-                <SelectItem key={o.value} value={o.value} className="text-xs">
-                  {o.label}{o.isCustom ? " (Custom)" : ""}
-                </SelectItem>
-              ))}
+              {assignableRoleOptions.map((o) => (<SelectItem key={o.value} value={o.value} className="text-xs">{o.label}{o.isCustom ? " (Custom)" : ""}</SelectItem>))}
             </SelectContent>
           </Select>
-          <Button type="button" size="sm" onClick={handleAddMembership} disabled={adding || !addDeptId || !addRoleValue}>
-            {adding && <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />}
-            Add
+          <Button type="button" size="sm" disabled={!!busyKey || !addDeptId || !addRoleValue}
+            onClick={async () => {
+              const name = departments.find((d) => d.id === addDeptId)?.name ?? "department";
+              if (await act(`${addDeptId}:add`, { action: "set_manual", departmentId: addDeptId, ...roleBody(addRoleValue) }, `Added to ${name}`)) {
+                setAddOpen(false); setAddDeptId(""); setAddRoleValue("");
+              }
+            }}>
+            {busyKey?.endsWith(":add") && <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />} Add
           </Button>
-          <Button type="button" size="sm" variant="ghost" onClick={resetAdd} disabled={adding}>
-            Cancel
-          </Button>
+          <Button type="button" size="sm" variant="ghost" onClick={() => { setAddOpen(false); setAddDeptId(""); setAddRoleValue(""); }}>Cancel</Button>
         </div>
       )}
-    </div>
-  );
 
-  if (memberships.length === 0) {
-    return (
-      <div className="space-y-2">
-        <p className="text-sm text-muted-foreground">
-          No department memberships yet — this user has no active or past DepartmentMembership rows.
-        </p>
-        {addMembershipControl}
+      <div>
+        <Button type="button" size="sm" variant="ghost" className="h-7 gap-1 text-xs px-1.5"
+          onClick={() => { const next = !historyOpen; setHistoryOpen(next); if (next) loadHistory(); }}>
+          <History className="h-3.5 w-3.5" /> {historyOpen ? "Hide" : "Show"} membership history
+        </Button>
+        {historyOpen && (
+          <ul className="mt-2 max-h-56 overflow-y-auto space-y-1 rounded-md border p-2 text-[11px]" data-testid="membership-history">
+            {history === null ? (
+              <li className="text-muted-foreground">Loading…</li>
+            ) : history.length === 0 ? (
+              <li className="text-muted-foreground">No membership changes recorded yet.</li>
+            ) : (
+              history.map((e) => (
+                <li key={e.id} className="flex flex-wrap gap-x-2">
+                  <span className="text-muted-foreground">{formatDateTime(e.createdAt)}</span>
+                  <span className="font-medium">{e.action.replaceAll("_", " ").toLowerCase()}</span>
+                  {e.departmentName && <span>{e.departmentName}</span>}
+                  {e.source && <span className="text-muted-foreground">[{e.source}]</span>}
+                  <span className="text-muted-foreground">by {e.actorName ?? ACTOR_LABEL[e.actorType] ?? e.actorType}</span>
+                  <span className="text-muted-foreground">({e.reason})</span>
+                </li>
+              ))
+            )}
+          </ul>
+        )}
       </div>
-    );
-  }
 
-  return (
-    <div className="space-y-2">
-      {addMembershipControl}
-      <div className="rounded-lg border">
-      <div className="max-h-64 overflow-y-auto overflow-x-auto">
-        <Table>
-          <TableHeader>
-            <TableRow className="bg-muted/50">
-              <TableHead>Department</TableHead>
-              <TableHead>Role</TableHead>
-              <TableHead>Source</TableHead>
-              <TableHead>Status</TableHead>
-              <TableHead>Updated</TableHead>
-              <TableHead className="w-24"></TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {memberships.map((m) => (
-              <TableRow key={m.id} className={!m.isActive ? "opacity-60" : undefined}>
-                <TableCell>
-                  <p className="text-sm font-medium truncate max-w-[140px]" title={m.department.name}>{m.department.name}</p>
-                  <p className="text-xs text-muted-foreground truncate max-w-[140px]">{m.department.slug}</p>
-                </TableCell>
-                <TableCell>
-                  <Select
-                    value={membershipRoleValue(m)}
-                    onValueChange={(v) => handleChangeRole(m, v)}
-                    disabled={busyId === m.id || !m.isActive}
-                  >
-                    <SelectTrigger className="h-8 w-40 text-xs">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {membershipRoleOptions(m).map((o) => (
-                        <SelectItem key={o.value} value={o.value} className="text-xs">
-                          {o.label}{o.isCustom && o.isActive ? " (Custom)" : ""}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  {m.isActive && m.source !== MembershipSource.MANUAL && (
-                    <p className="text-[11px] text-muted-foreground mt-1 max-w-40">
-                      Changing this marks it as a manual override.
-                    </p>
-                  )}
-                </TableCell>
-                <TableCell>
-                  <span className={`text-xs font-medium px-2 py-0.5 rounded-full border whitespace-nowrap ${MEMBERSHIP_SOURCE_COLORS[m.source]}`}>
-                    {MEMBERSHIP_SOURCE_LABELS[m.source]}
-                  </span>
-                </TableCell>
-                <TableCell>
-                  {m.isActive ? (
-                    <span className="flex items-center gap-1 text-xs text-green-700 whitespace-nowrap">
-                      <UserCheck className="h-3.5 w-3.5" /> Active
-                    </span>
-                  ) : (
-                    <span className="flex items-center gap-1 text-xs text-red-600 whitespace-nowrap">
-                      <UserX className="h-3.5 w-3.5" /> Revoked
-                    </span>
-                  )}
-                </TableCell>
-                <TableCell>
-                  <span className="text-xs text-muted-foreground whitespace-nowrap">{formatDateTime(m.updatedAt)}</span>
-                </TableCell>
-                <TableCell>
-                  {busyId === m.id ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
-                  ) : m.isActive ? (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="text-orange-500 hover:text-orange-600 hover:bg-orange-50"
-                      onClick={() => handleRevoke(m)}
-                    >
-                      Revoke
-                    </Button>
-                  ) : (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="text-green-600 hover:text-green-700 hover:bg-green-50"
-                      onClick={() => handleChangeRole(m, membershipRoleValue(m))}
-                      title="Reactivates as a manual admin override"
-                    >
-                      Reactivate
-                    </Button>
-                  )}
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </div>
-      </div>
+      <Dialog open={!!blockTarget} onOpenChange={(o) => { if (!o) setBlockTarget(null); }}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Block {blockTarget?.departmentName}?</DialogTitle>
+            <DialogDescription>
+              The user loses access to this department and keeps it lost even when Microsoft or SQLGeneral would grant it again, until an admin unblocks it. Any manual grant here is removed.
+            </DialogDescription>
+          </DialogHeader>
+          <Textarea value={blockReason} onChange={(e) => setBlockReason(e.target.value)} placeholder="Reason (required)" className="text-sm" aria-label="Block reason" />
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setBlockTarget(null)}>Cancel</Button>
+            <Button variant="destructive" disabled={!blockReason.trim() || !!busyKey}
+              onClick={async () => {
+                if (blockTarget && (await act(`${blockTarget.departmentId}:block`, { action: "block", departmentId: blockTarget.departmentId, reason: blockReason.trim() }, `Blocked ${blockTarget.departmentName}`))) setBlockTarget(null);
+              }}>
+              Block access
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

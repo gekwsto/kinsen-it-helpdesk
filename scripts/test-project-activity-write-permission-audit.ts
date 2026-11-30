@@ -35,6 +35,7 @@
  * Must run with --experimental-test-module-mocks (Node 24).
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-project-activity-write-permission-audit.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
 (globalThis as any).React = React;
@@ -136,7 +137,7 @@ async function main() {
     return { name, id: u.id, role, customRoleId };
   }
   async function member(userId: string, departmentId: string, customRoleId: string, isActive = true) {
-    await prisma.departmentMembership.create({ data: { userId, departmentId, role: DepartmentRole.REQUESTER, customRoleId, source: MembershipSource.MANUAL, isActive } });
+    await membershipFixture.create({ data: { userId, departmentId, role: DepartmentRole.REQUESTER, customRoleId, source: MembershipSource.MANUAL, isActive } });
   }
   const as = (s: Subject | null) => {
     currentSession = s ? { user: { id: s.id, role: s.role, customRoleId: s.customRoleId } } : null;

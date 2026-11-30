@@ -9,6 +9,7 @@
  * Must run with --experimental-test-module-mocks.
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-activity-filters.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
 (globalThis as any).React = React;
@@ -154,7 +155,7 @@ async function main() {
     // deptA explicitly is denied and default browsing never leaks deptA rows.
     const rbacUser = await prisma.user.create({ data: { email: `af-rbac-${RUN_ID}@example.com`, role: Role.IT_AGENT } });
     userIds.push(rbacUser.id);
-    const rbacMembership = await prisma.departmentMembership.create({
+    const rbacMembership = await membershipFixture.create({
       data: { userId: rbacUser.id, departmentId: deptB.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL, isActive: true },
     });
     membershipIds.push(rbacMembership.id);

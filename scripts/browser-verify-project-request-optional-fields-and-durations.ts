@@ -23,6 +23,7 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-project-request-optional-fields-and-durations.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { chromium, type Page, type ConsoleMessage } from "playwright";
 import { prisma } from "@/lib/prisma";
 import { createDepartment } from "@/lib/services/department-service";
@@ -97,7 +98,7 @@ async function main() {
       data: { email, name: `BV Dur User ${RUN_ID}`, authProvider: AuthProvider.CREDENTIALS, isActive: true, role: Role.USER, passwordHash: await bcrypt.hash(PASSWORD, 10) },
     });
     userId = user.id;
-    await prisma.departmentMembership.create({
+    await membershipFixture.create({
       data: { userId: user.id, departmentId: dept.id, role: DepartmentRole.VIEWER, customRoleId: role.id, source: MembershipSource.MANUAL, isPrimary: true, isActive: true },
     });
 
@@ -377,7 +378,7 @@ async function main() {
 
     // ══════════════════════ 6. Facilities Quarter dates ══════════════════════
     console.log("\n=== 6. Facilities Services — Quarter dates drive Actual Total Days ===\n");
-    await prisma.departmentMembership.create({
+    await membershipFixture.create({
       data: { userId: user.id, departmentId: facilitiesDept.id, role: DepartmentRole.VIEWER, customRoleId: role.id, source: MembershipSource.MANUAL, isPrimary: false, isActive: true },
     });
     const facProject = await prisma.project.create({

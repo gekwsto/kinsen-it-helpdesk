@@ -11,6 +11,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-activity-sequence.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import { prisma } from "@/lib/prisma";
 import { Role, AuthProvider, DepartmentRole, MembershipSource } from "@prisma/client";
@@ -105,7 +106,7 @@ async function main() {
       return u;
     }
     async function addMembership(userId: string, departmentId: string, role: DepartmentRole = DepartmentRole.DEPARTMENT_ADMIN) {
-      await prisma.departmentMembership.create({
+      await membershipFixture.create({
         data: { userId, departmentId, role, source: MembershipSource.MANUAL, isPrimary: true, isActive: true },
       });
     }

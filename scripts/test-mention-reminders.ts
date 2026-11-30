@@ -7,6 +7,7 @@
  * Must run with --experimental-test-module-mocks (Node 24).
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-mention-reminders.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
@@ -88,7 +89,7 @@ async function main() {
     return { id: u.id, name: u.name!, role, customRoleId };
   }
   async function member(userId: string, departmentId: string, customRoleId: string, isActive = true) {
-    return prisma.departmentMembership.create({ data: { userId, departmentId, role: DepartmentRole.REQUESTER, customRoleId, source: MembershipSource.MANUAL, isActive } });
+    return membershipFixture.create({ data: { userId, departmentId, role: DepartmentRole.REQUESTER, customRoleId, source: MembershipSource.MANUAL, isActive } });
   }
   const jsonReq = (method: string, body?: unknown, headers: Record<string, string> = {}) =>
     new NextRequest("http://localhost/x", { method, headers: { "content-type": "application/json", ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -293,11 +294,11 @@ async function main() {
     const pl = await freshProject();
     await postProject(author, pl.id, [editor.id]);
     const rl = (await projReminders(pl.id, editor.id))[0];
-    await prisma.departmentMembership.update({ where: { id: editorMembership.id }, data: { isActive: false } });
+    await membershipFixture.update({ where: { id: editorMembership.id }, data: { isActive: false } });
     await svc.processDueMentionReminders({ now: afterDue(rl) });
     const rlAfter = await prisma.mentionReminder.findUniqueOrThrow({ where: { id: rl.id } });
     check("23. lost entity access cancels delivery", rlAfter.status === "CANCELLED" && rlAfter.cancellationReason === "lost_view_access" && (await reminderNotifs(editor.id, `/projects/${pl.id}`)).length === 0);
-    await prisma.departmentMembership.update({ where: { id: editorMembership.id }, data: { isActive: true } });
+    await membershipFixture.update({ where: { id: editorMembership.id }, data: { isActive: true } });
 
     // ── 24–28: permissions ──
     console.log("\nPermissions ===\n");

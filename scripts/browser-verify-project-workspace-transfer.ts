@@ -13,6 +13,7 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-project-workspace-transfer.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { chromium, type Page } from "playwright";
 import { prisma } from "@/lib/prisma";
 import { createDepartment } from "@/lib/services/department-service";
@@ -48,7 +49,7 @@ async function main() {
     const fullRole = await mkRole("FULL", ["project.view", "project.create", "project.edit", "activity.view", "activity.edit", "gantt.view"]);
     const editOnlyRole = await mkRole("EDITONLY", ["project.view", "project.edit", "activity.view"]);
     const mkUser = async (tag: string) => { const u = await prisma.user.create({ data: { email: `bv-transfer-${tag}-${RUN_ID}@kinsen.gr`, name: `BV Transfer ${tag} ${RUN_ID}`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true, passwordHash: hash } }); ids.users.push(u.id); return u; };
-    const membership = (userId: string, departmentId: string, customRoleId: string, isPrimary = false) => prisma.departmentMembership.create({ data: { userId, departmentId, role: DepartmentRole.VIEWER, customRoleId, source: MembershipSource.MANUAL, isPrimary, isActive: true } });
+    const membership = (userId: string, departmentId: string, customRoleId: string, isPrimary = false) => membershipFixture.create({ data: { userId, departmentId, role: DepartmentRole.VIEWER, customRoleId, source: MembershipSource.MANUAL, isPrimary, isActive: true } });
     const editor = await mkUser("editor");
     await membership(editor.id, deptA.id, fullRole.id, true);
     await membership(editor.id, deptB.id, fullRole.id);

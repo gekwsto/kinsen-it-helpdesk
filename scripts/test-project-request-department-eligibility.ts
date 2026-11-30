@@ -26,6 +26,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-project-request-department-eligibility.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
 (globalThis as any).React = React;
@@ -179,7 +180,7 @@ async function main() {
 
     const manager = await prisma.user.create({ data: { email: `pr-elig-manager-${RUN_ID}@kinsen.gr`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true } });
     userIds.push(manager.id);
-    await prisma.departmentMembership.create({ data: { userId: manager.id, departmentId: deptA.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL, isPrimary: true, isActive: true } });
+    await membershipFixture.create({ data: { userId: manager.id, departmentId: deptA.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL, isPrimary: true, isActive: true } });
 
     // ══════════════════════ 1. The exact reproduction: ADMIN, ZERO direct memberships ══════════════════════
     console.log("\n=== 1. System Administrator with ZERO direct DepartmentMembership rows gets the canonical active-department set ===\n");
@@ -211,7 +212,7 @@ async function main() {
     console.log("\n=== 3/4. Department-scoped, single-department user: sees only their own department, auto-selected ===\n");
     const singleDeptUser = await prisma.user.create({ data: { email: `pr-elig-single-${RUN_ID}@kinsen.gr`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true, managerId: manager.id } });
     userIds.push(singleDeptUser.id);
-    await prisma.departmentMembership.create({ data: { userId: singleDeptUser.id, departmentId: deptA.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL, isPrimary: true, isActive: true } });
+    await membershipFixture.create({ data: { userId: singleDeptUser.id, departmentId: deptA.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL, isPrimary: true, isActive: true } });
     const singleAccessible = await listAccessibleWorkspaces(singleDeptUser.id, Role.USER);
     check("Department-scoped USER sees ONLY their own real, active department", singleAccessible.length === 1 && singleAccessible[0].id === deptA.id);
     check("...never deptB (not a member there)", !singleAccessible.some((d) => d.id === deptB.id));
@@ -224,8 +225,8 @@ async function main() {
     userIds.push(multiUser.id);
     await captureSqlGeneralUsername(multiUser.id, `pr-elig-multi-sg-${RUN_ID}`);
     registerSqlGeneralUser(`pr-elig-multi-sg-${RUN_ID}`, ADMIN_SQLGENERAL_USERNAME);
-    await prisma.departmentMembership.create({ data: { userId: multiUser.id, departmentId: deptA.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL, isPrimary: false, isActive: true } });
-    await prisma.departmentMembership.create({ data: { userId: multiUser.id, departmentId: deptB.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL, isPrimary: false, isActive: true } });
+    await membershipFixture.create({ data: { userId: multiUser.id, departmentId: deptA.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL, isPrimary: false, isActive: true } });
+    await membershipFixture.create({ data: { userId: multiUser.id, departmentId: deptB.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL, isPrimary: false, isActive: true } });
 
     const multiResolutionNoChoice = await resolveDepartmentForRequest(multiUser.id, Role.USER, undefined);
     check("5. More than one accessible department with no explicit choice -> ambiguous (requires a real dropdown choice, never auto-guessed)", !multiResolutionNoChoice.ok && multiResolutionNoChoice.reason === "ambiguous");
@@ -368,7 +369,7 @@ async function main() {
     await prisma.rolePermission.create({ data: { roleKey: deptAApprover.key, permissionId: approvePerm.id } });
     const deptAApproverUser = await prisma.user.create({ data: { email: `pr-elig-deptaapprover-${RUN_ID}@kinsen.gr`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true } });
     userIds.push(deptAApproverUser.id);
-    await prisma.departmentMembership.create({ data: { userId: deptAApproverUser.id, departmentId: deptA.id, role: DepartmentRole.VIEWER, customRoleId: deptAApprover.id, source: MembershipSource.MANUAL, isPrimary: true, isActive: true } });
+    await membershipFixture.create({ data: { userId: deptAApproverUser.id, departmentId: deptA.id, role: DepartmentRole.VIEWER, customRoleId: deptAApprover.id, source: MembershipSource.MANUAL, isPrimary: true, isActive: true } });
 
     const approvalPOST = (await import("@/app/api/project-requests/[id]/approval/route")).POST;
     currentSession = { user: { id: deptAApproverUser.id, role: Role.USER, customRoleId: null } };

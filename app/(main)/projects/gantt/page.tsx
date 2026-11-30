@@ -1,6 +1,6 @@
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { buildProjectListWhere, hasEffectiveModulePermission } from "@/lib/services/department-scope-service";
+import { hasEffectiveModulePermission } from "@/lib/services/department-scope-service";
 import { getActiveWorkspace } from "@/lib/services/workspace-service";
 import { NoWorkspaceState, ChooseWorkspaceState } from "@/components/workspace/workspace-gate";
 import { redirect } from "next/navigation";
@@ -17,6 +17,13 @@ import { getActivityPriorityConfigsForDepartments, buildPriorityFilterOptions } 
 import { getFacilitiesServicesDepartmentId, formatFacilitiesQuarterLabel } from "@/lib/services/project-facilities-service";
 import { buildProjectOwnedByWhere } from "@/lib/services/project-query-service";
 import {
+  resolveProjectGanttScope,
+  parseProjectGanttFilters,
+  buildProjectGanttWhere,
+  getProjectGanttFilterOptions,
+} from "@/lib/services/project-gantt-filter-service";
+import { GanttFilters } from "@/components/gantt/gantt-filters";
+import {
   parseTimelineMode,
   resolveProjectTimelineDates,
   resolveGanttActivityDates,
@@ -26,8 +33,20 @@ import {
 } from "@/lib/timeline-mode";
 
 interface SearchParams {
+  /** Legacy canonical-status filter (no UI); kept for existing links. */
   status?: string;
+  /** Project filter — limits the Gantt to this one Project. */
   projectId?: string;
+  companyId?: string;
+  /** Configured Project Status (ProjectStatusDefinition id). */
+  projectStatusId?: string;
+  /** ActivityStatus enum key. */
+  activityStatus?: string;
+  /** Activity assignee (ProjectActivity.assignedUsers). */
+  assigneeId?: string;
+  /** In-chart Priority filter (client-side, see lib/gantt-filters.ts). */
+  priority?: string;
+  /** Legacy owner filter (no UI); kept for existing links. */
   userId?: string;
   departmentId?: string;
   from?: string;
@@ -69,14 +88,15 @@ export default async function ProjectGanttPage({
   const activityFields = activityTimelineFields(timelineMode);
 
   // Active workspace is the default scope (Phase 2B); an explicit
-  // ?departmentId= is still honored as a one-off "explicit scoped view" but
-  // never persisted as the active workspace itself — switching workspace is
-  // exclusively done via the selector/gate, which call the workspace API.
+  // ?departmentId= (the Department filter) is honored as a one-off
+  // "explicit scoped view" but never persisted as the active workspace —
+  // switching workspace is exclusively done via the selector/gate. Scope
+  // rules (incl. the guarded "all" value) live in
+  // lib/services/project-gantt-filter-service.ts.
   const activeWorkspace = await getActiveWorkspace(session.user.id, session.user.role);
-  const effectiveDepartmentId =
-    params.departmentId ?? (activeWorkspace.isAllSelected ? undefined : activeWorkspace.departmentId);
+  const scope = await resolveProjectGanttScope(session.user.id, session.user.role, params.departmentId, activeWorkspace);
 
-  if (!effectiveDepartmentId && !activeWorkspace.isAllSelected) {
+  if (scope.kind === "gate") {
     return activeWorkspace.departments.length === 0 ? (
       <NoWorkspaceState />
     ) : (
@@ -87,8 +107,7 @@ export default async function ProjectGanttPage({
   // Department scoping is validated server-side here, not trusted from the
   // URL — an out-of-scope ?departmentId= renders an access-denied message
   // below rather than leaking that department's projects.
-  const scope = await buildProjectListWhere(session.user.id, session.user.role, effectiveDepartmentId);
-  if ("denied" in scope) {
+  if (scope.kind === "denied") {
     return (
       <div className="flex flex-col items-center justify-center min-h-[60vh] text-center gap-4">
         <ShieldOff className="h-12 w-12 text-muted-foreground" />
@@ -102,8 +121,14 @@ export default async function ProjectGanttPage({
       </div>
     );
   }
+  const effectiveDepartmentId = scope.effectiveDepartmentId;
 
-  const andConditions: any[] = [scope];
+  // Company / Project / Project Status / Activity Status / Assignee —
+  // narrowing only, hierarchy-preserving (see buildProjectGanttWhere).
+  const filters = parseProjectGanttFilters(params);
+  const { projectWhere, activityWhere } = buildProjectGanttWhere(scope.scopeWhere, filters);
+
+  const andConditions: any[] = [projectWhere];
   if (params.status) andConditions.push({ status: params.status });
   // Owner filter: primary owner or co-owner (see buildProjectOwnedByWhere).
   if (params.userId) andConditions.push(buildProjectOwnedByWhere(params.userId));
@@ -118,21 +143,28 @@ export default async function ProjectGanttPage({
   if (rangeWhere) andConditions.push(rangeWhere);
   const where: any = { AND: andConditions };
 
-  const projects = await prisma.project.findMany({
-    where,
-    orderBy: { [projectFields.start]: "asc" },
-    include: {
-      owner: { select: { id: true, name: true, image: true } },
-      statusDefinition: { select: { id: true, label: true, color: true } },
-      activities: {
-        orderBy: { [activityFields.start]: "asc" },
-        include: {
-          assignedUsers: { select: { id: true, name: true, image: true } },
+  // Filter options (RBAC-scoped, independent of the narrowing filters) load
+  // in parallel with the Gantt data itself.
+  const [filterOptions, projects] = await Promise.all([
+    getProjectGanttFilterOptions(session.user.id, session.user.role, scope.scopeWhere, effectiveDepartmentId, filters.companyId),
+    prisma.project.findMany({
+      where,
+      orderBy: { [projectFields.start]: "asc" },
+      include: {
+        owner: { select: { id: true, name: true, image: true } },
+        statusDefinition: { select: { id: true, label: true, color: true } },
+        activities: {
+          orderBy: { [activityFields.start]: "asc" },
+          include: {
+            assignedUsers: { select: { id: true, name: true, image: true } },
+          },
+          // Activity-level filters keep only matching Activities (their
+          // Projects were already restricted to ones containing a match).
+          ...(activityWhere ? { where: activityWhere } : {}),
         },
-        ...(params.projectId ? { where: { projectId: params.projectId } } : {}),
       },
-    },
-  });
+    }),
+  ]);
 
   // Collect all activity IDs to fetch their dependencies
   const activityIds = projects.flatMap((p) => p.activities.map((a) => a.id));
@@ -260,7 +292,7 @@ export default async function ProjectGanttPage({
   });
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 min-w-0">
       <div className="flex items-center gap-4">
         <Button variant="ghost" size="sm" asChild>
           <Link href="/projects">
@@ -281,8 +313,28 @@ export default async function ProjectGanttPage({
         </div>
       </div>
 
+      {/* Resource Planning-style, URL-driven filters (server-applied). */}
+      <GanttFilters
+        options={filterOptions}
+        selectedCompanyId={filters.companyId}
+        selectedDepartment={scope.departmentSelection}
+        isExplicitDepartment={scope.isExplicitDepartment}
+        canSelectAllDepartments={scope.canSelectAllDepartments}
+        selectedProjectId={filters.projectId}
+        selectedProjectStatusId={filters.projectStatusId}
+        selectedActivityStatus={filters.activityStatus}
+        selectedAssigneeId={filters.assigneeId}
+        selectedPriority={params.priority}
+        priorityOptions={priorityOptions}
+      />
+
       <GanttChart
         groups={groups}
+        // Status / Priority filtering lives in GanttFilters above for this
+        // page (Priority stays the client-side lib/gantt-filters.ts rule,
+        // driven by ?priority=); the chart keeps only its Search box.
+        externalFilters
+        priorityFilter={params.priority}
         // Same project.edit hint in both modes; a drag writes only the
         // selected mode's own date fields (buildSchedulingPatch), and the
         // PATCH routes re-check permission + date validity server-side.

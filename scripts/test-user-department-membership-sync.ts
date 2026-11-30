@@ -37,6 +37,8 @@
  * applied (DepartmentMembership.customRoleId) — reports clearly and exits if
  * either is missing.
  */
+import { mutateMemberships } from "@/lib/services/membership/membership-service";
+import { membershipFixture } from "./membership-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { AuthProvider, DepartmentRole, MembershipSource, Role } from "@prisma/client";
 import { setPrimaryDepartmentMembership } from "@/lib/services/department-membership-service";
@@ -156,18 +158,18 @@ async function main() {
     check("IT membership is no longer primary (demoted to secondary)", itMembershipAfterMove?.isPrimary === false);
 
     // ── Test 5: edit department -> None, memberships not revoked ──────
-    // This is the route's separate "clearing" path (setPrimaryDepartmentMembership
-    // has no null-department concept — clearing never touches memberships,
-    // matching the route's own documented behavior, unchanged by this phase).
+    // The route's "clearing" path (membership v2): clearPlacement through the
+    // membership service — the old primary's access is kept as a MANUAL grant
+    // (keep-previous-access default), nothing is revoked.
     console.log("\nTesting Edit User department -> None (no revoke)...\n");
-    await prisma.user.update({ where: { id: user2.id }, data: { departmentId: null } });
+    await mutateMemberships(user2.id, { type: "ADMIN" }, [{ kind: "clearPlacement" }]);
     check("User.departmentId cleared", (await prisma.user.findUnique({ where: { id: user2.id } }))?.departmentId === null);
     const activeMembershipsAfterClear = await prisma.departmentMembership.count({ where: { userId: user2.id, isActive: true } });
     check("Existing memberships (IT + Sales) both still active — none revoked", activeMembershipsAfterClear === 2);
 
     // ── Test 6: inactive membership reactivated via primary switch back ─────
     console.log("\nTesting inactive membership reactivation via primary switch (no duplicate)...\n");
-    await prisma.departmentMembership.update({ where: { id: result1.primaryMembership.id }, data: { isActive: false, isPrimary: false } });
+    await membershipFixture.update({ where: { id: result1.primaryMembership.id }, data: { isActive: false, isPrimary: false } });
     const result6 = await setPrimaryDepartmentMembership(user1.id, deptIT.id, MembershipSource.MANUAL, { role: translateGlobalRoleToDepartmentRole(Role.USER) });
     check("Reactivated row is the SAME row (no duplicate)", result6.primaryMembership.id === result1.primaryMembership.id);
     check("isActive true after reactivation", result6.primaryMembership.isActive === true);
@@ -181,11 +183,11 @@ async function main() {
       data: { email: `test-usersync-ms-${RUN_ID}@kinsen.gr`, authProvider: AuthProvider.MICROSOFT, role: Role.IT_AGENT },
     });
     createdUserIds.push(msUser.id);
-    const msMembership = await prisma.departmentMembership.create({
+    const msMembership = await membershipFixture.create({
       data: { userId: msUser.id, departmentId: deptIT.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MICROSOFT_DEPARTMENT, isActive: true, isPrimary: true },
     });
     membershipIds.push(msMembership.id);
-    await prisma.user.update({ where: { id: msUser.id }, data: { departmentId: deptIT.id } });
+    // (The fixture's placement already mirrors User.departmentId — the membership service owns that column.)
 
     const untouched = await setPrimaryDepartmentMembership(msUser.id, deptIT.id, MembershipSource.MANUAL, { role: translateGlobalRoleToDepartmentRole(Role.IT_AGENT) });
     check("Same translated role -> source stays MICROSOFT_DEPARTMENT (not silently downgraded)", untouched.primaryMembership.source === MembershipSource.MICROSOFT_DEPARTMENT);
@@ -201,7 +203,7 @@ async function main() {
     console.log("\nTesting canAssignUserToDepartment...\n");
     managerUser = await prisma.user.create({ data: { email: `test-usersync-manager-${RUN_ID}@kinsen.gr`, authProvider: AuthProvider.CREDENTIALS, role: Role.USER } });
     outsiderUser = await prisma.user.create({ data: { email: `test-usersync-outsider-${RUN_ID}@kinsen.gr`, authProvider: AuthProvider.CREDENTIALS, role: Role.USER } });
-    const managerMembership = await prisma.departmentMembership.create({
+    const managerMembership = await membershipFixture.create({
       data: { userId: managerUser.id, departmentId: deptIT.id, role: DepartmentRole.DEPARTMENT_MANAGER, source: MembershipSource.MANUAL, isActive: true },
     });
     membershipIds.push(managerMembership.id);

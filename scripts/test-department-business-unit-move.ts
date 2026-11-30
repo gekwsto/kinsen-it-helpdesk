@@ -12,6 +12,7 @@
  * Must run with --experimental-test-module-mocks.
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-department-business-unit-move.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
@@ -112,7 +113,7 @@ async function main() {
     // Dependents that must survive the move untouched.
     const memberUser = await prisma.user.create({ data: { email: `bu-move-member-${RUN_ID}@example.com`, role: Role.USER, departmentId: dept.id } });
     userIds.push(memberUser.id);
-    const membership = await prisma.departmentMembership.create({
+    const membership = await membershipFixture.create({
       data: { userId: memberUser.id, departmentId: dept.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL, isActive: true },
     });
     membershipIds.push(membership.id);
@@ -172,7 +173,7 @@ async function main() {
     // realistic "delegated admin" fixture needs a real DEPARTMENT_ADMIN
     // membership on this department IN ADDITION to the two new global
     // permissions being tested here, not a bare global-only custom role.
-    const fullyGrantedMembership = await prisma.departmentMembership.create({
+    const fullyGrantedMembership = await membershipFixture.create({
       data: { userId: fullyGrantedUser.id, departmentId: dept.id, role: DepartmentRole.DEPARTMENT_ADMIN, source: MembershipSource.MANUAL, isActive: true },
     });
     membershipIds.push(fullyGrantedMembership.id);
@@ -182,7 +183,7 @@ async function main() {
     // department.manageSettings gate, so the 403 below is unambiguously
     // caused by the missing businessUnit.update permission being tested,
     // not by an unrelated lack of department membership.
-    const partialMembership = await prisma.departmentMembership.create({
+    const partialMembership = await membershipFixture.create({
       data: { userId: partialUser.id, departmentId: dept.id, role: DepartmentRole.DEPARTMENT_ADMIN, source: MembershipSource.MANUAL, isActive: true },
     });
     membershipIds.push(partialMembership.id);

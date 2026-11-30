@@ -20,6 +20,7 @@
  * Must run with --experimental-test-module-mocks (Node 24).
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-ticket-assignee-option-scope.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
 (globalThis as any).React = React;
@@ -150,7 +151,7 @@ async function main() {
     }
     const deptAOnlyViewer = await prisma.user.create({ data: { email: `assignee-scope-deptaviewer-${RUN_ID}@kinsen.gr`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true } });
     userIds.push(deptAOnlyViewer.id);
-    const deptAMembership = await prisma.departmentMembership.create({
+    const deptAMembership = await membershipFixture.create({
       data: { userId: deptAOnlyViewer.id, departmentId: deptA.id, role: DepartmentRole.REQUESTER, customRoleId: deptAFullRole.id, source: MembershipSource.MANUAL, isPrimary: true, isActive: true },
     });
     membershipIds.push(deptAMembership.id);

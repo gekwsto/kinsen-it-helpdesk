@@ -40,6 +40,7 @@
  * Must run with --experimental-test-module-mocks.
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-ticket-list-department-scope-regression.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
 (globalThis as any).React = React;
@@ -157,7 +158,7 @@ async function main() {
     const multiUser = await prisma.user.create({ data: { email: `scope-regr-multi-${RUN_ID}@kinsen.gr`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS } });
     userIds.push(multiUser.id);
     for (const [dept, isPrimary] of [[deptA, true], [deptB, false], [deptC, false]] as const) {
-      const m = await prisma.departmentMembership.create({
+      const m = await membershipFixture.create({
         data: { userId: multiUser.id, departmentId: dept.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL, isPrimary, isActive: true },
       });
       membershipIds.push(m.id);
@@ -173,7 +174,7 @@ async function main() {
     const noPrimaryUser = await prisma.user.create({ data: { email: `scope-regr-noprimary-${RUN_ID}@kinsen.gr`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS } });
     userIds.push(noPrimaryUser.id);
     for (const dept of [deptA, deptB, deptC]) {
-      const m = await prisma.departmentMembership.create({
+      const m = await membershipFixture.create({
         data: { userId: noPrimaryUser.id, departmentId: dept.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL, isPrimary: false, isActive: true },
       });
       membershipIds.push(m.id);
@@ -182,7 +183,7 @@ async function main() {
     // singleUser (CASE C): member of A only.
     const singleUser = await prisma.user.create({ data: { email: `scope-regr-single-${RUN_ID}@kinsen.gr`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS } });
     userIds.push(singleUser.id);
-    const singleMembership = await prisma.departmentMembership.create({
+    const singleMembership = await membershipFixture.create({
       data: { userId: singleUser.id, departmentId: deptA.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL, isPrimary: true, isActive: true },
     });
     membershipIds.push(singleMembership.id);
@@ -323,7 +324,7 @@ async function main() {
     const closedUser = await prisma.user.create({ data: { email: `scope-regr-closed-${RUN_ID}@kinsen.gr`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS } });
     userIds.push(closedUser.id);
     for (const [dept, isPrimary] of [[deptA, true], [deptB, false]] as const) {
-      const m = await prisma.departmentMembership.create({
+      const m = await membershipFixture.create({
         data: { userId: closedUser.id, departmentId: dept.id, role: DepartmentRole.AGENT_ASSIGNEE, customRoleId: closedViewRole.id, source: MembershipSource.MANUAL, isPrimary, isActive: true },
       });
       membershipIds.push(m.id);

@@ -16,6 +16,7 @@
  * Usage: npx tsx scripts/test-organization-tree-assembly.ts
  * Requires a reachable DATABASE_URL — skips (not fails) if unreachable.
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { AuthProvider, DepartmentRole, MembershipSource, Role } from "@prisma/client";
 import { normalizeCompanyName } from "@/lib/services/organization-normalization";
@@ -87,7 +88,7 @@ async function main() {
     const u4ViaMembership = await prisma.user.create({ data: { email: `orgtest-u4-${RUN_ID}@kinsen.gr`, name: "Org Test U4", authProvider: AuthProvider.CREDENTIALS, role: Role.USER, isActive: true } });
     userIds.push(u1.id, u2.id, u3Inactive.id, u4ViaMembership.id);
 
-    const m4 = await prisma.departmentMembership.create({ data: { userId: u4ViaMembership.id, departmentId: deptActive.id, role: DepartmentRole.REQUESTER, source: MembershipSource.MANUAL, isActive: true, isPrimary: false } });
+    const m4 = await membershipFixture.create({ data: { userId: u4ViaMembership.id, departmentId: deptActive.id, role: DepartmentRole.REQUESTER, source: MembershipSource.MANUAL, isActive: true, isPrimary: false } });
     membershipIds.push(m4.id);
 
     // Manager: also placed via a SECONDARY membership only (no
@@ -97,7 +98,7 @@ async function main() {
     // deptActive's own primary-only user counts.
     const managerUser = await prisma.user.create({ data: { email: `orgtest-mgr-${RUN_ID}@kinsen.gr`, name: "Org Test Manager", jobTitle: "Head of Ops", authProvider: AuthProvider.CREDENTIALS, role: Role.USER, isActive: true } });
     userIds.push(managerUser.id);
-    const mgrMembership = await prisma.departmentMembership.create({ data: { userId: managerUser.id, departmentId: deptActive.id, role: DepartmentRole.DEPARTMENT_MANAGER, source: MembershipSource.MANUAL, isActive: true, isPrimary: false } });
+    const mgrMembership = await membershipFixture.create({ data: { userId: managerUser.id, departmentId: deptActive.id, role: DepartmentRole.DEPARTMENT_MANAGER, source: MembershipSource.MANUAL, isActive: true, isPrimary: false } });
     membershipIds.push(mgrMembership.id);
 
     // Active user in the SubDepartment under the inactive parent Department.

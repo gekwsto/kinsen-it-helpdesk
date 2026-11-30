@@ -36,6 +36,7 @@
  * Must run with --experimental-test-module-mocks (Node 24).
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-ticket-assigned-to-filter-all-pages.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
 (globalThis as any).React = React;
@@ -171,7 +172,7 @@ async function main() {
       const perm = await prisma.permission.findUniqueOrThrow({ where: { key } });
       await prisma.rolePermission.create({ data: { roleKey: closedViewRole.key, permissionId: perm.id } });
     }
-    const scopedMembership = await prisma.departmentMembership.create({
+    const scopedMembership = await membershipFixture.create({
       data: { userId: deptAOnlyViewer.id, departmentId: deptA.id, role: DepartmentRole.REQUESTER, customRoleId: closedViewRole.id, source: MembershipSource.MANUAL, isPrimary: true, isActive: true },
     });
     membershipIds.push(scopedMembership.id);

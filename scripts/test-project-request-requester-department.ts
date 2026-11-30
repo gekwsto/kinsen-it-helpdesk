@@ -18,6 +18,7 @@
  * Must run with --experimental-test-module-mocks.
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-project-request-requester-department.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
 (globalThis as any).React = React;
@@ -105,8 +106,8 @@ async function main() {
     // set requires real membership, not merely an arbitrary id.
     const requester = await prisma.user.create({ data: { email: `${TAG}-requester@example.com`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, passwordHash: "x", isActive: true, customRoleId: skipRoleId } });
     userIds.push(requester.id);
-    await prisma.departmentMembership.create({ data: { userId: requester.id, departmentId: homeDept.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL, isPrimary: true, isActive: true } });
-    await prisma.departmentMembership.create({ data: { userId: requester.id, departmentId: targetDept.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL, isPrimary: false, isActive: true } });
+    await membershipFixture.create({ data: { userId: requester.id, departmentId: homeDept.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL, isPrimary: true, isActive: true } });
+    await membershipFixture.create({ data: { userId: requester.id, departmentId: targetDept.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL, isPrimary: false, isActive: true } });
     await prisma.user.update({ where: { id: requester.id }, data: { departmentId: homeDept.id } }); // mirrors what setPrimaryDepartmentMembership would have set
 
     currentSession = { user: { id: requester.id, role: Role.USER, customRoleId: skipRoleId } };
@@ -186,7 +187,7 @@ async function main() {
     console.log("\n4. A requester with no primary department -> requesterDepartmentId is null ===\n");
     const noDeptRequester = await prisma.user.create({ data: { email: `${TAG}-no-dept-requester@example.com`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, passwordHash: "x", isActive: true, customRoleId: skipRoleId } });
     userIds.push(noDeptRequester.id);
-    await prisma.departmentMembership.create({ data: { userId: noDeptRequester.id, departmentId: targetDept.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL, isPrimary: false, isActive: true } });
+    await membershipFixture.create({ data: { userId: noDeptRequester.id, departmentId: targetDept.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL, isPrimary: false, isActive: true } });
     currentSession = { user: { id: noDeptRequester.id, role: Role.USER, customRoleId: skipRoleId } };
     const res4 = await requestsPOST(
       jsonReq({

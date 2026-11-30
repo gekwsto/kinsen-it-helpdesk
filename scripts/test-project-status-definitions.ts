@@ -16,6 +16,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-project-status-definitions.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import ExcelJS from "exceljs";
 import { prisma } from "@/lib/prisma";
@@ -72,7 +73,7 @@ async function main() {
     const mk = async (tag: string, role: Role = Role.USER) => { const u = await prisma.user.create({ data: { email: `${TAG}-${tag}@kinsen.gr`, name: `${TAG} ${tag}`, role, authProvider: AuthProvider.CREDENTIALS, isActive: true } }); ids.users.push(u.id); return u; };
     const admin = await mk("admin", Role.ADMIN);
     const user = await mk("user");
-    await prisma.departmentMembership.create({ data: { userId: user.id, departmentId: dept.id, role: DepartmentRole.PROJECT_MANAGER, source: MembershipSource.MANUAL, isPrimary: true, isActive: true } });
+    await membershipFixture.create({ data: { userId: user.id, departmentId: dept.id, role: DepartmentRole.PROJECT_MANAGER, source: MembershipSource.MANUAL, isPrimary: true, isActive: true } });
     const rp = await mk("rp");
 
     // ── 2. Admin authorization + CRUD ──

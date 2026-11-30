@@ -19,6 +19,7 @@
  * Usage: npx tsx scripts/test-activity-status-toggle.ts
  * Requires a reachable DATABASE_URL — reports clearly and exits if unreachable.
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { AuthProvider, ActivityStatus, ActivityPriority, DepartmentRole, MembershipSource, ProjectStatus, Role } from "@prisma/client";
 import { canActOnEntity } from "@/lib/services/department-scope-service";
@@ -99,16 +100,16 @@ async function main() {
     viewerUser = await prisma.user.create({ data: { email: `test-toggle-viewer-${RUN_ID}@kinsen.gr`, authProvider: AuthProvider.CREDENTIALS, role: Role.USER } });
     outsiderUser = await prisma.user.create({ data: { email: `test-toggle-outsider-${RUN_ID}@kinsen.gr`, authProvider: AuthProvider.CREDENTIALS, role: Role.USER } });
 
-    const agentMembership = await prisma.departmentMembership.create({
+    const agentMembership = await membershipFixture.create({
       data: { userId: agentUser.id, departmentId: dept.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL },
     });
     membershipIds.push(agentMembership.id);
-    const viewerMembership = await prisma.departmentMembership.create({
+    const viewerMembership = await membershipFixture.create({
       data: { userId: viewerUser.id, departmentId: dept.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL },
     });
     membershipIds.push(viewerMembership.id);
     // outsiderUser deliberately gets a membership only in the OTHER department.
-    const outsiderMembership = await prisma.departmentMembership.create({
+    const outsiderMembership = await membershipFixture.create({
       data: { userId: outsiderUser.id, departmentId: otherDept.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL },
     });
     membershipIds.push(outsiderMembership.id);

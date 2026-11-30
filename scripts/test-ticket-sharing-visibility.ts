@@ -39,6 +39,7 @@
  * 20260722090000_add_ticket_sharing_and_department_change_audit migration
  * applied — reports clearly and exits if either is missing.
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { AuthProvider, DepartmentRole, MembershipSource, Role } from "@prisma/client";
 import {
@@ -138,7 +139,7 @@ async function main() {
       [ownOnlyInSub, DepartmentRole.REQUESTER],
       [ownOnlyOutsideSub, DepartmentRole.REQUESTER],
     ] as const) {
-      const m = await prisma.departmentMembership.create({
+      const m = await membershipFixture.create({
         data: { userId: user.id, departmentId: dept.id, role, source: MembershipSource.MANUAL },
       });
       membershipIds.push(m.id);

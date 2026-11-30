@@ -10,6 +10,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-project-request-final-closure.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
 (globalThis as any).React = React;
@@ -63,7 +64,7 @@ async function main() {
     for (const k of keys) await prisma.rolePermission.create({ data: { roleKey: r.key, permissionId: (await prisma.permission.findUniqueOrThrow({ where: { key: k } })).id } });
     return r;
   };
-  const member = (userId: string, departmentId: string, customRoleId: string | null = null) => prisma.departmentMembership.create({ data: { userId, departmentId, role: DepartmentRole.VIEWER, customRoleId, source: MembershipSource.MANUAL, isPrimary: true, isActive: true } });
+  const member = (userId: string, departmentId: string, customRoleId: string | null = null) => membershipFixture.create({ data: { userId, departmentId, role: DepartmentRole.VIEWER, customRoleId, source: MembershipSource.MANUAL, isPrimary: true, isActive: true } });
   const ready = (userId: string, requestId: string) => prisma.notification.count({ where: { userId, link: `/project-requests/${requestId}`, title: READY_TITLE } });
   const awaiting = (userId: string, requestId: string) => prisma.notification.count({ where: { userId, link: `/project-requests/${requestId}`, title: "New Project Request awaiting your approval" } });
 

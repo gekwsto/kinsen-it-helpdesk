@@ -807,6 +807,12 @@ export const updateUserRoleSchema = z.object({
   // department change first, then locks/unlocks whichever row ends up
   // primary as a result.
   primaryDepartmentLocked: z.boolean().optional(),
+  // Explicit admin primary change / clear: keep access to the previous
+  // primary department as a MANUAL grant (membership v2). Default true.
+  keepPreviousDepartmentAccess: z.boolean().optional(),
+  // The membership stateVersion the Edit User dialog was built from — checked
+  // inside the membership service's locked transaction (409 on mismatch).
+  expectedMembershipVersion: z.string().optional(),
   businessUnitId: z.string().nullable().optional(),
   isActive: z.boolean().optional(),
   email: z

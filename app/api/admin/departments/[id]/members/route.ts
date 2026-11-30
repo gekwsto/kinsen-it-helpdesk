@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireDepartmentPermission } from "@/lib/permissions";
+import { currentAdminActor } from "@/lib/services/membership/admin-actor";
 import { grantMembershipSchema } from "@/lib/validations";
 import {
   getDepartmentMemberships,
@@ -58,9 +59,10 @@ export async function POST(
     // assignment) is validated once, centrally, inside grantManualMembership
     // — never re-checked here, so there is exactly one place that decides
     // whether a role selection is assignable.
+    const actor = await currentAdminActor(`department-members-add:${id}`);
     const membership = data.customRoleId
-      ? await grantManualMembership(data.userId, id, { customRoleId: data.customRoleId })
-      : await grantManualMembership(data.userId, id, { role: data.role! });
+      ? await grantManualMembership(data.userId, id, { customRoleId: data.customRoleId }, undefined, actor)
+      : await grantManualMembership(data.userId, id, { role: data.role! }, undefined, actor);
     return NextResponse.json(membership, { status: 201 });
   } catch (error: any) {
     if (error.name === "ZodError") {

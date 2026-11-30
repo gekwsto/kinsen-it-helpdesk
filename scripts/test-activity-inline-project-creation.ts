@@ -41,6 +41,7 @@
  * Must run with --experimental-test-module-mocks.
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-activity-inline-project-creation.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
@@ -127,7 +128,7 @@ async function main() {
       select: { id: true },
     });
     userIds.push(limitedUser.id);
-    const limitedMembership = await prisma.departmentMembership.create({
+    const limitedMembership = await membershipFixture.create({
       data: { userId: limitedUser.id, departmentId: deptA.id, role: DepartmentRole.REQUESTER, source: MembershipSource.MANUAL },
     });
     membershipIds.push(limitedMembership.id);
@@ -143,7 +144,7 @@ async function main() {
       select: { id: true },
     });
     userIds.push(scopedManager.id);
-    const scopedManagerMembership = await prisma.departmentMembership.create({
+    const scopedManagerMembership = await membershipFixture.create({
       data: { userId: scopedManager.id, departmentId: deptA.id, role: DepartmentRole.DEPARTMENT_MANAGER, source: MembershipSource.MANUAL },
     });
     membershipIds.push(scopedManagerMembership.id);

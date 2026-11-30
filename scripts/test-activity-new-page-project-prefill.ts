@@ -16,6 +16,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-activity-new-page-project-prefill.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
 (globalThis as any).React = React;
@@ -114,14 +115,14 @@ async function main() {
     userIds.push(worker.id);
     // PROJECT_MANAGER grants BOTH activity.create and activity.assignable in
     // this department — same role choice as test-activity-request-origin.ts.
-    await prisma.departmentMembership.create({
+    await membershipFixture.create({
       data: { userId: worker.id, departmentId: dept.id, role: DepartmentRole.PROJECT_MANAGER, source: MembershipSource.MANUAL, isPrimary: true, isActive: true },
     });
     // A user with NO membership in `dept` at all — used to prove an
     // unauthorized/forged projectId never leaks a preselection.
     const outsider = await prisma.user.create({ data: { email: `${TAG}-outsider@kinsen.gr`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true } });
     userIds.push(outsider.id);
-    await prisma.departmentMembership.create({
+    await membershipFixture.create({
       data: { userId: outsider.id, departmentId: otherDept.id, role: DepartmentRole.PROJECT_MANAGER, source: MembershipSource.MANUAL, isPrimary: true, isActive: true },
     });
 

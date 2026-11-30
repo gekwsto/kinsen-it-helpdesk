@@ -24,6 +24,7 @@
  * 20260721100000_add_subdepartments_and_custom_department_roles migration
  * applied — reports clearly and exits if either is missing.
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { AuthProvider, DepartmentRole, MembershipSource, Role } from "@prisma/client";
 import { hasDepartmentPermission, hasPermission } from "@/lib/permissions";
@@ -101,7 +102,7 @@ async function main() {
     check("Blocked with reason user_not_in_department", !blockedResult.ok && blockedResult.reason === "user_not_in_department");
 
     console.log("\nTesting grant succeeds once the user has an active parent membership...\n");
-    const parentMembership = await prisma.departmentMembership.create({
+    const parentMembership = await membershipFixture.create({
       data: { userId: memberUser.id, departmentId: deptA.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL },
     });
     membershipIds.push(parentMembership.id);

@@ -47,6 +47,7 @@
  * Usage: npx tsx scripts/test-activity-date-drag.ts
  * Requires a reachable DATABASE_URL — reports clearly and exits if unreachable.
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { Role, DepartmentRole, AuthProvider, MembershipSource, ProjectStatus, ActivityStatus, ActivityPriority } from "@prisma/client";
 import { canActOnEntity } from "@/lib/services/department-scope-service";
@@ -149,13 +150,13 @@ async function main() {
     });
 
     // AGENT_ASSIGNEE is seeded with activity.edit (see prisma/seed.ts).
-    const editorMembership = await prisma.departmentMembership.create({
+    const editorMembership = await membershipFixture.create({
       data: { userId: editorUser.id, departmentId: deptA.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL },
     });
     membershipIds.push(editorMembership.id);
 
     // VIEWER is seeded read-only (ticket.view/project.view/etc, no activity.edit).
-    const viewOnlyMembership = await prisma.departmentMembership.create({
+    const viewOnlyMembership = await membershipFixture.create({
       data: { userId: viewOnlyUser.id, departmentId: deptA.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL },
     });
     membershipIds.push(viewOnlyMembership.id);
@@ -165,7 +166,7 @@ async function main() {
     targetAgentUser = await prisma.user.create({
       data: { email: `drag-target-${RUN_ID}@kinsen.gr`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true },
     });
-    const targetAgentMembership = await prisma.departmentMembership.create({
+    const targetAgentMembership = await membershipFixture.create({
       data: { userId: targetAgentUser.id, departmentId: deptA.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL },
     });
     membershipIds.push(targetAgentMembership.id);

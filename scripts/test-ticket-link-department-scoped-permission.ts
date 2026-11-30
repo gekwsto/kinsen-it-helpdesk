@@ -59,6 +59,7 @@
  * Must run with --experimental-test-module-mocks.
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-ticket-link-department-scoped-permission.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
 (globalThis as any).React = React;
@@ -203,7 +204,7 @@ async function main() {
 
     // 3. User assigned that Department role in Department A ONLY (no
     // Department B membership at all).
-    const membershipA = await prisma.departmentMembership.create({
+    const membershipA = await membershipFixture.create({
       data: { userId: simpleUser.id, departmentId: deptA.id, role: DepartmentRole.DEPARTMENT_ADMIN, customRoleId: deptAdminRole.id, source: MembershipSource.MANUAL, isActive: true },
     });
     membershipIds.push(membershipA.id);
@@ -239,7 +240,7 @@ async function main() {
     const noGrantResult = await renderTicketDetail(ticketA.id);
     check("1a. Before ANY department membership, the ticket detail page redirects (canViewTicket denies — sanity, not the fix under test)", "redirectTo" in noGrantResult);
     // Restore the membership for the rest of this test.
-    const membershipA2 = await prisma.departmentMembership.create({
+    const membershipA2 = await membershipFixture.create({
       data: { userId: simpleUser.id, departmentId: deptA.id, role: DepartmentRole.DEPARTMENT_ADMIN, customRoleId: deptAdminRole.id, source: MembershipSource.MANUAL, isActive: true },
     });
     membershipIds.push(membershipA2.id);
@@ -280,7 +281,7 @@ async function main() {
     // the route's OWN unrelated top-level ticket.changeStatus gate and the
     // rejection below is proven to come from the link-permission check
     // itself, not merely "no standing in Department B at all".
-    const membershipB = await prisma.departmentMembership.create({
+    const membershipB = await membershipFixture.create({
       data: { userId: simpleUser.id, departmentId: deptB.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL, isActive: true },
     });
     membershipIds.push(membershipB.id);
@@ -344,7 +345,7 @@ async function main() {
     // alone would 403 exactly like case 6 above).
     const linkPerm2 = await prisma.permission.findUniqueOrThrow({ where: { key: "ticket.linkProjectActivity" } });
     await prisma.rolePermission.create({ data: { roleKey: globalRole.key, permissionId: linkPerm2.id } });
-    const globalGrantedMembershipA = await prisma.departmentMembership.create({
+    const globalGrantedMembershipA = await membershipFixture.create({
       data: { userId: globalGrantedUser.id, departmentId: deptA.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL, isActive: true },
     });
     membershipIds.push(globalGrantedMembershipA.id);
@@ -359,14 +360,14 @@ async function main() {
 
     // ── 11. An inactive/removed Department membership does not grant the permission ──
     console.log("\n11. An INACTIVE Department A membership no longer grants the permission ===\n");
-    await prisma.departmentMembership.update({ where: { id: membershipA2.id }, data: { isActive: false } });
+    await membershipFixture.update({ where: { id: membershipA2.id }, data: { isActive: false } });
     const inactiveMembershipRes = await ticketPATCH(jsonReq(`http://localhost/api/tickets/${ticketA.id}`, { projectId: projectA.id }, "PATCH"), {
       params: Promise.resolve({ id: ticketA.id }),
     });
     check("11a. PATCH with an inactive membership -> 403", inactiveMembershipRes.status === 403, `got ${inactiveMembershipRes.status}`);
     const detailAInactive = await renderTicketDetail(ticketA.id);
     check("11b. UI: the ticket page now redirects entirely (ticket.view is also lost with the same inactive membership)", "redirectTo" in detailAInactive);
-    await prisma.departmentMembership.update({ where: { id: membershipA2.id }, data: { isActive: true } });
+    await membershipFixture.update({ where: { id: membershipA2.id }, data: { isActive: true } });
 
     // ── 12. An inactive Department custom role does not grant it ──
     console.log("\n12. An INACTIVE Department custom role no longer grants the permission (falls back to the built-in DepartmentRole enum) ===\n");
@@ -424,7 +425,7 @@ async function main() {
       select: { id: true },
     });
     userIds.push(isolatedUser.id);
-    const isolatedMembership = await prisma.departmentMembership.create({
+    const isolatedMembership = await membershipFixture.create({
       data: { userId: isolatedUser.id, departmentId: deptA.id, role: DepartmentRole.DEPARTMENT_ADMIN, customRoleId: deptAdminRole.id, source: MembershipSource.MANUAL, isActive: true },
     });
     membershipIds.push(isolatedMembership.id);

@@ -9,6 +9,7 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-project-setup-workspace.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { chromium } from "playwright";
 import { prisma } from "@/lib/prisma";
 import { createDepartment } from "@/lib/services/department-service";
@@ -43,8 +44,8 @@ async function main() {
     const setupUser = await prisma.user.create({ data: { email: `bv-setupws-${RUN_ID}@kinsen.gr`, name: `BV SetupWs User ${RUN_ID}`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true, passwordHash: hash } });
     const requester = await prisma.user.create({ data: { email: `bv-setupws-req-${RUN_ID}@kinsen.gr`, name: `BV SetupWs Requester ${RUN_ID}`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true } });
     ids.users.push(setupUser.id, requester.id);
-    await prisma.departmentMembership.create({ data: { userId: setupUser.id, departmentId: deptA.id, role: DepartmentRole.VIEWER, customRoleId: approveRole.id, source: MembershipSource.MANUAL, isPrimary: true, isActive: true } });
-    await prisma.departmentMembership.create({ data: { userId: setupUser.id, departmentId: deptB.id, role: DepartmentRole.VIEWER, customRoleId: createRole.id, source: MembershipSource.MANUAL, isPrimary: false, isActive: true } });
+    await membershipFixture.create({ data: { userId: setupUser.id, departmentId: deptA.id, role: DepartmentRole.VIEWER, customRoleId: approveRole.id, source: MembershipSource.MANUAL, isPrimary: true, isActive: true } });
+    await membershipFixture.create({ data: { userId: setupUser.id, departmentId: deptB.id, role: DepartmentRole.VIEWER, customRoleId: createRole.id, source: MembershipSource.MANUAL, isPrimary: false, isActive: true } });
     const expense = await prisma.projectExpenseType.create({ data: { name: `BV SetupWs Expense ${RUN_ID}` } });
     ids.expense.push(expense.id);
     const request = await prisma.projectRequest.create({ data: { title: `BV SetupWs Request ${RUN_ID}`, description: "Filed under the wrong department.", importance: 2, departmentId: deptA.id, requesterId: requester.id, approverId: setupUser.id, approvedAt: new Date(), status: "APPROVED", source: "STANDARD" } });

@@ -158,6 +158,12 @@ export async function DELETE(
           select: {
             users: true,
             memberships: true,
+            // Membership v2 source rows — a department still referenced by a
+            // placement, access grant or admin block is not deleted (the
+            // cascade would silently remove that placement/grant/block).
+            userPlacements: true,
+            accessGrants: true,
+            accessSuppressions: true,
             tickets: true,
             projects: true,
             activities: true,

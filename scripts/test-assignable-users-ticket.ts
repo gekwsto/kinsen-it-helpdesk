@@ -16,6 +16,7 @@
  * Usage: npx tsx scripts/test-assignable-users-ticket.ts
  * Requires a reachable DATABASE_URL and the seeded `*.assignable` defaults.
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { AuthProvider, DepartmentRole, MembershipSource, Role } from "@prisma/client";
 import { userHasAssignablePermissionForEntity, getAssignableUsersForTicket } from "@/lib/services/assignment-eligibility-service";
@@ -70,7 +71,7 @@ async function main() {
     userIds.push(agent.id);
     membershipIds.push(
       (
-        await prisma.departmentMembership.create({
+        await membershipFixture.create({
           data: { userId: agent.id, departmentId: deptA.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL, isActive: true },
         })
       ).id
@@ -92,7 +93,7 @@ async function main() {
     userIds.push(inactiveAgent.id);
     membershipIds.push(
       (
-        await prisma.departmentMembership.create({
+        await membershipFixture.create({
           data: { userId: inactiveAgent.id, departmentId: deptA.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL, isActive: true },
         })
       ).id
@@ -104,7 +105,7 @@ async function main() {
     userIds.push(otherDeptAgent.id);
     membershipIds.push(
       (
-        await prisma.departmentMembership.create({
+        await membershipFixture.create({
           data: { userId: otherDeptAgent.id, departmentId: deptB.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL, isActive: true },
         })
       ).id
@@ -121,7 +122,7 @@ async function main() {
     userIds.push(msftAgent.id);
     membershipIds.push(
       (
-        await prisma.departmentMembership.create({
+        await membershipFixture.create({
           data: { userId: msftAgent.id, departmentId: deptA.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MICROSOFT_DEPARTMENT, isActive: true },
         })
       ).id

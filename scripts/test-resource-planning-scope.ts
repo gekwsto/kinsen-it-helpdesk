@@ -78,6 +78,7 @@
  * Usage: npx tsx scripts/test-resource-planning-scope.ts
  * Requires a reachable DATABASE_URL — reports clearly and exits if unreachable.
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { Role, DepartmentRole, RoleScope, AuthProvider, MembershipSource, ProjectStatus, ActivityStatus, ActivityPriority } from "@prisma/client";
 import { buildResourcePlanningWhere } from "@/lib/services/department-scope-service";
@@ -176,16 +177,16 @@ async function main() {
       data: { email: `rp-agent-outsub-${RUN_ID}@kinsen.gr`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true },
     });
 
-    const mgrMembership = await prisma.departmentMembership.create({
+    const mgrMembership = await membershipFixture.create({
       data: { userId: managerUser.id, departmentId: deptA.id, role: DepartmentRole.DEPARTMENT_MANAGER, source: MembershipSource.MANUAL },
     });
     membershipIds.push(mgrMembership.id);
 
-    const agentInSubMembership = await prisma.departmentMembership.create({
+    const agentInSubMembership = await membershipFixture.create({
       data: { userId: agentInSub.id, departmentId: deptA.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL },
     });
     membershipIds.push(agentInSubMembership.id);
-    const agentOutsideSubMembership = await prisma.departmentMembership.create({
+    const agentOutsideSubMembership = await membershipFixture.create({
       data: { userId: agentOutsideSub.id, departmentId: deptA.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL },
     });
     membershipIds.push(agentOutsideSubMembership.id);
@@ -522,7 +523,7 @@ async function main() {
       projectOnlyUser = await prisma.user.create({
         data: { email: `rp-project-only-${RUN_ID}@kinsen.gr`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true },
       });
-      const projectOnlyMembership = await prisma.departmentMembership.create({
+      const projectOnlyMembership = await membershipFixture.create({
         data: {
           userId: projectOnlyUser.id,
           departmentId: deptA.id,
@@ -543,7 +544,7 @@ async function main() {
     inactiveAgent = await prisma.user.create({
       data: { email: `rp-inactive-agent-${RUN_ID}@kinsen.gr`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: false },
     });
-    const inactiveMembership = await prisma.departmentMembership.create({
+    const inactiveMembership = await membershipFixture.create({
       data: { userId: inactiveAgent.id, departmentId: deptA.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL },
     });
     membershipIds.push(inactiveMembership.id);

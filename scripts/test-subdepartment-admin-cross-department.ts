@@ -20,6 +20,7 @@
  * 20260721100000_add_subdepartments_and_custom_department_roles migration
  * applied — reports clearly and exits if either is missing.
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { AuthProvider, DepartmentRole, MembershipSource, Role } from "@prisma/client";
 import { getAccessibleDepartmentSummaries } from "@/lib/services/department-scope-service";
@@ -91,7 +92,7 @@ async function main() {
     managerA = await prisma.user.create({ data: { email: `test-cross-manager-a-${RUN_ID}@kinsen.gr`, authProvider: AuthProvider.CREDENTIALS, role: Role.USER } });
     outsider = await prisma.user.create({ data: { email: `test-cross-outsider-${RUN_ID}@kinsen.gr`, authProvider: AuthProvider.CREDENTIALS, role: Role.USER } });
 
-    const managerAMembership = await prisma.departmentMembership.create({
+    const managerAMembership = await membershipFixture.create({
       data: { userId: managerA.id, departmentId: deptA.id, role: DepartmentRole.DEPARTMENT_MANAGER, source: MembershipSource.MANUAL },
     });
     membershipIds.push(managerAMembership.id);

@@ -8,6 +8,7 @@
  * Must run with --experimental-test-module-mocks (Node 24).
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-mention-reminder-response-race.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
@@ -96,7 +97,7 @@ async function main() {
     const editor = await makeUser("editor", Role.USER, noop.id);
     const other = await makeUser("other", Role.USER, noop.id);
     for (const u of [editor, other]) {
-      await prisma.departmentMembership.create({ data: { userId: u.id, departmentId: dept.id, role: DepartmentRole.REQUESTER, customRoleId: editRole.id, source: MembershipSource.MANUAL, isActive: true } });
+      await membershipFixture.create({ data: { userId: u.id, departmentId: dept.id, role: DepartmentRole.REQUESTER, customRoleId: editRole.id, source: MembershipSource.MANUAL, isActive: true } });
     }
 
     type Kind = "project" | "activity";

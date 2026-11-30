@@ -23,6 +23,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-project-workspace-transfer.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
 import { Client, type Notification } from "pg";
@@ -102,7 +103,7 @@ async function main() {
     for (const k of keys) await prisma.rolePermission.create({ data: { roleKey: r.key, permissionId: (await prisma.permission.findUniqueOrThrow({ where: { key: k } })).id } });
     return r;
   };
-  const member = (userId: string, departmentId: string, customRoleId: string) => prisma.departmentMembership.create({ data: { userId, departmentId, role: DepartmentRole.VIEWER, customRoleId, source: MembershipSource.MANUAL, isPrimary: false, isActive: true } });
+  const member = (userId: string, departmentId: string, customRoleId: string) => membershipFixture.create({ data: { userId, departmentId, role: DepartmentRole.VIEWER, customRoleId, source: MembershipSource.MANUAL, isPrimary: false, isActive: true } });
   const projectState = (id: string) => prisma.project.findUniqueOrThrow({ where: { id }, include: { owners: { select: { id: true } }, members: { select: { id: true } }, responsiblePeople: { select: { id: true } }, audience: { select: { id: true } }, audienceDepartments: { select: { id: true } }, audienceBusinessUnits: { select: { id: true } } } });
   const activityState = (projectId: string) => prisma.projectActivity.findMany({ where: { projectId }, orderBy: { title: "asc" }, include: { assignedUsers: { select: { id: true } } } });
   const sortedIds = (xs: { id: string }[]) => xs.map((x) => x.id).sort().join(",");

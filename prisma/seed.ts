@@ -17,6 +17,7 @@ import {
 } from "@/lib/services/config-starter-data";
 import { checkAllDepartmentsConfigHealth } from "@/lib/services/config-health";
 import { normalizeCompanyName } from "@/lib/services/organization-normalization";
+import { mutateMemberships } from "@/lib/services/membership/membership-service";
 
 const prisma = new PrismaClient();
 
@@ -895,17 +896,17 @@ async function main() {
   for (const m of demoMemberships) {
     const demoUserRow = await prisma.user.findUnique({ where: { email: m.email } });
     if (!demoUserRow) continue;
-    await prisma.departmentMembership.upsert({
+    // Membership v2: written through the membership service (the only
+    // authorized writer). Idempotent: an existing membership is left as-is.
+    const existingMembership = await prisma.departmentMembership.findUnique({
       where: { userId_departmentId: { userId: demoUserRow.id, departmentId: m.departmentId } },
-      update: {},
-      create: {
-        userId: demoUserRow.id,
-        departmentId: m.departmentId,
-        role: m.role,
-        source: "MANUAL",
-        isPrimary: true,
-      },
     });
+    if (!existingMembership) {
+      await mutateMemberships(demoUserRow.id, { type: "SYSTEM", correlationId: "seed" }, [
+        { kind: "setManualGrant", departmentId: m.departmentId, role: m.role, customRoleId: null, reason: "seed" },
+        { kind: "setPlacement", departmentId: m.departmentId, source: "MANUAL", role: m.role, customRoleId: null, keepPreviousDepartmentAccess: false, reason: "seed" },
+      ]);
+    }
   }
   console.log("✓ Demo department memberships seeded");
 

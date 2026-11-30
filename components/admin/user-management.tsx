@@ -33,6 +33,7 @@ import { getInitials, formatDateTime } from "@/lib/utils";
 import { Role } from "@prisma/client";
 import { Search, Pencil, Loader2, UserCheck, UserX, Plus, Ban, ShieldCheck, Trash2, Link2, X } from "lucide-react";
 import { UserDepartmentMemberships, type UserMembership } from "@/components/admin/user-department-memberships";
+import type { MembershipState } from "@/lib/services/membership/membership-service";
 import { MEMBERSHIP_SOURCE_COLORS } from "@/components/admin/department-role-info";
 import { PaginationControls } from "@/components/ui/pagination";
 import type { PaginationMeta } from "@/lib/pagination";
@@ -189,7 +190,13 @@ export function UserManagement({
   const [editDept, setEditDept] = useState("");
   const [editBU, setEditBU] = useState("");
   const [editActive, setEditActive] = useState(true);
-  const [editMemberships, setEditMemberships] = useState<UserMembership[]>([]);
+  // Membership v2: the dialog's membership state always comes fresh from the
+  // server (UserDepartmentMemberships loads it on open); `version` is sent
+  // back on Save so a concurrent change is a 409, never a silent overwrite.
+  const [membershipState, setMembershipState] = useState<MembershipState | null>(null);
+  const [membershipReloadKey, setMembershipReloadKey] = useState(0);
+  const [editDeptTouched, setEditDeptTouched] = useState(false);
+  const [keepPreviousAccess, setKeepPreviousAccess] = useState(true);
 
   const [blockingId, setBlockingId] = useState<string | null>(null);
   const [deleteConfirm, setDeleteConfirm] = useState(false);
@@ -457,9 +464,11 @@ export function UserManagement({
     }
     setEditEmail(user.email);
     setEditDept(user.department?.id ?? "");
+    setEditDeptTouched(false);
+    setKeepPreviousAccess(true);
+    setMembershipState(null);
     setEditBU(user.businessUnit?.id ?? "");
     setEditActive(user.isActive);
-    setEditMemberships(user.departmentMemberships ?? []);
     setDeleteConfirm(false);
     setEditOpen(true);
   };
@@ -479,13 +488,25 @@ export function UserManagement({
           role,
           customRoleId,
           email: editEmail.trim(),
-          departmentId: editDept || null,
+          // Primary Department = the organizational placement; only sent when
+          // the admin actually changed it, so a stale list never clears it.
+          ...(editDeptTouched ? { primaryDepartmentId: editDept || null, keepPreviousDepartmentAccess: keepPreviousAccess } : {}),
+          ...(membershipState ? { expectedMembershipVersion: membershipState.version } : {}),
           businessUnitId: editBU || null,
           isActive: editActive,
         }),
       });
       if (!res.ok) {
         const err = await res.json();
+        if (err.code === "membership_version_conflict") {
+          // Someone (another admin, a login, a sync) changed this user's
+          // memberships after the dialog loaded: show the fresh state, keep
+          // the dialog open, change nothing.
+          setMembershipReloadKey((k) => k + 1);
+          setEditDeptTouched(false);
+          toast.warning(err.error);
+          return;
+        }
         throw new Error(err.error ?? "Failed to update user");
       }
       const updated = await res.json();
@@ -854,7 +875,15 @@ export function UserManagement({
       </Dialog>
 
       {/* Edit Dialog */}
-      <Dialog open={editOpen} onOpenChange={setEditOpen}>
+      <Dialog
+        open={editOpen}
+        onOpenChange={(open) => {
+          setEditOpen(open);
+          // Membership actions apply immediately — refresh the list so its
+          // membership badges never show a stale state after the dialog closes.
+          if (!open) router.refresh();
+        }}
+      >
         <DialogContent className="flex max-h-[calc(100vh-2rem)] w-[calc(100vw-1rem)] flex-col gap-0 overflow-hidden p-0 sm:w-full sm:max-w-2xl">
           <DialogHeader className="shrink-0 border-b px-5 py-3 pr-10">
             {editUser ? (
@@ -1007,7 +1036,7 @@ export function UserManagement({
               {/* Primary Department — selecting one also creates/reactivates the real primary DepartmentMembership (see setPrimaryDepartmentMembership) */}
               <div className="space-y-1.5 pt-3 border-t">
                 <Label className="text-xs">Primary Department</Label>
-                <Select value={editDept} onValueChange={setEditDept}>
+                <Select value={editDept} onValueChange={(v) => { setEditDept(v); setEditDeptTouched(true); }}>
                   <SelectTrigger className="h-9"><SelectValue placeholder="None" /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="">None</SelectItem>
@@ -1016,18 +1045,27 @@ export function UserManagement({
                     ))}
                   </SelectContent>
                 </Select>
-                {editDept ? (
-                  <p className="text-xs text-muted-foreground">
-                    Selecting a primary department will also create or reactivate a Department Membership for this user.
-                    {editDept !== (editUser.department?.id ?? "") && editMemberships.some((m) => m.isActive) && (
-                      <> Changing primary department does not remove existing memberships.</>
-                    )}
-                  </p>
-                ) : (
-                  <p className="text-xs text-muted-foreground">
-                    No primary department selected. Existing department memberships are not removed.
-                  </p>
-                )}
+                {(() => {
+                  const currentPrimary = membershipState?.placement?.departmentId ?? "";
+                  const changing = editDeptTouched && editDept !== currentPrimary;
+                  return (
+                    <>
+                      <p className="text-xs text-muted-foreground">
+                        {editDept
+                          ? "The primary department is the user's organizational placement and default workspace; it gives access to that department."
+                          : "No primary department selected."}
+                      </p>
+                      {changing && currentPrimary && (
+                        <label className="flex items-start gap-2 text-xs" data-testid="keep-previous-access">
+                          <input type="checkbox" className="mt-0.5" checked={keepPreviousAccess} onChange={(e) => setKeepPreviousAccess(e.target.checked)} />
+                          <span>
+                            Keep access to the previous primary department ({membershipState?.placement?.departmentName}) as a manual membership.
+                          </span>
+                        </label>
+                      )}
+                    </>
+                  );
+                })()}
               </div>
 
               {/* Department Memberships — primary content */}
@@ -1041,17 +1079,16 @@ export function UserManagement({
                 </div>
                 <UserDepartmentMemberships
                   userId={editUser.id}
-                  memberships={editMemberships}
+                  reloadKey={membershipReloadKey}
                   // Add Department Membership offers ACTIVE departments only
                   // (the server rejects inactive ones too). Existing
                   // memberships in inactive departments are listed and kept
                   // as-is — they come from `memberships`, not this list.
                   departments={departments.filter((d) => d.isActive !== false)}
-                  onChange={(updated) => {
-                    setEditMemberships(updated);
-                    setUsers((prev) =>
-                      prev.map((u) => (u.id === editUser.id ? { ...u, departmentMemberships: updated } : u))
-                    );
+                  onStateChange={(state) => {
+                    setMembershipState(state);
+                    // Primary Department mirrors the CURRENT placement until the admin edits it.
+                    if (state && !editDeptTouched) setEditDept(state.placement?.departmentId ?? "");
                   }}
                 />
               </div>

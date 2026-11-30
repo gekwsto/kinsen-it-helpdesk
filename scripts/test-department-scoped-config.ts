@@ -29,6 +29,7 @@
  *
  * Usage: npx tsx scripts/test-department-scoped-config.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { DepartmentRole, MembershipSource, Role, AuthProvider } from "@prisma/client";
 import {
@@ -260,7 +261,7 @@ async function main() {
       data: { email: `test-config-manager-${RUN_ID}@kinsen.gr`, authProvider: AuthProvider.CREDENTIALS, role: Role.DEPARTMENT_MANAGER },
     });
     testUserIds.push(managerUser.id);
-    const managerMembershipA = await prisma.departmentMembership.create({
+    const managerMembershipA = await membershipFixture.create({
       data: { userId: managerUser.id, departmentId: deptA.id, role: DepartmentRole.DEPARTMENT_MANAGER, source: MembershipSource.MANUAL, isPrimary: true },
     });
     membershipIds.push(managerMembershipA.id);

@@ -11,6 +11,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/browser-verify-activity-request-origin-ui.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import { chromium, type Page } from "playwright";
 import { prisma } from "@/lib/prisma";
@@ -75,12 +76,12 @@ async function main() {
     taskTypeIds.push(taskType.id);
 
     const admin = await prisma.user.findFirstOrThrow({ where: { email: ADMIN_EMAIL }, select: { id: true } });
-    await prisma.departmentMembership.upsert({
+    await membershipFixture.upsert({
       where: { userId_departmentId: { userId: admin.id, departmentId: dept.id } },
       update: { isActive: true },
       create: { userId: admin.id, departmentId: dept.id, role: DepartmentRole.DEPARTMENT_ADMIN, source: MembershipSource.MANUAL, isPrimary: false, isActive: true },
     }).catch(async () => {
-      await prisma.departmentMembership.create({
+      await membershipFixture.create({
         data: { userId: admin.id, departmentId: dept.id, role: DepartmentRole.DEPARTMENT_ADMIN, source: MembershipSource.MANUAL, isPrimary: false, isActive: true },
       });
     });
@@ -103,7 +104,7 @@ async function main() {
     const requester = await prisma.user.create({ data: { email: `${TAG}-requester@kinsen.gr`, name: `${TAG} Requester`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true } });
     const manager = await prisma.user.create({ data: { email: `${TAG}-manager@kinsen.gr`, name: `${TAG} Manager`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true } });
     userIds.push(requester.id, manager.id);
-    await prisma.departmentMembership.create({ data: { userId: requester.id, departmentId: dept.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL, isPrimary: true, isActive: true } });
+    await membershipFixture.create({ data: { userId: requester.id, departmentId: dept.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL, isPrimary: true, isActive: true } });
     sqlRows.set(`${TAG}-mgr`, sqlRow(`${TAG}-mgr`, null));
     sqlRows.set(`${TAG}-req`, sqlRow(`${TAG}-req`, `${TAG}-mgr`));
     await prisma.sqlGeneralUserSyncAttempt.create({ data: { userId: manager.id, sqlGeneralUsername: `${TAG}-mgr`, status: "SUCCEEDED" } });

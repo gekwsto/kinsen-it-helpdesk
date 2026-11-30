@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
-import { Prisma, MembershipSource } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireAdmin, requireAuth, hasPermission, canAssignUserToDepartment } from "@/lib/permissions";
 import { updateUserRoleSchema } from "@/lib/validations";
 import { translateGlobalRoleToDepartmentRole } from "@/lib/services/department-role-translation";
-import { setPrimaryDepartmentMembership, setPrimaryDepartmentLock } from "@/lib/services/department-membership-service";
+import { mutateMemberships, getUserPlacement, type MembershipCommand } from "@/lib/services/membership/membership-service";
 import { assertGlobalRoleAssignable, GlobalRoleAssignmentError, type GlobalRoleSelection } from "@/lib/services/global-role-assignment-service";
 
 const USER_INCLUDE = {
@@ -86,16 +86,14 @@ export async function PATCH(
       return NextResponse.json({ error: "Forbidden", code: "missing_permission" }, { status: 403 });
     }
 
-    // Primary Department is a UI convenience over the real source of truth
-    // (DepartmentMembership) — setting/changing it to a real department must
-    // also create/reactivate the matching membership (see ensurePrimaryDepartmentMembership),
-    // never just the legacy User.departmentId pointer. Clearing it to null
-    // never touches memberships (existing memberships are managed from the
-    // Department Memberships section / department members page instead).
-    const departmentSettingToValue =
-      departmentId !== undefined && departmentId !== target.departmentId && departmentId !== null;
-    const departmentClearing =
-      departmentId !== undefined && departmentId !== target.departmentId && departmentId === null;
+    // Primary Department = the user's organizational PLACEMENT (membership
+    // v2). Compared against the placement itself — never the User.departmentId
+    // mirror, which can legitimately differ (e.g. a blocked placement
+    // department is never mirrored there).
+    const currentPlacement = await getUserPlacement(id);
+    const currentPrimaryId = currentPlacement?.departmentId ?? null;
+    const departmentSettingToValue = departmentId !== undefined && departmentId !== null && departmentId !== currentPrimaryId;
+    const departmentClearing = departmentId === null && currentPrimaryId !== null;
 
     if (departmentClearing && !canManageUsers) {
       return NextResponse.json({ error: "Forbidden", code: "missing_permission" }, { status: 403 });
@@ -142,19 +140,49 @@ export async function PATCH(
       : { role: data.role };
     await assertGlobalRoleAssignable(roleSelection, { role: target.role, customRoleId: target.customRoleId }, prisma);
 
+    // Membership changes (placement, keep-previous-access, lock) are ONE
+    // membership-service mutation: serialized per user, version-checked under
+    // the lock, audited atomically. Applied before the account fields so a
+    // stale view (409) changes nothing at all.
+    const membershipCommands: MembershipCommand[] = [];
+    if (departmentSettingToValue) {
+      membershipCommands.push({
+        kind: "setPlacement",
+        departmentId: departmentId!,
+        source: "MANUAL",
+        role: translateGlobalRoleToDepartmentRole(data.role),
+        customRoleId: null,
+        keepPreviousDepartmentAccess: data.keepPreviousDepartmentAccess ?? true,
+      });
+    } else if (departmentClearing) {
+      membershipCommands.push({ kind: "clearPlacement", keepPreviousDepartmentAccess: data.keepPreviousDepartmentAccess ?? true });
+    }
+    // Applied AFTER any department change above, so a request that changes
+    // the primary department AND locks it in the same save locks the NEW
+    // placement. Silently no-ops if the user has no placement at all (e.g.
+    // still pending first SQLGeneral placement) — nothing to lock yet.
+    if (data.primaryDepartmentLocked !== undefined) {
+      membershipCommands.push({ kind: "setPlacementLock", locked: data.primaryDepartmentLocked });
+    }
+    if (membershipCommands.length > 0 || data.expectedMembershipVersion !== undefined) {
+      const result = await mutateMemberships(id, { type: "ADMIN", userId: session.user.id, correlationId: `admin-user-patch:${id}:${Date.now()}` }, membershipCommands, {
+        expectedVersion: data.expectedMembershipVersion,
+      });
+      if (result.status === "version_conflict") {
+        return NextResponse.json(
+          { error: "This user's memberships were changed by someone else (or by a sync) since you opened them. Review the current state and try again.", code: "membership_version_conflict", membershipState: result.state },
+          { status: 409 }
+        );
+      }
+    }
+
     await prisma.user.update({
       where: { id },
       data: {
         role: data.role,
         isActive: data.isActive,
-        // departmentId is written directly here ONLY for the "clearing to
-        // null" case (never touches memberships, unchanged behavior).
-        // Setting it to a real department instead goes entirely through
-        // setPrimaryDepartmentMembership below — the single atomic write
-        // path for User.departmentId + the primary DepartmentMembership
-        // together (see the canonical-membership architecture) — so this
-        // field is simply omitted from this update in that case.
-        ...(departmentClearing ? { departmentId: null } : {}),
+        // User.departmentId is owned by the membership service (placement
+        // mirror) — never written here.
         businessUnitId: data.businessUnitId,
         customRoleId: data.customRoleId !== undefined ? data.customRoleId : undefined,
         email: data.email,
@@ -163,21 +191,6 @@ export async function PATCH(
           : {}),
       },
     });
-
-    if (departmentSettingToValue) {
-      const desiredRole = translateGlobalRoleToDepartmentRole(data.role);
-      await setPrimaryDepartmentMembership(id, departmentId!, MembershipSource.MANUAL, { role: desiredRole });
-    }
-
-    // Applied AFTER any department change above, so a request that changes
-    // the primary department AND locks it in the same save locks the NEW
-    // row, never a now-stale previous one. Silently no-ops
-    // (ok:false, reason:"no_active_primary") if the user genuinely has no
-    // active primary at all (e.g. still pending first SQLGeneral
-    // placement) — nothing to lock yet; never fabricates one.
-    if (data.primaryDepartmentLocked !== undefined) {
-      await setPrimaryDepartmentLock(id, data.primaryDepartmentLocked, session.user.id);
-    }
 
     const user = await prisma.user.findUnique({ where: { id }, include: USER_INCLUDE });
 

@@ -12,6 +12,7 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-project-request-destination-department.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { chromium, type Page } from "playwright";
 import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/prisma";
@@ -49,7 +50,7 @@ async function main() {
   await prisma.rolePermission.create({ data: { roleKey: role.key, permissionId: skipPerm.id } });
   const hash = await bcrypt.hash(PASSWORD, 10);
   const single = await prisma.user.create({ data: { email: `bvprd-single-${RUN}@kinsen.gr`, name: "BVPRD Single", role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true, passwordHash: hash } });
-  await prisma.departmentMembership.create({ data: { userId: single.id, departmentId: home.id, role: DepartmentRole.VIEWER, customRoleId: role.id, source: MembershipSource.MANUAL, isPrimary: true, isActive: true } });
+  await membershipFixture.create({ data: { userId: single.id, departmentId: home.id, role: DepartmentRole.VIEWER, customRoleId: role.id, source: MembershipSource.MANUAL, isPrimary: true, isActive: true } });
   const none = await prisma.user.create({ data: { email: `bvprd-none-${RUN}@kinsen.gr`, name: "BVPRD None", role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true, passwordHash: hash } });
 
   const browser = await chromium.launch();

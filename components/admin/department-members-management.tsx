@@ -225,15 +225,39 @@ export function DepartmentMembersManagement({
     }
   };
 
+  /**
+   * Membership v2 revoke: removes the admin's MANUAL grant. If the access is
+   * (also) granted automatically — Microsoft mapping / SQLGeneral HR / legacy —
+   * removing the manual grant doesn't end it, so the server answers
+   * `revoke_mode_required` (409) and the admin is asked whether to BLOCK the
+   * department (persistent: survives later syncs, until unblocked).
+   */
   const handleRevoke = async (membership: Membership) => {
     setBusyId(membership.id);
     try {
-      const res = await fetch(`/api/admin/departments/${departmentId}/members/${membership.id}`, {
-        method: "DELETE",
-      });
-      if (!res.ok) {
+      const url = `/api/admin/departments/${departmentId}/members/${membership.id}`;
+      let res = await fetch(url, { method: "DELETE" });
+      if (res.status === 409) {
         const err = await res.json();
+        if (err.code !== "revoke_mode_required") throw new Error(err.error ?? "Failed to revoke membership");
+        const reason = window.prompt(
+          "This access is granted automatically (Microsoft / SQLGeneral / legacy), not by a manual grant. " +
+            "Block this department for the user? Blocked access stays blocked after future syncs until an admin unblocks it.\n\nReason:"
+        );
+        if (!reason?.trim()) return;
+        res = await fetch(`${url}?mode=block&reason=${encodeURIComponent(reason.trim())}`, { method: "DELETE" });
+      }
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
         throw new Error(err.error ?? "Failed to revoke membership");
+      }
+      if (res.status === 200) {
+        const info = await res.json().catch(() => ({}));
+        if (info.stillActive) {
+          toast.info("Manual access removed. The user still has access here through an automatic grant — use Revoke again to block it.");
+          await refreshMemberships();
+          return;
+        }
       }
       setMemberships((prev) => prev.map((m) => (m.id === membership.id ? { ...m, isActive: false } : m)));
       toast.success("Membership revoked");

@@ -49,6 +49,7 @@
  * Usage: npx tsx scripts/test-ticket-project-activity-link.ts
  * Requires a reachable DATABASE_URL — reports clearly and exits if unreachable.
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { AuthProvider, ProjectStatus, ActivityStatus, ActivityPriority, Role, RoleScope, DepartmentRole, MembershipSource } from "@prisma/client";
 import { validateTicketProjectActivityLink, hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
@@ -155,7 +156,7 @@ async function main() {
       const simpleUser = await prisma.user.create({
         data: { email: `test-link-simpleuser-${RUN_ID}@kinsen.gr`, authProvider: AuthProvider.CREDENTIALS, role: Role.USER },
       });
-      const membershipA = await prisma.departmentMembership.create({
+      const membershipA = await membershipFixture.create({
         data: { userId: simpleUser.id, departmentId: deptA.id, role: DepartmentRole.DEPARTMENT_ADMIN, customRoleId: deptRole.id, source: MembershipSource.MANUAL, isActive: true },
       });
 
@@ -179,12 +180,12 @@ async function main() {
 
       // Deactivating the membership must remove the grant — an inactive
       // DepartmentMembership is not an effective one.
-      await prisma.departmentMembership.update({ where: { id: membershipA.id }, data: { isActive: false } });
+      await membershipFixture.update({ where: { id: membershipA.id }, data: { isActive: false } });
       check(
         "An INACTIVE Department A membership no longer grants the permission",
         !(await isLinkChangeAllowedForEntity(simpleUser.id, Role.USER, null, deptA.id, true, false))
       );
-      await prisma.departmentMembership.update({ where: { id: membershipA.id }, data: { isActive: true } });
+      await membershipFixture.update({ where: { id: membershipA.id }, data: { isActive: true } });
       check(
         "Reactivating the membership restores the grant",
         await isLinkChangeAllowedForEntity(simpleUser.id, Role.USER, null, deptA.id, true, false)

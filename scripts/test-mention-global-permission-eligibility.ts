@@ -55,6 +55,7 @@
  * Must run with --experimental-test-module-mocks (Node 24).
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-mention-global-permission-eligibility.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
@@ -228,7 +229,7 @@ async function main() {
     const inactiveUser = await makeUser("inactive-user", globalProjectRole.id, false);
     const inactiveMembershipUser = await makeUser("inactive-membership", noopGlobal.id);
     const inactiveMembership = await grantManualMembership(inactiveMembershipUser.id, deptA.id, { customRoleId: deptAProjectRole.id });
-    await prisma.departmentMembership.update({ where: { id: inactiveMembership.id }, data: { isActive: false } });
+    await membershipFixture.update({ where: { id: inactiveMembership.id }, data: { isActive: false } });
     const inactiveCustomRole = await makeCustomRole("SOON_INACTIVE", RoleScope.DEPARTMENT, ["project.view"]);
     const inactiveCustomRoleUser = await makeUser("inactive-customrole", noopGlobal.id);
     // Created directly (not via grantManualMembership, which forces the
@@ -238,7 +239,7 @@ async function main() {
     // does NOT include project.view (see prisma/seed.ts), so once the
     // custom role below is deactivated, hasDepartmentPermission's own
     // documented fallback to the built-in role correctly yields "no grant".
-    await prisma.departmentMembership.create({
+    await membershipFixture.create({
       data: { userId: inactiveCustomRoleUser.id, departmentId: deptA.id, role: DepartmentRole.REQUESTER, customRoleId: inactiveCustomRole.id, source: MembershipSource.MANUAL, isActive: true },
     });
     await prisma.customRole.update({ where: { id: inactiveCustomRole.id }, data: { isActive: false } });

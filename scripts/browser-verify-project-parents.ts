@@ -14,6 +14,7 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-project-parents.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { chromium, type Page } from "playwright";
 import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/prisma";
@@ -47,7 +48,7 @@ async function main() {
   const hash = await bcrypt.hash(PASSWORD, 10);
   const admin = await prisma.user.create({ data: { email: `bvpp-admin-${RUN_ID}@kinsen.gr`, name: "BVPP Admin", role: Role.ADMIN, authProvider: AuthProvider.CREDENTIALS, isActive: true, passwordHash: hash } });
   const pm = await prisma.user.create({ data: { email: `bvpp-pm-${RUN_ID}@kinsen.gr`, name: "BVPP PM", role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true, passwordHash: hash } });
-  await prisma.departmentMembership.create({ data: { userId: pm.id, departmentId: deptA.id, role: DepartmentRole.PROJECT_MANAGER, source: MembershipSource.MANUAL, isActive: true, isPrimary: true } });
+  await membershipFixture.create({ data: { userId: pm.id, departmentId: deptA.id, role: DepartmentRole.PROJECT_MANAGER, source: MembershipSource.MANUAL, isActive: true, isPrimary: true } });
   const mkProject = async (deptId: string, t: string, fromRequest: boolean) => {
     const pr = fromRequest
       ? await prisma.projectRequest.create({ data: { title: `${TAG} ${t}`, description: "x", importance: 2, teamConcerned: "IT", expectedBenefits: "x", requesterId: admin.id, departmentId: deptId, status: ProjectRequestStatus.APPROVED } })

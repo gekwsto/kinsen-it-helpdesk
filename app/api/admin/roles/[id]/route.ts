@@ -111,7 +111,14 @@ export async function DELETE(
 
     const [usersWithRole, membershipsWithRole, globalMappingsWithRole, departmentMappingsWithRole] = await Promise.all([
       prisma.user.count({ where: { customRoleId: id } }),
-      prisma.departmentMembership.count({ where: { customRoleId: id } }),
+      // Effective rows plus the membership v2 sources they derive from
+      // (grants, placements) — a role referenced only by a source row is
+      // still in use.
+      Promise.all([
+        prisma.departmentMembership.count({ where: { customRoleId: id } }),
+        prisma.departmentAccessGrant.count({ where: { customRoleId: id } }),
+        prisma.userDepartmentPlacement.count({ where: { customRoleId: id } }),
+      ]).then((counts) => counts.reduce((a, b) => a + b, 0)),
       prisma.microsoftDepartmentMapping.count({ where: { globalCustomRoleId: id } }),
       prisma.microsoftDepartmentMapping.count({ where: { departmentCustomRoleId: id } }),
     ]);

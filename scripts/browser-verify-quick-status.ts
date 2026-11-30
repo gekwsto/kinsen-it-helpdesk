@@ -7,6 +7,7 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-quick-status.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { chromium, type Page } from "playwright";
 import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/prisma";
@@ -171,7 +172,7 @@ async function main() {
       select: { id: true },
     });
     userIds.push(limitedUser.id);
-    const limitedMembership = await prisma.departmentMembership.create({
+    const limitedMembership = await membershipFixture.create({
       data: { userId: limitedUser.id, departmentId: dept.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL },
     });
     membershipIds.push(limitedMembership.id);

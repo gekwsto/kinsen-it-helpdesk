@@ -31,6 +31,7 @@
  * Must run with --experimental-test-module-mocks.
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-rejected-tickets.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
@@ -123,7 +124,7 @@ async function main() {
       select: { id: true },
     });
     userIds.push(reviewer.id);
-    const reviewerMembership = await prisma.departmentMembership.create({
+    const reviewerMembership = await membershipFixture.create({
       data: { userId: reviewer.id, departmentId: deptA.id, role: DepartmentRole.DEPARTMENT_MANAGER, source: MembershipSource.MANUAL },
     });
     membershipIds.push(reviewerMembership.id);
@@ -136,7 +137,7 @@ async function main() {
       select: { id: true },
     });
     userIds.push(outsider.id);
-    const outsiderMembership = await prisma.departmentMembership.create({
+    const outsiderMembership = await membershipFixture.create({
       data: { userId: outsider.id, departmentId: deptA.id, role: DepartmentRole.REQUESTER, source: MembershipSource.MANUAL },
     });
     membershipIds.push(outsiderMembership.id);

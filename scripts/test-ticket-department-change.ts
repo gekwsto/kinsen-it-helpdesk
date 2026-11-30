@@ -22,6 +22,7 @@
  * 20260722090000_add_ticket_sharing_and_department_change_audit migration
  * applied — reports clearly and exits if either is missing.
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { AuthProvider, DepartmentRole, MembershipSource, Role } from "@prisma/client";
 import { canActOnEntity } from "@/lib/services/department-scope-service";
@@ -96,11 +97,11 @@ async function main() {
     manager = await prisma.user.create({ data: { email: `test-dept-change-manager-${RUN_ID}@kinsen.gr`, authProvider: AuthProvider.CREDENTIALS, role: Role.USER } });
     viewer = await prisma.user.create({ data: { email: `test-dept-change-viewer-${RUN_ID}@kinsen.gr`, authProvider: AuthProvider.CREDENTIALS, role: Role.USER } });
 
-    const managerMembership = await prisma.departmentMembership.create({
+    const managerMembership = await membershipFixture.create({
       data: { userId: manager.id, departmentId: deptA.id, role: DepartmentRole.DEPARTMENT_MANAGER, source: MembershipSource.MANUAL },
     });
     membershipIds.push(managerMembership.id);
-    const viewerMembership = await prisma.departmentMembership.create({
+    const viewerMembership = await membershipFixture.create({
       data: { userId: viewer.id, departmentId: deptA.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL },
     });
     membershipIds.push(viewerMembership.id);
@@ -139,7 +140,7 @@ async function main() {
 
     console.log("\nTesting the actual department-change write (deptA -> deptA, subA -> null, i.e. clearing sub)...\n");
     // Grant manager membership in deptB too so the "move into deptB" write below is legitimate.
-    const managerBMembership = await prisma.departmentMembership.create({
+    const managerBMembership = await membershipFixture.create({
       data: { userId: manager.id, departmentId: deptB.id, role: DepartmentRole.DEPARTMENT_MANAGER, source: MembershipSource.MANUAL },
     });
     membershipIds.push(managerBMembership.id);

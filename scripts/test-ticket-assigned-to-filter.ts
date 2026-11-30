@@ -20,6 +20,7 @@
  * Must run with --experimental-test-module-mocks (Node 24).
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-ticket-assigned-to-filter.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
 (globalThis as any).React = React;
@@ -137,7 +138,7 @@ async function main() {
     // department boundary (requirement 11).
     const deptAOnlyViewer = await prisma.user.create({ data: { email: `assignee-filter-scoped-${RUN_ID}@kinsen.gr`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true } });
     userIds.push(deptAOnlyViewer.id);
-    const scopedMembership = await prisma.departmentMembership.create({
+    const scopedMembership = await membershipFixture.create({
       data: { userId: deptAOnlyViewer.id, departmentId: deptA.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL, isPrimary: true, isActive: true },
     });
     membershipIds.push(scopedMembership.id);

@@ -43,6 +43,7 @@
  * Must run with --experimental-test-module-mocks.
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-department-settings-direct-company-rename.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import fs from "fs/promises";
 import path from "path";
@@ -230,7 +231,7 @@ async function main() {
     console.log("\nDepartment Admin (department.manageSettings, no businessUnitId in the request) can still rename (item 13)...\n");
     const deptAdminUser = await prisma.user.create({ data: { email: `direct-co-deptadmin-${RUN_ID}@example.com`, role: Role.USER } });
     userIds.push(deptAdminUser.id);
-    const deptAdminMembership = await prisma.departmentMembership.create({
+    const deptAdminMembership = await membershipFixture.create({
       data: { userId: deptAdminUser.id, departmentId: dept.id, role: DepartmentRole.DEPARTMENT_ADMIN, source: MembershipSource.MANUAL, isActive: true },
     });
     membershipIds.push(deptAdminMembership.id);

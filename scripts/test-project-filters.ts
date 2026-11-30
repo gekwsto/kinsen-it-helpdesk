@@ -13,6 +13,7 @@
  * Must run with --experimental-test-module-mocks.
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-project-filters.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
 // tsx/esbuild compiles this repo's .tsx files with the classic JSX runtime
@@ -211,7 +212,7 @@ async function main() {
     // denial, distinct from and in addition to the earlier global gate. ──
     const rbacUser = await prisma.user.create({ data: { email: `pf-rbac-${RUN_ID}@example.com`, role: Role.IT_AGENT } });
     userIds.push(rbacUser.id);
-    const rbacMembership = await prisma.departmentMembership.create({
+    const rbacMembership = await membershipFixture.create({
       data: { userId: rbacUser.id, departmentId: deptB.id, role: DepartmentRole.REQUESTER, source: MembershipSource.MANUAL, isActive: true },
     });
     membershipIds.push(rbacMembership.id);

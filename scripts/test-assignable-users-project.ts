@@ -9,6 +9,7 @@
  * Usage: npx tsx scripts/test-assignable-users-project.ts
  * Requires a reachable DATABASE_URL and the seeded `*.assignable` defaults.
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { AuthProvider, DepartmentRole, MembershipSource, Role } from "@prisma/client";
 import { userHasAssignablePermissionForEntity, getAssignableUsersForProject } from "@/lib/services/assignment-eligibility-service";
@@ -50,7 +51,7 @@ async function main() {
     userIds.push(projectManager.id);
     membershipIds.push(
       (
-        await prisma.departmentMembership.create({
+        await membershipFixture.create({
           data: { userId: projectManager.id, departmentId: dept.id, role: DepartmentRole.PROJECT_MANAGER, source: MembershipSource.MANUAL, isActive: true },
         })
       ).id
@@ -62,7 +63,7 @@ async function main() {
     userIds.push(agentAssignee.id);
     membershipIds.push(
       (
-        await prisma.departmentMembership.create({
+        await membershipFixture.create({
           data: { userId: agentAssignee.id, departmentId: dept.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL, isActive: true },
         })
       ).id

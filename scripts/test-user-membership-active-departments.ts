@@ -10,6 +10,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-user-membership-active-departments.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
 (globalThis as any).React = React;
@@ -51,7 +52,7 @@ async function main() {
     const other = await prisma.user.create({ data: { email: `uma-other-${RUN_ID}@kinsen.gr`, name: `UMA Other`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true } });
     ids.users.push(admin.id, target.id, other.id);
     // Existing membership created while the department was still active, then the department is deactivated.
-    const existing = await prisma.departmentMembership.create({ data: { userId: target.id, departmentId: inactive.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL, isPrimary: false, isActive: true } });
+    const existing = await membershipFixture.create({ data: { userId: target.id, departmentId: inactive.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL, isPrimary: false, isActive: true } });
     await prisma.department.update({ where: { id: inactive.id }, data: { isActive: false } });
     currentSession = { user: { id: admin.id, role: Role.ADMIN, customRoleId: null } };
 

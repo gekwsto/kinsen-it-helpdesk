@@ -14,6 +14,7 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-resource-planning-drag.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { chromium, type Page } from "playwright";
 import { PrismaClient, Role, AuthProvider, DepartmentRole, MembershipSource, ProjectStatus, ActivityStatus, ActivityPriority } from "@prisma/client";
 
@@ -104,7 +105,7 @@ async function main() {
       data: { email: `rp-verify-a2-${RUN_ID}@kinsen.gr`, name: "Verify Agent Two", role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true },
     });
     for (const [u] of [[agent1], [agent2]] as const) {
-      const m = await prisma.departmentMembership.create({
+      const m = await membershipFixture.create({
         data: { userId: u!.id, departmentId: dept.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL },
       });
       membershipIds.push(m.id);

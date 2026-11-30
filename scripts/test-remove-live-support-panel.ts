@@ -14,6 +14,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-remove-live-support-panel.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
@@ -121,7 +122,7 @@ async function main() {
 
     const user = await prisma.user.create({ data: { email: `livesupport-removal-${Date.now()}@kinsen.gr`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS } });
     userIds.push(user.id);
-    await prisma.departmentMembership.create({
+    await membershipFixture.create({
       data: { userId: user.id, departmentId: dept.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL, isPrimary: true, isActive: true },
     });
 

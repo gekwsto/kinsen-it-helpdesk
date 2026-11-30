@@ -13,6 +13,7 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-manual-project-members-attachments.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { chromium, type Page, type ConsoleMessage } from "playwright";
 import { prisma } from "@/lib/prisma";
 import { Role, AuthProvider, DepartmentRole, MembershipSource } from "@prisma/client";
@@ -102,7 +103,7 @@ async function main() {
       data: { email: `${TAG}-viewerA@example.com`, name: `${TAG} Viewer A`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, passwordHash: "x" },
     });
     userIds.push(viewerA.id);
-    const viewerAMembership = await prisma.departmentMembership.create({
+    const viewerAMembership = await membershipFixture.create({
       data: { userId: viewerA.id, departmentId: deptA.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL },
     });
     membershipIds.push(viewerAMembership.id);
@@ -114,7 +115,7 @@ async function main() {
       data: { email: `${TAG}-managerA@example.com`, name: `${TAG} Manager A`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, passwordHash: "x" },
     });
     userIds.push(managerA.id);
-    const managerAMembership = await prisma.departmentMembership.create({
+    const managerAMembership = await membershipFixture.create({
       data: { userId: managerA.id, departmentId: deptA.id, role: DepartmentRole.DEPARTMENT_MANAGER, source: MembershipSource.MANUAL },
     });
     membershipIds.push(managerAMembership.id);
@@ -124,7 +125,7 @@ async function main() {
       data: { email: `${TAG}-viewerB@example.com`, name: `${TAG} Viewer B`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, passwordHash: "x" },
     });
     userIds.push(viewerB.id);
-    const viewerBMembership = await prisma.departmentMembership.create({
+    const viewerBMembership = await membershipFixture.create({
       data: { userId: viewerB.id, departmentId: deptB.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL },
     });
     membershipIds.push(viewerBMembership.id);

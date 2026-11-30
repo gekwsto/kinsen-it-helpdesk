@@ -17,6 +17,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-dashboard-open-link-regression.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -129,7 +130,7 @@ async function main() {
     const multiUser = await prisma.user.create({ data: { email: `dash-open-link-multi-${RUN_ID}@kinsen.gr`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS } });
     userIds.push(multiUser.id);
     for (const dept of [deptA, deptB]) {
-      await prisma.departmentMembership.create({
+      await membershipFixture.create({
         data: { userId: multiUser.id, departmentId: dept.id, role: DepartmentRole.DEPARTMENT_ADMIN, source: MembershipSource.MANUAL, isPrimary: dept.id === deptA.id, isActive: true },
       });
     }

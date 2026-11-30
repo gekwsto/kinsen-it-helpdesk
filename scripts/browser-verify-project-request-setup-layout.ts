@@ -16,6 +16,7 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-project-request-setup-layout.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import { chromium, type Page } from "playwright";
 import { prisma } from "@/lib/prisma";
@@ -347,7 +348,7 @@ async function main() {
       data: { email: `${TAG}-requester@kinsen.gr`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true },
     });
     userIds.push(requester.id);
-    await prisma.departmentMembership.create({
+    await membershipFixture.create({
       data: { userId: requester.id, departmentId: dept.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL, isPrimary: true, isActive: true },
     });
 

@@ -6,7 +6,7 @@
  *  - The custom status is selectable on the Project detail quick-status
  *    dropdown and shows its configured label/color on the detail badge,
  *    the Projects list (incl. the ?statusId= filter + filter dropdown) and
- *    the Project Gantt's status filter.
+ *    the Project Gantt's Project Status filter.
  *  - An inactive status stays visible/selected in Project Edit and saving
  *    unrelated changes keeps it.
  *
@@ -108,8 +108,8 @@ async function main() {
     console.log("\n=== 4. Project Gantt ===\n");
     await page.goto(`${BASE_URL}/projects/gantt?departmentId=${dept.id}`, { waitUntil: "load" });
     await page.getByText(`${TAG} Project`).first().waitFor({ timeout: 60000 });
-    await page.getByRole("combobox").filter({ hasText: "All statuses" }).first().click();
-    check("Gantt status filter offers the configured status label", (await page.getByRole("option", { name: CUSTOM_LABEL, exact: true }).count()) === 1);
+    await page.getByTestId("gantt-filters").getByRole("combobox").filter({ hasText: "All project statuses" }).first().click();
+    check("Gantt Project Status filter offers the configured status label", (await page.getByRole("option", { name: CUSTOM_LABEL, exact: true }).count()) === 1);
     await page.keyboard.press("Escape");
 
     console.log("\n=== 5. Inactive status retention ===\n");

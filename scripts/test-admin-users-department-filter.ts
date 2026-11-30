@@ -10,6 +10,7 @@
  * Requires a reachable DATABASE_URL — prints a clear message and exits if
  * one isn't configured/reachable.
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { AuthProvider, MembershipSource, Role } from "@prisma/client";
 
@@ -65,7 +66,7 @@ async function main() {
     userIds.push(activeMemberUser.id);
     membershipIds.push(
       (
-        await prisma.departmentMembership.create({
+        await membershipFixture.create({
           data: { userId: activeMemberUser.id, departmentId: deptA.id, role: "REQUESTER", source: MembershipSource.MANUAL, isActive: true },
         })
       ).id
@@ -85,7 +86,7 @@ async function main() {
     userIds.push(bothUser.id);
     membershipIds.push(
       (
-        await prisma.departmentMembership.create({
+        await membershipFixture.create({
           data: { userId: bothUser.id, departmentId: deptA.id, role: "REQUESTER", source: MembershipSource.MANUAL, isActive: true },
         })
       ).id
@@ -98,7 +99,7 @@ async function main() {
     userIds.push(revokedUser.id);
     membershipIds.push(
       (
-        await prisma.departmentMembership.create({
+        await membershipFixture.create({
           data: { userId: revokedUser.id, departmentId: deptA.id, role: "REQUESTER", source: MembershipSource.MANUAL, isActive: false },
         })
       ).id
@@ -117,7 +118,7 @@ async function main() {
     userIds.push(deptBUser.id);
     membershipIds.push(
       (
-        await prisma.departmentMembership.create({
+        await membershipFixture.create({
           data: { userId: deptBUser.id, departmentId: deptB.id, role: "REQUESTER", source: MembershipSource.MANUAL, isActive: true },
         })
       ).id

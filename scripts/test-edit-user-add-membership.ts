@@ -22,6 +22,7 @@
  * 20260721100000_add_subdepartments_and_custom_department_roles migration
  * applied — reports clearly and exits if either is missing.
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { AuthProvider, DepartmentRole, MembershipSource, Role } from "@prisma/client";
 import { grantManualMembership, revokeMembership, ensurePrimaryDepartmentMembership } from "@/lib/services/department-membership-service";
@@ -108,7 +109,7 @@ async function main() {
 
     console.log("\nTesting Microsoft-sourced membership preservation is unaffected by this phase...\n");
     msUser = await prisma.user.create({ data: { email: `test-edit-add-ms-${RUN_ID}@kinsen.gr`, authProvider: AuthProvider.MICROSOFT, role: Role.IT_AGENT } });
-    const msMembership = await prisma.departmentMembership.create({
+    const msMembership = await membershipFixture.create({
       data: { userId: msUser.id, departmentId: dept.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MICROSOFT_DEPARTMENT, isActive: true },
     });
     membershipIds.push(msMembership.id);

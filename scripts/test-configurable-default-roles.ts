@@ -28,6 +28,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-configurable-default-roles.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
@@ -208,7 +209,7 @@ async function main() {
     const userD2 = await makeUser("d2");
     const deptD2 = await prisma.department.create({ data: { name: `DRC Manual Primary Dept ${RUN_ID}`, slug: `drc-manual-primary-${RUN_ID}` } });
     resolvedDeptNames.add(deptD2.name);
-    await prisma.departmentMembership.create({
+    await membershipFixture.create({
       data: { userId: userD2.id, departmentId: deptD2.id, role: DepartmentRole.VIEWER, customRoleId: manualDeptRole.id, source: MembershipSource.MANUAL, isPrimary: true, isActive: true },
     });
     // A later call using the SAME shape microsoft-department-sync-service.ts

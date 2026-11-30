@@ -18,6 +18,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-project-organizational-audience.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
 (globalThis as any).React = React;
@@ -97,7 +98,7 @@ async function main() {
     return u;
   }
   async function addMembership(userId: string, departmentId: string, isActive = true) {
-    const m = await prisma.departmentMembership.create({
+    const m = await membershipFixture.create({
       data: { userId, departmentId, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL, isPrimary: true, isActive },
     });
     membershipIds.push(m.id);
@@ -214,7 +215,7 @@ async function main() {
     check("Before joining the audience Department, freshUser cannot view", !(await hasProjectViewAccess(freshUser.id, Role.USER, null, projectForAccessCheck)));
     const freshMembership = await addMembership(freshUser.id, audienceDept.id);
     check("Immediately after joining — WITHOUT any Project edit — freshUser can now view", await hasProjectViewAccess(freshUser.id, Role.USER, null, projectForAccessCheck));
-    await prisma.departmentMembership.update({ where: { id: freshMembership.id }, data: { isActive: false } });
+    await membershipFixture.update({ where: { id: freshMembership.id }, data: { isActive: false } });
     check("Deactivating that same membership immediately revokes access again — no Project edit involved", !(await hasProjectViewAccess(freshUser.id, Role.USER, null, projectForAccessCheck)));
 
     // ══════════════════════ PATCH: independent per-field omit/replace semantics ══════════════════════

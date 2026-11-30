@@ -12,6 +12,7 @@
  * Usage: npx tsx scripts/test-assignment-backend-validation.ts
  * Requires a reachable DATABASE_URL and the seeded `*.assignable` defaults.
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { AuthProvider, DepartmentRole, MembershipSource, Role } from "@prisma/client";
 import { userHasAssignablePermissionForEntity, type AssignableEntityType } from "@/lib/services/assignment-eligibility-service";
@@ -54,7 +55,7 @@ async function main() {
     userIds.push(agent.id);
     membershipIds.push(
       (
-        await prisma.departmentMembership.create({
+        await membershipFixture.create({
           data: { userId: agent.id, departmentId: dept.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL, isActive: true },
         })
       ).id
@@ -67,7 +68,7 @@ async function main() {
     userIds.push(projectManager.id);
     membershipIds.push(
       (
-        await prisma.departmentMembership.create({
+        await membershipFixture.create({
           data: { userId: projectManager.id, departmentId: dept.id, role: DepartmentRole.PROJECT_MANAGER, source: MembershipSource.MANUAL, isActive: true },
         })
       ).id
@@ -80,7 +81,7 @@ async function main() {
     userIds.push(requester.id);
     membershipIds.push(
       (
-        await prisma.departmentMembership.create({
+        await membershipFixture.create({
           data: { userId: requester.id, departmentId: dept.id, role: DepartmentRole.REQUESTER, source: MembershipSource.MANUAL, isActive: true },
         })
       ).id

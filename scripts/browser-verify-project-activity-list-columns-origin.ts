@@ -16,6 +16,7 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-project-activity-list-columns-origin.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { chromium, type Page } from "playwright";
 import { prisma } from "@/lib/prisma";
 import { createDepartment } from "@/lib/services/department-service";
@@ -69,7 +70,7 @@ async function main() {
     const secondOwner = await prisma.user.create({
       data: { email: `${TAG}-secondowner@kinsen.gr`, name: `${TAG} Second Owner`, role: "USER", authProvider: "CREDENTIALS", isActive: true },
     });
-    await prisma.departmentMembership.create({
+    await membershipFixture.create({
       data: { userId: admin.id, departmentId: dept.id, role: DepartmentRole.DEPARTMENT_ADMIN, source: MembershipSource.MANUAL, isPrimary: false, isActive: true },
     });
 

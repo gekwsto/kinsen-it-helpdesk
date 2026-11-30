@@ -15,6 +15,7 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-resource-planning-drag-repro.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { chromium, type Page } from "playwright";
 import { PrismaClient, Role, AuthProvider, DepartmentRole, MembershipSource, ProjectStatus, ActivityStatus, ActivityPriority } from "@prisma/client";
 
@@ -54,11 +55,11 @@ async function main() {
     agent2 = await prisma.user.create({
       data: { email: `rp-drag-agent2-${RUN_ID}@kinsen.gr`, name: "Agent Two", role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true },
     });
-    const m1 = await prisma.departmentMembership.create({
+    const m1 = await membershipFixture.create({
       data: { userId: agent1.id, departmentId: dept.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL },
     });
     membershipIds.push(m1.id);
-    const m2 = await prisma.departmentMembership.create({
+    const m2 = await membershipFixture.create({
       data: { userId: agent2.id, departmentId: dept.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL },
     });
     membershipIds.push(m2.id);
@@ -72,7 +73,7 @@ async function main() {
         data: { email: `rp-drag-pad-${i}-${RUN_ID}@kinsen.gr`, name: `Pad Agent ${i}`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true },
       });
       extraAgentIds.push(extra.id);
-      const pm = await prisma.departmentMembership.create({
+      const pm = await membershipFixture.create({
         data: { userId: extra.id, departmentId: dept.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL },
       });
       membershipIds.push(pm.id);

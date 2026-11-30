@@ -13,6 +13,7 @@
  *
  * Usage: BASE_URL=http://localhost:3000 [SHOT_DIR=…] npx tsx scripts/browser-verify-attachment-dropzone.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { chromium, webkit, type Page, type Browser } from "playwright";
 import { createHash } from "crypto";
 import fs from "fs/promises";
@@ -120,7 +121,7 @@ async function main() {
     const email = `bv-attach-${RUN_ID}@kinsen.gr`;
     const user = await prisma.user.create({ data: { email, name: `BV Attach ${RUN_ID}`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true, passwordHash: await bcrypt.hash(PASSWORD, 10) } });
     cleanup.userId = user.id;
-    await prisma.departmentMembership.create({ data: { userId: user.id, departmentId: dept.id, role: DepartmentRole.VIEWER, customRoleId: role.id, source: MembershipSource.MANUAL, isPrimary: true, isActive: true } });
+    await membershipFixture.create({ data: { userId: user.id, departmentId: dept.id, role: DepartmentRole.VIEWER, customRoleId: role.id, source: MembershipSource.MANUAL, isPrimary: true, isActive: true } });
     const project = await prisma.project.create({ data: { title: `BV Attach Project ${RUN_ID}`, departmentId: dept.id, ownerId: user.id, owners: { connect: [{ id: user.id }] } } });
     cleanup.projectIds.push(project.id);
     const activity = await prisma.projectActivity.create({ data: { title: `BV Attach Activity ${RUN_ID}`, departmentId: dept.id, projectId: project.id, createdById: user.id } });

@@ -40,6 +40,7 @@
  * Usage: npx tsx scripts/test-department-inbound-email.ts
  * Requires a reachable DATABASE_URL — reports clearly and exits if unreachable.
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { prisma } from "@/lib/prisma";
 import fs from "fs";
 import path from "path";
@@ -107,7 +108,7 @@ async function main() {
     outsiderUser = await prisma.user.create({
       data: { email: `email-outsider-${RUN_ID}@kinsen.gr`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true },
     });
-    const membership = await prisma.departmentMembership.create({
+    const membership = await membershipFixture.create({
       data: { userId: managerUser.id, departmentId: deptA.id, role: DepartmentRole.DEPARTMENT_MANAGER, source: MembershipSource.MANUAL },
     });
     membershipIds.push(membership.id);
@@ -185,7 +186,7 @@ async function main() {
       "Director with no real DepartmentMembership has no canManageInboundEmail (isAdmin()-only bypass, not canViewAllDepartments)",
       !isAdmin(Role.DIRECTOR) && directorMembershipMissing === null
     );
-    const directorMembership = await prisma.departmentMembership.create({
+    const directorMembership = await membershipFixture.create({
       data: { userId: directorUser.id, departmentId: deptA.id, role: DepartmentRole.DEPARTMENT_MANAGER, source: MembershipSource.MANUAL },
     });
     membershipIds.push(directorMembership.id);

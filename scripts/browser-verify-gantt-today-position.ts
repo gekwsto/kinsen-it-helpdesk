@@ -45,16 +45,16 @@ function daysBetween(a: Date, b: Date): number {
 
 async function readScrollState(page: Page): Promise<{ scrollLeft: number; clientWidth: number }> {
   return page.evaluate(() => {
-    const el = document.querySelector(".overflow-x-auto") as HTMLElement | null;
-    if (!el) throw new Error("Gantt scroll container (.overflow-x-auto) not found");
+    const el = document.querySelector("[data-testid=\"gantt-scroll\"]") as HTMLElement | null;
+    if (!el) throw new Error("Gantt scroll container (gantt-scroll) not found");
     return { scrollLeft: el.scrollLeft, clientWidth: el.clientWidth };
   });
 }
 
 /** Gantt chart mounted: today marker rendered and the horizontal scroll container laid out (non-zero width). */
 async function waitForGanttReady(page: Page) {
-  await page.locator("thead div.bg-red-500").first().waitFor({ state: "attached", timeout: 15000 });
-  await page.waitForFunction(() => ((document.querySelector("div.overflow-x-auto") as HTMLElement | null)?.clientWidth ?? 0) > 0, undefined, { timeout: 15000 });
+  await page.getByTestId("gantt-today-line").first().waitFor({ state: "attached", timeout: 15000 });
+  await page.waitForFunction(() => ((document.querySelector("[data-testid=\"gantt-scroll\"]") as HTMLElement | null)?.clientWidth ?? 0) > 0, undefined, { timeout: 15000 });
 }
 
 async function login(page: Page) {
@@ -154,7 +154,7 @@ async function main() {
 
     console.log("\n2. Manually scrolling away is NOT forced back ===\n");
     await page.evaluate(() => {
-      const el = document.querySelector(".overflow-x-auto") as HTMLElement;
+      const el = document.querySelector("[data-testid=\"gantt-scroll\"]") as HTMLElement;
       el.scrollLeft = 0;
     });
     await page.waitForTimeout(500);

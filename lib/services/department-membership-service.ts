@@ -1,6 +1,13 @@
 import { prisma } from "@/lib/prisma";
-import type { DepartmentMembership, Prisma } from "@prisma/client";
+import type { DepartmentMembership, Prisma, PlacementSource } from "@prisma/client";
 import { DepartmentRole, MembershipSource, RoleScope } from "@prisma/client";
+import {
+  mutateMemberships,
+  getMembershipState,
+  type MembershipActor,
+  type MembershipCommand,
+  type GrantSpec,
+} from "@/lib/services/membership/membership-service";
 import type { DepartmentMembershipView, ResolvedMembership } from "@/types/department";
 
 /** A plain PrismaClient or an in-flight $transaction callback client — lets a caller opt a write into its own transaction without every service function needing its own. */
@@ -170,125 +177,36 @@ export async function getMembership(userId: string, departmentId: string): Promi
   return toView(row);
 }
 
+// ─── Writers — thin wrappers over the membership v2 service ───────────────
+// Every function below delegates to lib/services/membership/membership-service.ts
+// (mutateMemberships), the single transactional writer. Signatures are kept
+// so existing callers keep compiling; semantics follow the approved
+// placement / source-owned grant architecture.
+
 /**
- * Reconciles a user's SECONDARY DepartmentMembership rows with a freshly-
- * resolved set (from Microsoft claims, see microsoft-mapping-service) —
- * i.e. explicit MicrosoftDepartmentMapping matches (group/app-role/job-title/
- * profile-department), independent of the multi-company organizational
- * PRIMARY placement, which is setPrimaryDepartmentMembership's exclusive job
- * (see its own header comment). This function never creates, updates, or
- * revokes an `isPrimary: true` row — primary designation is out of scope
- * here entirely, so it can never fight with setPrimaryDepartmentMembership's
- * own decisions about the same user (both are commonly called back-to-back
- * for the same sync run, e.g. organization-directory-sync-service.ts,
- * microsoft-department-sync-service.ts).
- *
- * Rules (see the login-sync edge cases in the architecture plan):
- * - A MANUAL row (admin override) is never modified or removed here — it
- *   survives regardless of what the resolved set says.
- * - A row currently flagged isPrimary is never modified or removed here
- *   either, regardless of source — it survives untouched, full stop.
- * - Resolved tuples are upserted by [userId, departmentId]; an existing
- *   non-MANUAL, non-primary row gets its role/source updated (a
- *   "promotion" is an update, not a new row).
- * - An existing non-MANUAL, non-primary, currently-active membership whose
- *   department is no longer in the resolved set is soft-revoked
- *   (isActive: false), never deleted — preserves history and anything
- *   referencing the user.
- * - If exactly one active membership exists afterward and none is flagged
- *   primary, it's promoted to primary (unless `autoPromoteSoleActiveMembership`
- *   is explicitly false — see below) — a fallback for callers with NO
- *   separate primary-placement signal of their own.
- *
- * ROOT-CAUSE FIX (Microsoft/Entra primary-placement integrity): this
- * fallback is NOT harmless for a caller that also calls
- * setPrimaryDepartmentMembership in the same sync run, contrary to what an
- * earlier version of this comment claimed. Both real Microsoft-sync callers
- * (microsoft-department-sync-service.ts's syncMicrosoftUserDepartment,
- * organization-directory-sync-service.ts's directory sync) call
- * setPrimaryDepartmentMembership FIRST, but that call is wrapped in a
- * try/catch that logs and continues on failure (a deliberate, correct
- * choice — a Graph/eligibility hiccup must never abort sign-in) — and
- * `eligibility.eligible` can independently be false for a real, signed-in,
- * domain-valid user (e.g. Entra `userType` reporting something other than
- * "Member" for that specific account) even though a real `department` value
- * came back from Graph. In EITHER case, setPrimaryDepartmentMembership
- * simply never ran this login, leaving zero active primary rows. This
- * function then runs its SECONDARY sync (an entirely independent
- * MicrosoftDepartmentMapping match, e.g. an org-wide "all employees" Entra
- * group mapped to some department for ticket-visibility purposes) and, if
- * that resolves to exactly one active membership, the tail fallback below
- * used to silently promote THAT unrelated secondary-access department to
- * `isPrimary: true` — with NO corresponding User.departmentId write (only
- * setPrimaryDepartmentMembership ever writes that column), so the user was
- * left in a self-contradictory state: User.departmentId null/stale, but
- * DepartmentMembership.isPrimary true on a department Graph's real
- * organizational profile never named. workspace-service.ts's
- * resolveActiveWorkspace resolves a regular user's active workspace from
- * this exact isPrimary row (not from User.departmentId), so the wrong
- * department was what the user actually saw, immediately, on first login —
- * confirmed via reproduction (see scripts/test-microsoft-organization-
- * placement-integrity.ts).
- *
- * Both real Microsoft-sync callers ALWAYS have their own explicit primary-
- * placement mechanism, whether or not it happened to succeed this specific
- * run — the "fallback for callers with no separate primary-placement signal
- * of their own" rationale this tail was built for never actually applies to
- * either of them. Both now pass `autoPromoteSoleActiveMembership: false`.
- * Default stays `true` for any other/future caller that genuinely has no
- * primary-placement mechanism of its own (none exists today — see this
- * function's only two production call sites).
+ * Microsoft secondary memberships: replaces the user's MICROSOFT_MAPPING
+ * grants with `resolved` — never touches any other source's grant (MANUAL,
+ * SQLGeneral HR, legacy) or the placement. `autoPromoteSoleActiveMembership`
+ * is accepted for compatibility and ignored: only placement writers decide
+ * a primary department.
  */
 export async function syncDepartmentMemberships(
   userId: string,
   resolved: ResolvedMembership[],
-  options: { autoPromoteSoleActiveMembership?: boolean } = {}
+  _options: { autoPromoteSoleActiveMembership?: boolean } = {},
+  context: { actor?: MembershipActor; observedAt?: Date } = {}
 ): Promise<void> {
-  const { autoPromoteSoleActiveMembership = true } = options;
-  await prisma.$transaction(async (tx) => {
-    const existing = await tx.departmentMembership.findMany({ where: { userId } });
-    const existingByDept = new Map(existing.map((m) => [m.departmentId, m]));
-    const resolvedDeptIds = new Set(resolved.map((r) => r.departmentId));
+  await mutateMemberships(
+    userId,
+    context.actor ?? { type: "MICROSOFT_LOGIN" },
+    [{ kind: "reconcileSourceGrants", source: "MICROSOFT_MAPPING", desired: resolvedToGrantSpecs(resolved) }],
+    context.observedAt ? { observed: { source: "MICROSOFT", observedAt: context.observedAt } } : {}
+  );
+}
 
-    for (const r of resolved) {
-      const current = existingByDept.get(r.departmentId);
-      if (current?.source === MembershipSource.MANUAL) continue; // never overwrite a manual override
-      if (current?.isPrimary) continue; // primary rows are setPrimaryDepartmentMembership's exclusive concern
-
-      if (current) {
-        await tx.departmentMembership.update({
-          where: { id: current.id },
-          data: { role: r.role, customRoleId: r.customRoleId, source: r.source, isActive: true },
-        });
-      } else {
-        await tx.departmentMembership.create({
-          data: { userId, departmentId: r.departmentId, role: r.role, customRoleId: r.customRoleId, source: r.source },
-        });
-      }
-    }
-
-    // Soft-revoke non-MANUAL, non-primary memberships whose source claim disappeared.
-    for (const current of existing) {
-      if (current.source === MembershipSource.MANUAL) continue;
-      if (current.isPrimary) continue; // never revoked from here — see header comment
-      if (!resolvedDeptIds.has(current.departmentId) && current.isActive) {
-        await tx.departmentMembership.update({
-          where: { id: current.id },
-          data: { isActive: false },
-        });
-      }
-    }
-
-    if (autoPromoteSoleActiveMembership) {
-      const active = await tx.departmentMembership.findMany({ where: { userId, isActive: true } });
-      if (active.length === 1 && !active[0].isPrimary) {
-        await tx.departmentMembership.update({
-          where: { id: active[0].id },
-          data: { isPrimary: true },
-        });
-      }
-    }
-  });
+/** ResolvedMembership[] (MicrosoftDepartmentMapping matches) -> MICROSOFT_MAPPING grant specs. */
+export function resolvedToGrantSpecs(resolved: ResolvedMembership[]): GrantSpec[] {
+  return resolved.map((r) => ({ departmentId: r.departmentId, role: r.role, customRoleId: r.customRoleId ?? null, sourceDetail: r.source }));
 }
 
 export type DepartmentRoleSelection = { role: DepartmentRole; customRoleId?: null } | { role?: null; customRoleId: string };
@@ -328,7 +246,7 @@ export class DepartmentRoleAssignmentError extends Error {
  * identity for a genuinely built-in role; this only blocks a role that is
  * POSITIVELY KNOWN to be disabled, never one this lookup simply couldn't find.
  */
-async function assertDepartmentRoleAssignable(
+export async function assertDepartmentRoleAssignable(
   selection: DepartmentRoleSelection,
   current: { role: DepartmentRole; customRoleId: string | null } | null,
   db: Db
@@ -348,20 +266,26 @@ async function assertDepartmentRoleAssignable(
   if (role && !role.isActive) throw new DepartmentRoleAssignmentError("ROLE_INACTIVE");
 }
 
+const ADMIN_SYSTEM_ACTOR: MembershipActor = { type: "ADMIN" };
+
+function txOf(db: Db): Prisma.TransactionClient | undefined {
+  return db === prisma ? undefined : (db as Prisma.TransactionClient);
+}
+
 /**
- * Grants (or updates, upsert-by-[userId,departmentId]) a manual membership —
- * either a built-in DepartmentRole or a custom department role
- * (customRoleId, see getDepartmentRoleOptions in
- * lib/services/department-role-options-service.ts). When a custom role is
- * selected, `role` still needs a value at the DB level (required column) so
- * it's set to the least-privilege placeholder VIEWER — it is never read for
- * permission purposes once customRoleId is set (see hasDepartmentPermission).
+ * Admin grant / restore / role change: the user's MANUAL grant in this
+ * department (one per department, upsert). Never touches the placement or
+ * any automatic grant; lifts an admin block on this department. When a custom
+ * role is selected, `role` is the least-privilege placeholder VIEWER (never
+ * read for permissions once customRoleId is set — see hasDepartmentPermission).
+ * Returns the resulting effective DepartmentMembership row.
  */
 export async function grantManualMembership(
   userId: string,
   departmentId: string,
   selection: DepartmentRoleSelection,
-  db: Db = prisma
+  db: Db = prisma,
+  actor: MembershipActor = ADMIN_SYSTEM_ACTOR
 ): Promise<DepartmentMembership> {
   const existing = await db.departmentMembership.findUnique({
     where: { userId_departmentId: { userId, departmentId } },
@@ -371,146 +295,101 @@ export async function grantManualMembership(
 
   const role = selection.customRoleId ? DepartmentRole.VIEWER : selection.role!;
   const customRoleId = selection.customRoleId ?? null;
-  return db.departmentMembership.upsert({
-    where: { userId_departmentId: { userId, departmentId } },
-    update: { role, customRoleId, source: MembershipSource.MANUAL, isActive: true },
-    create: { userId, departmentId, role, customRoleId, source: MembershipSource.MANUAL },
-  });
+  await mutateMemberships(userId, actor, [{ kind: "setManualGrant", departmentId, role, customRoleId, reason: existing ? "admin_role_change" : "admin_grant" }], { tx: txOf(db) });
+  return db.departmentMembership.findUniqueOrThrow({ where: { userId_departmentId: { userId, departmentId } } });
 }
 
-/** Soft-revoke — never deletes, so ticket/project history referencing the user is unaffected. */
-export async function revokeMembership(id: string): Promise<DepartmentMembership> {
-  return prisma.departmentMembership.update({ where: { id }, data: { isActive: false } });
+export class PrimaryMembershipRevokeError extends Error {
+  constructor() {
+    super("primary_department");
+    this.name = "PrimaryMembershipRevokeError";
+  }
 }
 
 /**
- * Ensures an active DepartmentMembership exists for (userId, departmentId).
- * Pure row-level upsert — does NOT touch `isPrimary` or `User.departmentId`;
- * see setPrimaryDepartmentMembership below for the atomic operation that
- * manages those too. Kept as its own composable building block (accepts an
- * optional `db` so a caller can fold it into a larger transaction) because
- * its "never clobber an already-active row's source/role unless something
- * actually needs to change" behavior is reused as-is by
- * setPrimaryDepartmentMembership:
- *  - no row yet -> create it, source MANUAL, role = desiredRole.
- *  - inactive row -> reactivate (isActive:true, source MANUAL) — reactivating
- *    is itself a deliberate decision, matching the existing "Reactivate"
- *    semantics elsewhere in this admin surface.
- *  - active row already on a custom department role (customRoleId set) ->
- *    left untouched entirely; this passive sync never downgrades a custom
- *    role assignment to a plain enum role.
- *  - active row, role already matches the desired role -> untouched (no-op).
- *  - active row, role differs -> role updated and source becomes MANUAL,
- *    mirroring the existing "changing this marks it as manual override"
- *    rule already applied to direct role edits.
+ * Compatibility "revoke" (make this membership inactive): removes the MANUAL
+ * and legacy grants; if automatic grants would still keep the department
+ * active, adds a persistent admin block so the revoke is not undone by the
+ * next sync. The current placement department cannot be revoked (change the
+ * primary department first). A later grantManualMembership lifts the block.
  */
+export async function revokeMembership(id: string, actor: MembershipActor = ADMIN_SYSTEM_ACTOR, reason = "admin_revoke"): Promise<DepartmentMembership> {
+  const row = await prisma.departmentMembership.findUniqueOrThrow({ where: { id } });
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const state = await getMembershipState(row.userId);
+    const dept = state.departments.find((d) => d.departmentId === row.departmentId);
+    if (dept?.isPlacement) throw new PrimaryMembershipRevokeError();
+    const stillAutomatic = !!dept && dept.grants.some((g) => g.source === "MICROSOFT_MAPPING" || g.source === "SQLGENERAL_HR");
+    const commands: MembershipCommand[] = [
+      { kind: "removeManualGrant", departmentId: row.departmentId, reason },
+      { kind: "removeLegacyGrant", departmentId: row.departmentId, reason },
+      ...(stillAutomatic ? [{ kind: "suppress" as const, departmentId: row.departmentId, reason }] : []),
+    ];
+    const result = await mutateMemberships(row.userId, actor, commands, { expectedVersion: state.version });
+    if (result.status === "applied") break;
+  }
+  return prisma.departmentMembership.findUniqueOrThrow({ where: { id } });
+}
+
+/** Ensures an active membership exists (MANUAL grant when none is active). Kept for compatibility. */
 export async function ensurePrimaryDepartmentMembership(
   userId: string,
   departmentId: string,
   desiredRole: DepartmentRole,
   db: Db = prisma
 ): Promise<DepartmentMembership> {
-  const existing = await db.departmentMembership.findUnique({
-    where: { userId_departmentId: { userId, departmentId } },
-  });
-
-  if (!existing) {
-    return db.departmentMembership.create({
-      data: { userId, departmentId, role: desiredRole, customRoleId: null, source: MembershipSource.MANUAL, isActive: true },
-    });
+  const existing = await db.departmentMembership.findUnique({ where: { userId_departmentId: { userId, departmentId } } });
+  // Pre-v2 semantics: no/inactive row -> MANUAL access; an active built-in
+  // role that differs -> becomes a MANUAL grant with the desired role; an
+  // active custom-role row or a matching role is left untouched.
+  const needsGrant = !existing?.isActive || (!existing.customRoleId && existing.role !== desiredRole);
+  if (needsGrant) {
+    await mutateMemberships(userId, ADMIN_SYSTEM_ACTOR, [{ kind: "setManualGrant", departmentId, role: desiredRole, customRoleId: null, reason: "admin_grant" }], { tx: txOf(db) });
   }
-
-  if (!existing.isActive) {
-    return db.departmentMembership.update({
-      where: { id: existing.id },
-      data: { isActive: true, source: MembershipSource.MANUAL, role: desiredRole, customRoleId: null },
-    });
-  }
-
-  if (existing.customRoleId) return existing;
-  if (existing.role === desiredRole) return existing;
-
-  return db.departmentMembership.update({
-    where: { id: existing.id },
-    data: { role: desiredRole, source: MembershipSource.MANUAL },
-  });
+  return db.departmentMembership.findUniqueOrThrow({ where: { userId_departmentId: { userId, departmentId } } });
 }
 
-export type SetPrimaryDepartmentMembershipOutcome = "unchanged" | "aligned" | "switched" | "blocked_primary_protected";
+export type SetPrimaryDepartmentMembershipOutcome = "unchanged" | "aligned" | "switched" | "blocked_primary_protected" | "stale_ignored";
 
 export interface SetPrimaryDepartmentMembershipOptions {
-  /** Role to apply to the target row — ignored (existing value preserved) for an existing MANUAL-source or custom-role row, same protection as ensurePrimaryDepartmentMembership. */
+  /** Role the placement carries in its department (used when no MANUAL grant outranks it). */
   role: DepartmentRole;
-  /**
-   * Custom department role to apply alongside `role` (which becomes a
-   * required-but-unused placeholder once this is set — same convention as
-   * grantManualMembership). Resolved by the caller via
-   * lib/services/default-role-service.ts's resolveDefaultDepartmentRoleAssignment
-   * — this function has no opinion on WHERE the value comes from, it just
-   * applies it with the exact same protection rules as `role` (never
-   * touched on an existing MANUAL-source or already-custom-role row).
-   * Omit/null for the pre-existing "plain enum role, no custom role"
-   * behavior.
-   */
   customRoleId?: string | null;
-  /**
-   * Automatic (non-MANUAL) calls ONLY — organization-directory-sync-service.ts,
-   * microsoft-department-sync-service.ts, and the SQLGeneral worker's
-   * applySqlGeneralPrimaryPlacement: when the CURRENT primary is being
-   * replaced, fully deactivate it (isActive:false) instead of just
-   * demoting it to a secondary membership — an automated placement should
-   * never leave behind old automated department access with no reason.
-   * Renamed from deactivateObsoleteMicrosoftPrimary: no longer
-   * Microsoft-specific, and no longer conditioned on the OLD row's own
-   * source being non-MANUAL — REQUIRED (DO #5): once a primary is
-   * unlocked, it is fully deactivated when superseded regardless of
-   * whether it happens to be MANUAL-sourced; only primaryLockedById
-   * protects a row from ever being reached this way at all (see the
-   * blocked_primary_protected check below). Admin-driven (source: MANUAL)
-   * calls must never pass this — an explicit admin primary change should
-   * never silently revoke the old department's access; the old primary is
-   * always just demoted to isPrimary:false, isActive unchanged, for a
-   * MANUAL call. Defaults to false.
-   */
+  /** Accepted for compatibility; ignored. An automatic move never revokes another source's grant, and the previous placement's own access always ends with it. */
   deactivateObsoleteAutomaticPrimary?: boolean;
+  /** MANUAL changes only: keep access to the previous primary department as a MANUAL grant (default true). */
+  keepPreviousDepartmentAccess?: boolean;
+  actor?: MembershipActor;
+  /** External sync results: when the data was observed (out-of-order protection). */
+  observedAt?: Date;
+  tx?: Prisma.TransactionClient;
 }
 
 export interface SetPrimaryDepartmentMembershipResult {
   outcome: SetPrimaryDepartmentMembershipOutcome;
-  /** The membership that IS (or remains) primary after this call — for "blocked_manual_primary_protected", this is the untouched, MANUAL-protected existing primary. */
+  /**
+   * The effective row of the department that is (or remains) the placement.
+   * If that department has never had an effective row (placement landed in an
+   * admin-blocked department), an unsaved inactive placeholder (id "") is returned.
+   */
   primaryMembership: DepartmentMembership;
   previousPrimaryDepartmentId: string | null;
 }
 
+const PLACEMENT_SOURCE_BY_MEMBERSHIP_SOURCE: Partial<Record<MembershipSource, PlacementSource>> = {
+  MANUAL: "MANUAL",
+  SQLGENERAL_DEPARTMENT: "SQLGENERAL",
+  MICROSOFT_DEPARTMENT: "MICROSOFT",
+};
+
 /**
- * THE single, atomic, canonical write path for "this user's primary/home
- * department is now X" — the ONLY function that is allowed to write
- * `User.departmentId` going forward (it stays on the schema as a mirror/
- * cache of the active primary DepartmentMembership, never a second
- * independently-writable source of truth — see the User/Department/Member
- * architecture audit this implements).
- *
- * Runs as one bounded transaction per user (never a shared transaction
- * across a batch — see organization-directory-sync-service.ts's own header
- * comment on the real production incident that rule exists to prevent).
- * Guarantees, on successful commit:
- *   - at most one active `isPrimary: true` DepartmentMembership for this user,
- *   - `User.departmentId` equals that membership's `departmentId` (or stays
- *     whatever it already was if this call is blocked/protected — see below),
- *   - a MANUAL secondary membership is NEVER touched by this function at all
- *     (only the current/target primary rows are ever written here).
- *
- * EXPLICIT PRIMARY LOCK PROTECTION: if the user's CURRENT active primary
- * has `primaryLockedById` set (an admin took the SEPARATE, DELIBERATE
- * "Lock this user's primary department" action — see
- * setPrimaryDepartmentLock below, never implied merely by source: MANUAL)
- * and this call's `source` is anything other than MANUAL, the primary is
- * left completely untouched and `outcome: "blocked_primary_protected"` is
- * returned — an explicit, auditable override, not an inferred one. A
- * MANUAL call (an admin directly re-choosing, via the Edit User flow)
- * always proceeds regardless of lock state — "manual edits remain
- * explicitly authorized" — the lock exists to stop AUTOMATIC writers
- * (Microsoft, SQLGeneral), never a human admin acting directly.
+ * Organizational placement ("primary department") — delegates to the
+ * placement command. Guards (unchanged from the previous model, now evaluated
+ * on the placement itself, never on a grant): an explicit lock blocks every
+ * automatic writer; Microsoft never overrides a MANUAL or SQLGeneral
+ * placement; SQLGeneral may move an unlocked MANUAL/Microsoft/legacy
+ * placement; MANUAL (admin) always proceeds. Moving the placement never
+ * touches another source's grant.
  */
 export async function setPrimaryDepartmentMembership(
   userId: string,
@@ -518,207 +397,75 @@ export async function setPrimaryDepartmentMembership(
   source: MembershipSource,
   options: SetPrimaryDepartmentMembershipOptions
 ): Promise<SetPrimaryDepartmentMembershipResult> {
-  const { role, customRoleId = null, deactivateObsoleteAutomaticPrimary = false } = options;
-
-  return prisma.$transaction(async (tx) => {
-    const allMemberships = await tx.departmentMembership.findMany({ where: { userId } });
-    const currentPrimary = allMemberships.find((m) => m.isPrimary && m.isActive) ?? null;
-    const previousPrimaryDepartmentId = currentPrimary?.departmentId ?? null;
-
-    // Three independent protections against a non-MANUAL caller trying to
-    // move a DIFFERENT department's worth of primary onto this user:
-    //   1. An explicit admin lock (primaryLockedById) blocks ANY automatic
-    //      caller — Microsoft or SQLGeneral alike (REQUIRED DO #4, prior
-    //      round).
-    //   2. Microsoft specifically (source === MICROSOFT_DEPARTMENT) also
-    //      NEVER overrides a MANUAL-sourced primary, locked or not — this
-    //      restores Microsoft's original, pre-SQLGeneral-round behavior
-    //      (REQUIRED: "preserve existing Microsoft placement behavior" —
-    //      that behavior always fully protected a MANUAL choice from
-    //      Microsoft, unconditionally). Deliberately NOT extended to
-    //      SQLGENERAL_DEPARTMENT: the prior round's explicit decision that
-    //      an UNLOCKED MANUAL row may legitimately be moved by SQLGeneral
-    //      (a routine admin edit should not permanently block correct
-    //      SQLGeneral placement) stays exactly as it was — only an
-    //      explicit lock protects a MANUAL row from SQLGeneral.
-    //   3. Microsoft specifically also NEVER overrides an unlocked
-    //      SQLGENERAL_DEPARTMENT-sourced primary (REQUIRED, duplicate-
-    //      prevention round: "ensure Microsoft sync cannot override
-    //      SQLGeneral-authoritative primary placement"). The two existing
-    //      Microsoft sync callers (organization-directory-sync-service.ts,
-    //      microsoft-department-sync-service.ts) already independently
-    //      check isPrimaryCompanySqlGeneralAuthoritative before ever
-    //      calling this function with source: MICROSOFT_DEPARTMENT — this
-    //      makes that convention a STRUCTURAL guarantee enforced here too,
-    //      so a future or modified caller can never accidentally regress
-    //      it. SQLGeneral's own calls (source: SQLGENERAL_DEPARTMENT) are
-    //      completely unaffected — this condition only ever restricts a
-    //      MICROSOFT_DEPARTMENT caller, never SQLGeneral's own authority
-    //      over a Microsoft-sourced primary.
-    if (
-      currentPrimary &&
-      source !== MembershipSource.MANUAL &&
-      currentPrimary.departmentId !== departmentId &&
-      (currentPrimary.primaryLockedById !== null ||
-        (currentPrimary.source === MembershipSource.MANUAL && source === MembershipSource.MICROSOFT_DEPARTMENT) ||
-        (currentPrimary.source === MembershipSource.SQLGENERAL_DEPARTMENT && source === MembershipSource.MICROSOFT_DEPARTMENT))
-    ) {
-      return {
-        outcome: "blocked_primary_protected" as const,
-        primaryMembership: currentPrimary,
-        previousPrimaryDepartmentId,
-      };
+  const placementSource = PLACEMENT_SOURCE_BY_MEMBERSHIP_SOURCE[source];
+  if (!placementSource) throw new Error(`setPrimaryDepartmentMembership: unsupported placement source ${source}`);
+  const actor: MembershipActor =
+    options.actor ??
+    (placementSource === "MANUAL" ? ADMIN_SYSTEM_ACTOR : placementSource === "SQLGENERAL" ? { type: "SQLGENERAL_WORKER" } : { type: "MICROSOFT_LOGIN" });
+  const db = options.tx ?? prisma;
+  const previous = await db.userDepartmentPlacement.findUnique({ where: { userId }, select: { departmentId: true } });
+  const result = await mutateMemberships(
+    userId,
+    actor,
+    [
+      {
+        kind: "setPlacement",
+        departmentId,
+        source: placementSource,
+        role: options.role,
+        customRoleId: options.customRoleId ?? null,
+        keepPreviousDepartmentAccess: options.keepPreviousDepartmentAccess,
+      },
+    ],
+    {
+      tx: options.tx,
+      ...(options.observedAt && placementSource !== "MANUAL"
+        ? { observed: { source: placementSource === "SQLGENERAL" ? ("SQLGENERAL" as const) : ("MICROSOFT" as const), observedAt: options.observedAt } }
+        : {}),
     }
-
-    const targetExisting = allMemberships.find((m) => m.departmentId === departmentId) ?? null;
-    const wasAlreadyConsistent =
-      !!targetExisting && targetExisting.isActive && targetExisting.isPrimary && previousPrimaryDepartmentId === departmentId;
-
-    // Deliberately NOT delegated to ensurePrimaryDepartmentMembership — that
-    // function hardcodes source: MANUAL on create/reactivate (correct for
-    // its own direct callers, an admin action), but this function must
-    // apply the CALLER's real `source` (MANUAL for admin routes,
-    // MICROSOFT_DEPARTMENT for sync). Same protection rules, generalized to
-    // any source:
-    //  - no row yet -> create with the caller's role/source.
-    //  - existing row already source:MANUAL -> its role/customRoleId is
-    //    NEVER touched by this function, regardless of the CALLER's own
-    //    source (including another MANUAL call — see below), only
-    //    isActive/isPrimary are ever set. `role` here is only ever a
-    //    placement default (translated from the user's GLOBAL role), never
-    //    an explicit admin choice for THIS membership's department role —
-    //    that's the per-row "Change Role" control's job
-    //    (grantManualMembership), a completely separate decision. Root
-    //    cause this specifically fixes: an admin grants a department
-    //    membership with a deliberately-chosen role (e.g. Agent/Assignee,
-    //    source MANUAL), then also sets that SAME department as the user's
-    //    Primary Department in the same Edit User save — both actions are
-    //    admin-driven (source MANUAL on both), so the OLD "protect MANUAL
-    //    only from a NON-manual caller" rule did not apply between them,
-    //    and the primary-department call silently overwrote the
-    //    just-chosen role back to the global-role-derived default. Setting
-    //    "this department is primary" and setting "this is the role in
-    //    this department" are two independent decisions; neither may
-    //    silently clobber the other.
-    //  - existing row has a custom department role (customRoleId) -> never
-    //    downgraded/reassigned, checked as its own independent condition
-    //    (NOT merely subsumed by the MANUAL-row protection above — since
-    //    the configurable Default Department Role, resolved via
-    //    lib/services/default-role-service.ts, a source: MICROSOFT_DEPARTMENT
-    //    call CAN now also create a customRoleId-bearing row here, not just
-    //    a MANUAL one).
-    //  - existing ACTIVE row whose role already matches the desired role ->
-    //    left untouched (no silent source downgrade for a true no-op).
-    //  - otherwise (inactive row being reactivated, or an active
-    //    non-MANUAL row whose role genuinely differs, e.g. a stale
-    //    MICROSOFT_DEPARTMENT-sourced row) -> role/customRoleId/source
-    //    updated to the caller's values.
-    let targetRow: DepartmentMembership;
-    if (!targetExisting) {
-      targetRow = await tx.departmentMembership.create({
-        data: { userId, departmentId, role, source, customRoleId, isActive: true, isPrimary: true },
-      });
-    } else {
-      const protectManualRole = targetExisting.source === MembershipSource.MANUAL;
-      const protectCustomRole = !!targetExisting.customRoleId;
-      const roleAlreadyMatches = targetExisting.isActive && targetExisting.role === role;
-
-      if (protectManualRole || protectCustomRole || roleAlreadyMatches) {
-        targetRow =
-          targetExisting.isActive && targetExisting.isPrimary
-            ? targetExisting
-            : await tx.departmentMembership.update({ where: { id: targetExisting.id }, data: { isActive: true, isPrimary: true } });
-      } else {
-        targetRow = await tx.departmentMembership.update({
-          where: { id: targetExisting.id },
-          data: { isActive: true, isPrimary: true, role, source, customRoleId },
-        });
-      }
-    }
-
-    if (currentPrimary && currentPrimary.id !== targetRow.id) {
-      // No `!oldIsManual` check here (REQUIRED, DO #5) — a LOCKED old
-      // primary already blocked this whole call above for any non-MANUAL
-      // caller, so by the time execution reaches here the old primary is
-      // either unlocked (safe to fully deactivate, including an unlocked
-      // MANUAL-sourced one) or this call is itself MANUAL (an admin
-      // directly superseding it, which never passes
-      // deactivateObsoleteAutomaticPrimary anyway).
-      await tx.departmentMembership.update({
-        where: { id: currentPrimary.id },
-        data: deactivateObsoleteAutomaticPrimary ? { isPrimary: false, isActive: false } : { isPrimary: false },
-      });
-    }
-
-    // Defensive cleanup: demote any OTHER stray active isPrimary rows left
-    // over from pre-existing data drift (see the reconciliation script) so
-    // this call always leaves AT MOST one active primary, never more,
-    // regardless of what state the row set was in before this call.
-    for (const m of allMemberships) {
-      if (m.id === targetRow.id) continue;
-      if (currentPrimary && m.id === currentPrimary.id) continue; // already handled above
-      if (m.isPrimary) {
-        await tx.departmentMembership.update({ where: { id: m.id }, data: { isPrimary: false } });
-      }
-    }
-
-    await tx.user.update({ where: { id: userId }, data: { departmentId } });
-
-    const outcome: SetPrimaryDepartmentMembershipOutcome = wasAlreadyConsistent
-      ? "unchanged"
-      : previousPrimaryDepartmentId === departmentId
-        ? "aligned"
-        : "switched";
-
-    return { outcome, primaryMembership: targetRow, previousPrimaryDepartmentId };
-  });
+  );
+  const raw = result.status === "stale_ignored" ? "stale_ignored" : result.outcomes[0];
+  const outcome: SetPrimaryDepartmentMembershipOutcome =
+    raw === "blocked_primary_protected" || raw === "switched" || raw === "aligned" || raw === "stale_ignored" ? raw : "unchanged";
+  const placementDept = result.state.placement?.departmentId ?? departmentId;
+  const row = await db.departmentMembership.findUnique({ where: { userId_departmentId: { userId, departmentId: placementDept } } });
+  const primaryMembership: DepartmentMembership = row ?? {
+    id: "",
+    userId,
+    departmentId: placementDept,
+    role: options.role,
+    customRoleId: options.customRoleId ?? null,
+    source,
+    isPrimary: false,
+    isActive: false,
+    primaryLockedById: null,
+    primaryLockedAt: null,
+    createdAt: new Date(0),
+    updatedAt: new Date(0),
+  };
+  return { outcome, primaryMembership, previousPrimaryDepartmentId: previous?.departmentId ?? null };
 }
 
 export type SetPrimaryDepartmentLockResult = { ok: true; locked: boolean } | { ok: false; reason: "no_active_primary" };
 
-/**
- * The ONE place that ever writes `DepartmentMembership.primaryLockedById`/
- * `primaryLockedAt` — a deliberate, separate admin action ("Lock this
- * user's primary department against SQLGeneral/Microsoft"), never implied
- * by source: MANUAL and never set as a side effect of
- * setPrimaryDepartmentMembership itself. Locks/unlocks whichever row is
- * CURRENTLY the user's active primary at call time — if that row is later
- * replaced (e.g. a subsequent MANUAL admin change targets a different
- * department), the lock does NOT carry over to the new row automatically;
- * an admin must explicitly re-lock if they want the new department locked
- * too. Fails closed (`no_active_primary`) rather than locking nothing or
- * guessing a department, if the user currently has no active primary at
- * all (e.g. still pending first SQLGeneral placement).
- */
-export async function setPrimaryDepartmentLock(userId: string, locked: boolean, lockedById: string): Promise<SetPrimaryDepartmentLockResult> {
-  const currentPrimary = await prisma.departmentMembership.findFirst({ where: { userId, isPrimary: true, isActive: true } });
-  if (!currentPrimary) return { ok: false, reason: "no_active_primary" };
-  await prisma.departmentMembership.update({
-    where: { id: currentPrimary.id },
-    data: locked ? { primaryLockedById: lockedById, primaryLockedAt: new Date() } : { primaryLockedById: null, primaryLockedAt: null },
-  });
+/** Explicit admin lock of the user's placement against automatic writers (SQLGeneral, Microsoft). */
+export async function setPrimaryDepartmentLock(
+  userId: string,
+  locked: boolean,
+  lockedById: string,
+  tx?: Prisma.TransactionClient
+): Promise<SetPrimaryDepartmentLockResult> {
+  const result = await mutateMemberships(userId, { type: "ADMIN", userId: lockedById }, [{ kind: "setPlacementLock", locked }], { tx });
+  if (result.outcomes[0] === "no_placement") return { ok: false, reason: "no_active_primary" };
   return { ok: true, locked };
 }
 
 /**
- * True when this user's CURRENT active primary DepartmentMembership is
- * SQLGENERAL_DEPARTMENT-sourced — the one existing signal both Microsoft
- * sync entry points (login, lib/services/microsoft-department-sync-service.ts;
- * full tenant scan, lib/services/organization-directory-sync-service.ts)
- * check before writing User.companyId, so SQLGeneral's verified Company is
- * never silently clobbered by a later Microsoft sync once it has become
- * authoritative for this user (REQUIRED: resolve the User.companyId
- * dual-writer precedence). Deliberately reuses the EXISTING primary-
- * membership source signal — no new field, no new mechanism — and is
- * checked independently of isSqlGeneralPrimaryPlacementEnabled() so the
- * precedence holds even across a rollout-flag rollback (flipped ON long
- * enough to place a user, then OFF again): Microsoft must still never
- * reclaim a Company it is no longer authoritative for.
+ * True when SQLGeneral owns this user's organizational placement — the signal
+ * both Microsoft sync entry points check so Microsoft never reclaims a
+ * Company/placement SQLGeneral has become authoritative for.
  */
 export async function isPrimaryCompanySqlGeneralAuthoritative(userId: string): Promise<boolean> {
-  const currentPrimary = await prisma.departmentMembership.findFirst({
-    where: { userId, isPrimary: true, isActive: true },
-    select: { source: true },
-  });
-  return currentPrimary?.source === MembershipSource.SQLGENERAL_DEPARTMENT;
+  const placement = await prisma.userDepartmentPlacement.findUnique({ where: { userId }, select: { source: true } });
+  return placement?.source === "SQLGENERAL";
 }

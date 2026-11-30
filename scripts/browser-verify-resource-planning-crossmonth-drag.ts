@@ -9,6 +9,7 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-resource-planning-crossmonth-drag.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { chromium, type Page } from "playwright";
 import { PrismaClient, Role, AuthProvider, DepartmentRole, MembershipSource, ProjectStatus, ActivityStatus, ActivityPriority } from "@prisma/client";
 
@@ -95,7 +96,7 @@ async function main() {
     agent1 = await prisma.user.create({
       data: { email: `xmonth-verify-a1-${RUN_ID}@kinsen.gr`, name: "XMonth Agent", role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true },
     });
-    await prisma.departmentMembership.create({ data: { userId: agent1.id, departmentId: dept.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL } });
+    await membershipFixture.create({ data: { userId: agent1.id, departmentId: dept.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL } });
     await prisma.activityProgressConfig.createMany({
       data: [
         { departmentId: dept.id, status: ActivityStatus.TODO, progressPercent: 0, sortOrder: 0 },

@@ -8,6 +8,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-project-owner-editing.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import fs from "fs/promises";
 
@@ -57,9 +58,9 @@ async function main() {
     ids.roles.push(noop.id); ids.roleKeys.push(noop.key);
 
     const editor = await user("editor");
-    await prisma.departmentMembership.create({ data: { userId: editor.id, departmentId: dept.id, role: DepartmentRole.VIEWER, customRoleId: editorRole.id, source: MembershipSource.MANUAL, isPrimary: true, isActive: true } });
+    await membershipFixture.create({ data: { userId: editor.id, departmentId: dept.id, role: DepartmentRole.VIEWER, customRoleId: editorRole.id, source: MembershipSource.MANUAL, isPrimary: true, isActive: true } });
     const viewer = await user("viewer");
-    await prisma.departmentMembership.create({ data: { userId: viewer.id, departmentId: dept.id, role: DepartmentRole.VIEWER, customRoleId: viewerRole.id, source: MembershipSource.MANUAL, isPrimary: true, isActive: true } });
+    await membershipFixture.create({ data: { userId: viewer.id, departmentId: dept.id, role: DepartmentRole.VIEWER, customRoleId: viewerRole.id, source: MembershipSource.MANUAL, isPrimary: true, isActive: true } });
     // Outsiders (no department membership, no global view) — access ONLY through ownership.
     const o1 = await prisma.user.update({ where: { id: (await user("o1")).id }, data: { customRoleId: noop.id } });
     const o2 = await prisma.user.update({ where: { id: (await user("o2")).id }, data: { customRoleId: noop.id } });

@@ -123,6 +123,11 @@ export async function syncMicrosoftUserDepartment(
 ): Promise<void> {
   const { accessToken, userId, oid, email, name, fallbackGroups, fallbackRoles } = params;
 
+  // Out-of-order protection (membership v2): when THIS Graph profile was
+  // observed. A login or directory-sync result older than one already applied
+  // for this user is ignored by the membership service.
+  const observedAt = new Date();
+  const membershipActor = { type: "MICROSOFT_LOGIN" as const, correlationId: `login:${userId}:${observedAt.getTime()}` };
   const result = await fetchMicrosoftGraphProfile(accessToken);
 
   // SQLGeneral Organization Sync enqueue/recovery — deliberately right here,
@@ -274,7 +279,8 @@ export async function syncMicrosoftUserDepartment(
           await setPrimaryDepartmentMembership(userId, placement.departmentId, MembershipSource.MICROSOFT_DEPARTMENT, {
             role: departmentDefault.role,
             customRoleId: departmentDefault.customRoleId,
-            deactivateObsoleteAutomaticPrimary: true,
+            actor: membershipActor,
+            observedAt,
           });
           primaryDepartmentSynced = true;
         }
@@ -332,7 +338,7 @@ export async function syncMicrosoftUserDepartment(
   // resolveActiveWorkspace also closes on the read side. Primary placement
   // is SQLGeneral's (or an explicit MANUAL admin edit's) job only now —
   // this function performs none of its own.
-  await syncDepartmentMemberships(userId, resolved, { autoPromoteSoleActiveMembership: false });
+  await syncDepartmentMemberships(userId, resolved, { autoPromoteSoleActiveMembership: false }, { actor: membershipActor, observedAt });
 
   // Global role sync: a SEPARATE, independent mapping-priority decision
   // (lib/services/microsoft-mapping-service.ts) — unrelated to the

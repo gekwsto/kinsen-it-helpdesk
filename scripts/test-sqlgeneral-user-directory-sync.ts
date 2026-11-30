@@ -21,6 +21,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-sqlgeneral-user-directory-sync.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 export {};
 process.env.ALLOWED_EMAIL_DOMAIN = "kinsen.gr,saracakis.gr";
 delete process.env.SQLGENERAL_SYNC_ENABLED;
@@ -114,7 +115,7 @@ async function main() {
 
     // Existing users
     const exQueue = await mkUser({ email: mail("exqueue"), microsoftUserId: `oid-exqueue-${T}`, role: Role.IT_AGENT });
-    await prisma.departmentMembership.create({ data: { userId: exQueue.id, departmentId: dept.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL, isActive: true, isPrimary: true } });
+    await membershipFixture.create({ data: { userId: exQueue.id, departmentId: dept.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL, isActive: true, isPrimary: true } });
     const exSucceeded = await mkUser({ email: mail("exsucc", "saracakis.gr"), role: Role.USER });
     await prisma.sqlGeneralUserSyncAttempt.create({ data: { userId: exSucceeded.id, status: SqlGeneralUserSyncStatus.SUCCEEDED, sqlGeneralUsername: `EXSUCC_${T}`, lastSyncCompletedAt: new Date(Date.now() - 3600e3), attemptCount: 0 } });
     const exPending = await mkUser({ email: mail("expend") });

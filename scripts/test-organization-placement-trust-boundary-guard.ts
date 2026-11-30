@@ -105,13 +105,11 @@ async function main() {
     directorySyncSrc.includes("getOrganizationDirectoryEligibility(")
   );
 
-  // Repo-wide: setPrimaryDepartmentMembership must remain the only runtime
-  // writer of User.departmentId, plus the one already-audited, explicitly
-  // principled exception (the admin-run, CLI-only reconciliation tool,
-  // which mirrors User.departmentId FROM the already-canonical
-  // DepartmentMembership.isPrimary row rather than deciding placement
-  // itself — see that file's own header comment). A THIRD file appearing
-  // here would mean a new, undocumented bypass was introduced.
+  // Repo-wide (membership v2): the membership service is the ONLY writer of
+  // User.departmentId (the placement mirror) — setPrimaryDepartmentMembership
+  // and every other placement writer delegate to it, the reconciliation
+  // tool's apply step is retired, and a database trigger rejects any other
+  // writer at runtime. A second file appearing here would be a new bypass.
   const libDir = path.join(process.cwd(), "lib");
   const writers = new Set<string>();
   async function scan(dir: string) {
@@ -132,18 +130,15 @@ async function main() {
     }
   }
   await scan(libDir);
-  const expectedWriters = new Set([
-    "lib/services/department-membership-service.ts",
-    "lib/services/department-membership-reconciliation-service.ts",
-  ]);
+  const expectedWriters = new Set(["lib/services/membership/membership-service.ts"]);
   const unexpectedWriters = [...writers].filter((w) => !expectedWriters.has(w));
   check(
-    `A7. No new/undocumented writer of User.departmentId exists outside the two known, audited ones (found: ${[...writers].join(", ") || "none"})`,
+    `A7. No writer of User.departmentId exists outside the membership service (found: ${[...writers].join(", ") || "none"})`,
     unexpectedWriters.length === 0
   );
   check(
-    "A8. department-membership-service.ts (the canonical writer) is still among them",
-    writers.has("lib/services/department-membership-service.ts")
+    "A8. the membership service (the canonical writer) is the one found",
+    writers.has("lib/services/membership/membership-service.ts")
   );
 
   // ══════════════════════ SECTION B — behavioral regressions (real DB) ══════════════════════

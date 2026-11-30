@@ -19,6 +19,7 @@
  * Must run with --experimental-test-module-mocks (Node 24).
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-related-links.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
 (globalThis as any).React = React;
@@ -125,7 +126,7 @@ async function main() {
     return u;
   }
   async function member(userId: string, departmentId: string, customRoleId: string) {
-    return prisma.departmentMembership.create({
+    return membershipFixture.create({
       data: { userId, departmentId, role: DepartmentRole.REQUESTER, customRoleId, source: MembershipSource.MANUAL, isActive: true },
     });
   }

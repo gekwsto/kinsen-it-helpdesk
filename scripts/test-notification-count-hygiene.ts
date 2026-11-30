@@ -46,6 +46,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-notification-count-hygiene.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import fs from "fs/promises";
 import {
@@ -223,7 +224,7 @@ async function main() {
     const type = await prisma.taskType.create({ data: { name: `Notif Hygiene Type ${RUN_ID}` } });
     typeIds.push(type.id);
     const requester = await makeUser(`notif-hygiene-requester-${RUN_ID}@kinsen.gr`);
-    await prisma.departmentMembership.create({
+    await membershipFixture.create({
       data: { userId: requester.id, departmentId: dept.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL, isPrimary: true, isActive: true },
     });
 
@@ -282,7 +283,7 @@ async function main() {
     currentSession = { user: { id: requester.id, role: Role.USER, customRoleId: null } };
     const approvalPOST = (await import("@/app/api/project-requests/[id]/approval/route")).POST;
     const noPermUser = await makeUser(`notif-hygiene-noperm-${RUN_ID}@kinsen.gr`);
-    await prisma.departmentMembership.create({
+    await membershipFixture.create({
       data: { userId: noPermUser.id, departmentId: dept.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL, isPrimary: true, isActive: true },
     });
     currentSession = { user: { id: noPermUser.id, role: Role.USER, customRoleId: null } };
@@ -305,7 +306,7 @@ async function main() {
     // ══════════════════════ 12. Cleanup still runs (and still works) even when the test itself throws ══════════════════════
     console.log("\n=== 12. A thrown error mid-test does not prevent the finally-block cleanup from removing fixture notifications ===\n");
     const throwRequester = await makeUser(`notif-hygiene-throw-${RUN_ID}@kinsen.gr`);
-    await prisma.departmentMembership.create({
+    await membershipFixture.create({
       data: { userId: throwRequester.id, departmentId: dept.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL, isPrimary: true, isActive: true },
     });
     currentSession = { user: { id: throwRequester.id, role: Role.USER, customRoleId: null } };

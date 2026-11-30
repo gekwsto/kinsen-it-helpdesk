@@ -18,6 +18,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-project-request-optional-approval-stages.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
 (globalThis as any).React = React;
@@ -87,7 +88,7 @@ async function main() {
     return u;
   };
   const member = (userId: string, departmentId: string, customRoleId: string | null = null, isPrimary = true) =>
-    prisma.departmentMembership.create({ data: { userId, departmentId, role: DepartmentRole.VIEWER, customRoleId, source: MembershipSource.MANUAL, isPrimary, isActive: true } });
+    membershipFixture.create({ data: { userId, departmentId, role: DepartmentRole.VIEWER, customRoleId, source: MembershipSource.MANUAL, isPrimary, isActive: true } });
   const role = async (tag: string, scope: "GLOBAL" | "DEPARTMENT", keys: string[]) => {
     const r = await prisma.customRole.create({ data: { key: `PR_OPT_${tag}_${RUN_ID}`, name: `${tag} ${RUN_ID}`, isBuiltIn: false, scope: scope as any, isActive: true } });
     ids.roles.push(r.id); ids.roleKeys.push(r.key);

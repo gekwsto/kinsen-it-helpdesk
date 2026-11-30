@@ -15,7 +15,7 @@
  *    pages.
  *  - Gantt ?from=/?to=: interval overlap (a spanning Project is listed).
  *  - Standalone Activity Gantt: no toggle.
- *  - Mobile (390×844): toggles + Gantt filters on-screen, no page scroll;
+ *  - Mobile (390×844): toggles + Gantt Filters button/search on-screen, no page scroll;
  *    desktop filter sizes unchanged.
  *
  * Creates its own department/users/request/project/activities and deletes
@@ -23,6 +23,7 @@
  *
  * Usage: BASE_URL=http://localhost:3000 [SHOT_DIR=…] npx tsx scripts/browser-verify-timeline-mode.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { chromium, type Browser, type Locator, type Page, type Response } from "playwright";
 import fs from "fs/promises";
 import os from "os";
@@ -63,10 +64,13 @@ async function centerBar(bar: Locator) {
   // rendered again before measuring it (deterministic, no fixed sleep).
   await bar.waitFor({ state: "visible", timeout: 15000 });
   await bar.evaluate((el) => {
-    const sc = el.closest(".overflow-x-auto") as HTMLElement | null;
+    const sc = el.closest('[data-testid="gantt-scroll"], .overflow-x-auto') as HTMLElement | null;
     if (!sc) return;
     const r = el.getBoundingClientRect(), c = sc.getBoundingClientRect();
     sc.scrollLeft += r.left - c.left - c.width / 2;
+    // The Gantt has its own bounded vertical scroll viewport: bring the row
+    // into view there (and on the page) too, as a user would before dragging.
+    el.scrollIntoView({ block: "center", inline: "nearest" });
   });
 }
 
@@ -153,7 +157,7 @@ async function main() {
     for (const k of ["gantt.view", "project.view", "activity.view", "resourcePlanning.view"]) {
       await prisma.rolePermission.create({ data: { roleKey: viewRole.key, permissionId: (await prisma.permission.findUniqueOrThrow({ where: { key: k } })).id } });
     }
-    await prisma.departmentMembership.create({ data: { userId: viewer.id, departmentId: dept.id, role: DepartmentRole.VIEWER, customRoleId: viewRole.id, source: MembershipSource.MANUAL, isPrimary: true, isActive: true } });
+    await membershipFixture.create({ data: { userId: viewer.id, departmentId: dept.id, role: DepartmentRole.VIEWER, customRoleId: viewRole.id, source: MembershipSource.MANUAL, isPrimary: true, isActive: true } });
 
     // Actual dates around "today" (the Gantt auto-scrolls there); Expected in January 2027.
     // Request-origin, so the detail pages show the Expected dates.
@@ -202,8 +206,8 @@ async function main() {
 
     const page = await login(browser, admin.email);
     const toggle = page.getByTestId("timeline-mode-toggle");
-    const childRow = (title: string) => page.locator("tr", { has: page.getByRole("link", { name: title, exact: true }) }).first();
-    const barIn = (title: string) => childRow(title).locator("td").nth(1).locator("div.absolute.select-none").first();
+    const childRow = (title: string) => page.locator("[data-gantt-row]", { has: page.getByRole("link", { name: title, exact: true }) }).first();
+    const barIn = (title: string) => childRow(title).locator('[data-gantt-cell="timeline"]').locator("div.absolute.select-none").first();
     const ganttUrl = (extra = "") => `${BASE_URL}/projects/gantt?departmentId=${dept.id}${extra}`;
     const waitPatch = (pathPart: string) => page.waitForResponse((r) => r.url().includes(pathPart) && r.request().method() === "PATCH", { timeout: 15000 });
 
@@ -211,10 +215,12 @@ async function main() {
     await page.goto(ganttUrl());
     await toggle.waitFor({ timeout: 120000 });
     check("Toggle present in the Gantt toolbar; Actual active by default", (await toggle.getAttribute("data-mode")) === "actual" && (await toggle.getByRole("button", { name: "Actual" }).getAttribute("aria-pressed")) === "true");
-    const statusBox = (await page.getByRole("combobox").filter({ hasText: "All statuses" }).boundingBox())!;
-    const priorityBox = (await page.getByRole("combobox").filter({ hasText: "All priorities" }).boundingBox())!;
+    // Status / Priority live in the Gantt filter card (GanttFilters); Search stays in the chart toolbar.
+    const filterCard = page.getByTestId("gantt-filters");
+    // Radix renders the selected item's text into the trigger after hydration.
+    await filterCard.getByRole("combobox").filter({ hasText: "All priorities" }).waitFor({ timeout: 30000 });
     const searchBox = (await page.getByPlaceholder("Search...").boundingBox())!;
-    check("Desktop filter layout unchanged (150px selects, 176px search, one row)", Math.round(statusBox.width) === 150 && Math.round(priorityBox.width) === 150 && Math.round(searchBox.width) === 176 && Math.abs(statusBox.y - searchBox.y) < 2);
+    check("Desktop filters: Project Status / Activity Status / Priority in the filter card; 176px search in the toolbar", (await filterCard.getByRole("combobox").filter({ hasText: "All project statuses" }).count()) === 1 && (await filterCard.getByRole("combobox").filter({ hasText: "All activity statuses" }).count()) === 1 && (await filterCard.getByRole("combobox").filter({ hasText: "All priorities" }).count()) === 1 && Math.round(searchBox.width) === 176);
     await page.getByRole("button", { name: "month", exact: true }).click();
     await page.getByPlaceholder("Search...").fill("TLBV");
     const leftActual = (await barIn(`TLBV-A1 ${RUN_ID}`).boundingBox())!.x;
@@ -243,7 +249,7 @@ async function main() {
     check("...Actual dates unchanged", same(a1After.startDate, a1Before.startDate) && same(a1After.dueDate, a1Before.dueDate));
 
     // Project +3d
-    const groupBar = page.locator("tr", { has: page.getByRole("link", { name: `TLBV P1 ${RUN_ID}`, exact: true }) }).first().locator("td").nth(1).locator("div.absolute.select-none").first();
+    const groupBar = page.locator("[data-gantt-row]", { has: page.getByRole("link", { name: `TLBV P1 ${RUN_ID}`, exact: true }) }).first().locator('[data-gantt-cell="timeline"]').locator("div.absolute.select-none").first();
     await centerBar(groupBar);
     const p1Before = await prisma.project.findUniqueOrThrow({ where: { id: p1.id } });
     res = await dragSaved(page, groupBar, 120, `/api/projects/${p1.id}`);
@@ -252,7 +258,7 @@ async function main() {
     check("...Actual Project dates unchanged; Expected total initial days recalculated", same(p1After.startDate, p1Before.startDate) && same(p1After.endDate, p1Before.endDate) && p1After.expectedTotalInitialDays !== null);
 
     // Milestone +1d
-    const ms = childRow(`TLBV-M1 ${RUN_ID}`).locator("td").nth(1).locator("div.absolute.select-none").first();
+    const ms = childRow(`TLBV-M1 ${RUN_ID}`).locator('[data-gantt-cell="timeline"]').locator("div.absolute.select-none").first();
     await centerBar(ms);
     const m1Before = await prisma.projectActivity.findUniqueOrThrow({ where: { id: m1.id } });
     res = await dragSaved(page, ms, 40, `/api/activities/${m1.id}`);
@@ -261,7 +267,7 @@ async function main() {
     check("...Actual milestone dates unchanged", same(m1After.dueDate, m1Before.dueDate) && same(m1After.startDate, m1Before.startDate));
 
     // Milestone with BOTH Expected dates: -3d (finish lands before the original start) then +5d.
-    const ms2 = childRow(`TLBV-M2 ${RUN_ID}`).locator("td").nth(1).locator("div.absolute.select-none").first();
+    const ms2 = childRow(`TLBV-M2 ${RUN_ID}`).locator('[data-gantt-cell="timeline"]').locator("div.absolute.select-none").first();
     await centerBar(ms2);
     const m2Before = await prisma.projectActivity.findUniqueOrThrow({ where: { id: m2.id } });
     res = await dragSaved(page, ms2, -120, `/api/activities/${m2.id}`);
@@ -325,7 +331,14 @@ async function main() {
       );
       const r1Row = await prisma.projectActivity.findUniqueOrThrow({ where: { id: r1.id } });
       check("Gantt: a refresh landing mid-drag does NOT cancel the gesture — the drop's PATCH fires and persists (R1 Expected +2d → Feb 10–12)", res.ok() && same(r1Row.expectedStartDate, D("2027-02-10")) && same(r1Row.expectedFinishDate, D("2027-02-12")));
-      const r2LeftAfter = await r2Bar.evaluate((el) => (el as HTMLElement).style.left);
+      // The post-drop refresh streams in asynchronously (its RSC response can
+      // resolve before React commits it): poll briefly for R2's new position
+      // instead of reading once — a snapshot that is never applied still fails.
+      let r2LeftAfter = await r2Bar.evaluate((el) => (el as HTMLElement).style.left);
+      for (let i = 0; i < 50 && parseFloat(r2LeftAfter) - parseFloat(r2LeftBefore) !== 120; i++) {
+        await page.waitForTimeout(100);
+        r2LeftAfter = await r2Bar.evaluate((el) => (el as HTMLElement).style.left);
+      }
       check("Gantt: the snapshot deferred during the gesture is applied after it (R2's server-side move now shown: +3 days = +120px)", parseFloat(r2LeftAfter) - parseFloat(r2LeftBefore) === 120, `${r2LeftBefore} → ${r2LeftAfter}`);
       check("Gantt: R1 shown at its new position after the drop and the refresh (not reverted)", (await r1Bar.evaluate((el) => (el as HTMLElement).style.left)) === `${parseFloat(r2LeftAfter) - 2 * 40}px`, await r1Bar.evaluate((el) => (el as HTMLElement).style.left));
     }
@@ -469,12 +482,12 @@ async function main() {
       const hydrationErrors: string[] = [];
       tp.on("console", (m) => { if (m.type() === "error" && /hydrat|did not match|server rendered|text content does not match/i.test(m.text())) hydrationErrors.push(m.text().slice(0, 160)); });
       tp.on("pageerror", (err) => { if (/hydrat|did not match|server rendered/i.test(err.message)) hydrationErrors.push(err.message.slice(0, 160)); });
-      const tRow = tp.locator("tr", { has: tp.getByRole("link", { name: title, exact: true }) }).first();
+      const tRow = tp.locator("[data-gantt-row]", { has: tp.getByRole("link", { name: title, exact: true }) }).first();
       // Gantt, Expected, +2 days at 40px/day.
       await tp.goto(ganttUrl("&timeline=expected"));
       await tToggle.waitFor({ timeout: 60000 });
       await tp.getByRole("button", { name: "day", exact: true }).click();
-      const tBar = tRow.locator("td").nth(1).locator("div.absolute.select-none").first();
+      const tBar = tRow.locator('[data-gantt-cell="timeline"]').locator("div.absolute.select-none").first();
       await centerBar(tBar);
       const tzEvalOk = (await tp.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone)) === c.tz;
       let r = await dragSaved(tp, tBar, 80, `/api/activities/${id}`);
@@ -507,7 +520,7 @@ async function main() {
       await tp.goto(ganttUrl("&timeline=expected"));
       await tToggle.waitFor({ timeout: 60000 });
       await tp.getByRole("button", { name: "day", exact: true }).click();
-      const a3GanttBar = tRow.page().locator("tr", { has: tp.getByRole("link", { name: `TLBV-A3 ${RUN_ID}`, exact: true }) }).first().locator("td").nth(1).locator("div.absolute.select-none").first();
+      const a3GanttBar = tRow.page().locator("[data-gantt-row]", { has: tp.getByRole("link", { name: `TLBV-A3 ${RUN_ID}`, exact: true }) }).first().locator('[data-gantt-cell="timeline"]').locator("div.absolute.select-none").first();
       await centerBar(a3GanttBar);
       await a3GanttBar.hover();
       const tip = tp.getByRole("tooltip").first();
@@ -530,7 +543,7 @@ async function main() {
     const vp = await login(browser, viewer.email);
     await vp.goto(ganttUrl("&timeline=expected"));
     await vp.getByTestId("timeline-mode-toggle").waitFor({ timeout: 60000 });
-    check("Gantt Expected, view-only user: bars visible but none draggable", (await vp.getByRole("link", { name: `TLBV-A1 ${RUN_ID}`, exact: true }).isVisible()) && (await vp.locator("td div.absolute.select-none.cursor-grab").count()) === 0);
+    check("Gantt Expected, view-only user: bars visible but none draggable", (await vp.getByRole("link", { name: `TLBV-A1 ${RUN_ID}`, exact: true }).isVisible()) && (await vp.locator('[data-gantt-cell="timeline"] div.absolute.select-none.cursor-grab').count()) === 0);
     await vp.goto(`${rpUrl}&timeline=expected`);
     await vp.getByTestId("timeline-mode-toggle").waitFor({ timeout: 60000 });
     check("RP Expected, view-only user: bars are plain links, none draggable", (await vp.getByText(`TLBV P1 ${RUN_ID} — ${a1.title}`).first().isVisible()) && (await vp.locator(".cursor-grab").count()) === 0);
@@ -563,11 +576,10 @@ async function main() {
       check(`${label} mobile: toggle on-screen (Expected active), no horizontal page scroll`, onScreen(await toggle.boundingBox()) && (await toggle.getAttribute("data-mode")) === "expected" && overflow <= 0, `overflow ${overflow}px`);
       if (label === "Gantt") {
         const boxes = await Promise.all([
-          page.getByRole("combobox").filter({ hasText: "All statuses" }).boundingBox(),
-          page.getByRole("combobox").filter({ hasText: "All priorities" }).boundingBox(),
+          page.getByTestId("gantt-filters-mobile-trigger").boundingBox(),
           page.getByPlaceholder("Search...").boundingBox(),
         ]);
-        check("Gantt mobile: status, priority and search filters fully on-screen", boxes.every(onScreen));
+        check("Gantt mobile: Filters button and search fully on-screen", boxes.every(onScreen));
       }
       await page.screenshot({ path: `${SHOT_DIR}/${label === "Gantt" ? "gantt" : "rp"}-mobile-expected.png` });
     }

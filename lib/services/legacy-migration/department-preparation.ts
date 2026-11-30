@@ -38,6 +38,9 @@
 import type { PrismaClient, Role, DepartmentRole } from "@prisma/client";
 import { setPrimaryDepartmentMembership } from "@/lib/services/department-membership-service";
 import { resolveDefaultDepartmentRoleAssignment } from "@/lib/services/default-role-service";
+import { mutateMemberships, type MembershipActor } from "@/lib/services/membership/membership-service";
+
+const LEGACY_MIGRATION_ACTOR: MembershipActor = { type: "SYSTEM", correlationId: "legacy-migration" };
 
 export class TargetDepartmentValidationError extends Error {}
 
@@ -84,9 +87,9 @@ export async function ensureAdditionalDepartmentMembership(
   });
   if (existing) return { outcome: "already_present" };
 
-  await db.departmentMembership.create({
-    data: { userId, departmentId, role, customRoleId, source: "MANUAL", isPrimary: false, isActive: true },
-  });
+  // Through the membership service (the only authorized writer): an
+  // explicit MANUAL access grant, never the placement.
+  await mutateMemberships(userId, LEGACY_MIGRATION_ACTOR, [{ kind: "setManualGrant", departmentId, role, customRoleId, reason: "legacy_migration_access" }]);
   return { outcome: "created" };
 }
 
@@ -131,6 +134,7 @@ export async function ensureDepartmentMemberships(
       await setPrimaryDepartmentMembership(userId, targetDepartmentId, "MANUAL", {
         role: departmentDefault.role,
         customRoleId: departmentDefault.customRoleId,
+        actor: LEGACY_MIGRATION_ACTOR,
       });
       result.grantedAsPrimary++;
       continue;

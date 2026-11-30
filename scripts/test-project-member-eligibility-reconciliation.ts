@@ -34,6 +34,7 @@
  * Must run with --experimental-test-module-mocks.
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-project-member-eligibility-reconciliation.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
@@ -115,7 +116,7 @@ async function main() {
       select: { id: true },
     });
     userIds.push(viewer.id);
-    const viewerMembership = await prisma.departmentMembership.create({
+    const viewerMembership = await membershipFixture.create({
       data: { userId: viewer.id, departmentId: dept.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL },
     });
     membershipIds.push(viewerMembership.id);
@@ -126,7 +127,7 @@ async function main() {
       select: { id: true },
     });
     userIds.push(manager.id);
-    const managerMembership = await prisma.departmentMembership.create({
+    const managerMembership = await membershipFixture.create({
       data: { userId: manager.id, departmentId: dept.id, role: DepartmentRole.DEPARTMENT_MANAGER, source: MembershipSource.MANUAL },
     });
     membershipIds.push(managerMembership.id);
@@ -137,7 +138,7 @@ async function main() {
       select: { id: true },
     });
     userIds.push(outsider.id);
-    const outsiderMembership = await prisma.departmentMembership.create({
+    const outsiderMembership = await membershipFixture.create({
       data: { userId: outsider.id, departmentId: otherDept.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL },
     });
     membershipIds.push(outsiderMembership.id);
@@ -148,7 +149,7 @@ async function main() {
       select: { id: true },
     });
     userIds.push(inactiveMember.id);
-    const inactiveMembership = await prisma.departmentMembership.create({
+    const inactiveMembership = await membershipFixture.create({
       data: { userId: inactiveMember.id, departmentId: dept.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL },
     });
     membershipIds.push(inactiveMembership.id);

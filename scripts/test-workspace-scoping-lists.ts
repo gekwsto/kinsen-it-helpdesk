@@ -24,6 +24,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-workspace-scoping-lists.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
 (globalThis as any).React = React;
@@ -108,7 +109,7 @@ async function main() {
       return u;
     }
     async function addMembership(userId: string, departmentId: string, isPrimary = false) {
-      await prisma.departmentMembership.create({
+      await membershipFixture.create({
         data: { userId, departmentId, role: DepartmentRole.DEPARTMENT_ADMIN, source: MembershipSource.MANUAL, isPrimary, isActive: true },
       });
     }

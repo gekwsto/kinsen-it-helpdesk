@@ -535,6 +535,11 @@ export interface DirectorySyncOutcome {
  * OrganizationSyncRun.
  */
 export async function runOrganizationDirectorySync(): Promise<DirectorySyncOutcome> {
+  // Out-of-order protection (membership v2): every membership result of this
+  // run is stamped with when the tenant snapshot was fetched, so it can never
+  // overwrite a NEWER result already applied for a user (e.g. a login).
+  const observedAt = new Date();
+  const membershipActor = { type: "MICROSOFT_DIRECTORY_SYNC" as const, correlationId: `directory-sync:${observedAt.getTime()}` };
   const fetchResult = await fetchAllTenantUsers();
   if (!fetchResult.ok) {
     return { ok: false, reason: fetchResult.reason, usersScanned: 0, usersUpdated: 0, usersSkipped: 0, errorCount: 0, rawUsers: [] };
@@ -632,7 +637,8 @@ export async function runOrganizationDirectorySync(): Promise<DirectorySyncOutco
         await setPrimaryDepartmentMembership(synced.dbUserId, synced.resolvedDepartmentId, MembershipSource.MICROSOFT_DEPARTMENT, {
           role: departmentDefault!.role,
           customRoleId: departmentDefault!.customRoleId,
-          deactivateObsoleteAutomaticPrimary: true,
+          actor: membershipActor,
+          observedAt,
         });
       } catch (err) {
         errorCount++;
@@ -662,7 +668,7 @@ export async function runOrganizationDirectorySync(): Promise<DirectorySyncOutco
       // READ side (see its own pending-access comment). Primary placement
       // is SQLGeneral's (or an explicit MANUAL admin edit's) job only, now
       // that this function no longer sets it at all.
-      await syncDepartmentMemberships(synced.dbUserId, resolved, { autoPromoteSoleActiveMembership: false });
+      await syncDepartmentMemberships(synced.dbUserId, resolved, { autoPromoteSoleActiveMembership: false }, { actor: membershipActor, observedAt });
     } catch (err) {
       errorCount++;
       console.warn("[organization-directory-sync] Failed to resolve department membership", {

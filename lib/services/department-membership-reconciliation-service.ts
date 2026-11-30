@@ -171,81 +171,17 @@ export interface ReconciliationApplyResult {
   errorDetails: Array<{ userId: string; email: string; reason: string }>;
 }
 
-/** Applies ONE user's deterministic fix in its own bounded transaction. Throws on failure — never swallows an error into a fake success. */
-export async function applyOneReconciliationFix(item: ReconciliationItem): Promise<void> {
-  await prisma.$transaction(async (tx) => {
-    // Re-read fresh INSIDE the transaction — never trust the plan snapshot for the actual write (the DB may have changed between plan and apply).
-    const user = await tx.user.findUniqueOrThrow({ where: { id: item.userId }, select: { id: true, departmentId: true, role: true } });
-    const memberships = await tx.departmentMembership.findMany({ where: { userId: item.userId, isActive: true } });
-    const activePrimaries = memberships.filter((m) => m.isPrimary);
-
-    if (item.category === "B") {
-      if (!user.departmentId) return; // state changed since the plan was built — nothing to do, safe no-op
-      const existingAtDept = memberships.find((m) => m.departmentId === user.departmentId);
-      if (existingAtDept) return; // already fixed by a prior run / concurrent change
-      const role = translateGlobalRoleToDepartmentRole(user.role);
-      // Heuristic for an unknown-provenance backfilled row: a
-      // Microsoft-linked account is far more likely to have gotten its
-      // departmentId from Microsoft sync; a credentials account, from an
-      // admin. Tied to real, already-present data, not an arbitrary guess.
-      const fullUser = await tx.user.findUniqueOrThrow({ where: { id: item.userId }, select: { authProvider: true } });
-      await tx.departmentMembership.create({
-        data: {
-          userId: item.userId,
-          departmentId: user.departmentId,
-          role,
-          source: fullUser.authProvider === AuthProvider.MICROSOFT ? MembershipSource.MICROSOFT_DEPARTMENT : MembershipSource.MANUAL,
-          isActive: true,
-          isPrimary: true,
-        },
-      });
-    } else if (item.category === "C") {
-      if (!user.departmentId) return;
-      const existingAtDept = memberships.find((m) => m.departmentId === user.departmentId) ?? (await tx.departmentMembership.findUnique({ where: { userId_departmentId: { userId: item.userId, departmentId: user.departmentId } } }));
-      if (!existingAtDept) return; // state changed — treat as already handled
-      if (existingAtDept.isPrimary && existingAtDept.isActive) return; // already fixed
-      await tx.departmentMembership.update({
-        where: { id: existingAtDept.id },
-        data: { isActive: true, isPrimary: true }, // role/source deliberately untouched
-      });
-    } else if (item.category === "D") {
-      if (activePrimaries.length !== 1) return; // state changed — re-plan will pick up whatever it is now
-      if (user.departmentId === activePrimaries[0].departmentId) return; // already fixed
-      await tx.user.update({ where: { id: item.userId }, data: { departmentId: activePrimaries[0].departmentId } });
-    } else if (item.category === "E") {
-      if (activePrimaries.length !== 1) return;
-      if (user.departmentId === activePrimaries[0].departmentId) return; // already fixed
-      await tx.user.update({ where: { id: item.userId }, data: { departmentId: activePrimaries[0].departmentId } });
-    } else if (item.category === "F_resolved") {
-      if (activePrimaries.length <= 1) return; // already fixed by a prior run
-      const manualOnes = activePrimaries.filter((m) => m.source === MembershipSource.MANUAL);
-      if (manualOnes.length !== 1) return; // state changed since plan — no longer a clean tiebreak, skip (will be re-categorized next run)
-      const winner = manualOnes[0];
-      for (const m of activePrimaries) {
-        if (m.id === winner.id) continue;
-        await tx.departmentMembership.update({ where: { id: m.id }, data: { isPrimary: false } }); // isActive UNCHANGED — never destroys access
-      }
-      if (user.departmentId !== winner.departmentId) {
-        await tx.user.update({ where: { id: item.userId }, data: { departmentId: winner.departmentId } });
-      }
-    }
-    // "A", "F_conflict", "none" -> no writes, ever.
-  });
+export class ReconciliationApplyRetiredError extends Error {
+  constructor() {
+    super(
+      "Reconciliation apply is retired: membership v2 (lib/services/membership/membership-service.ts) is the only writer of placements, " +
+        "DepartmentMembership and User.departmentId. Use the read-only plan to inspect drift and resolve it explicitly through the admin UI."
+    );
+    this.name = "ReconciliationApplyRetiredError";
+  }
 }
 
-export async function applyReconciliationPlan(plan: ReconciliationPlan): Promise<ReconciliationApplyResult> {
-  const result: ReconciliationApplyResult = { fixed: 0, errors: 0, errorDetails: [] };
-  const actionable = plan.items.filter((i) => i.category === "B" || i.category === "C" || i.category === "D" || i.category === "E" || i.category === "F_resolved");
-  for (const item of actionable) {
-    try {
-      await applyOneReconciliationFix(item);
-      result.fixed++; // only incremented after a real successful commit (applyOneReconciliationFix throws on failure, never swallows)
-    } catch (err) {
-      result.errors++;
-      const reason = err instanceof Error ? err.message : String(err);
-      result.errorDetails.push({ userId: item.userId, email: item.email, reason });
-      console.warn(`[reconcile] Failed to fix user ${item.email} (${item.category}):`, reason);
-    }
-  }
-  return result;
+/** Retired (membership v2): never writes. Kept so the CLI fails loudly instead of bypassing the membership service. */
+export async function applyReconciliationPlan(_plan: ReconciliationPlan): Promise<ReconciliationApplyResult> {
+  throw new ReconciliationApplyRetiredError();
 }

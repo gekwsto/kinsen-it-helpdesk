@@ -12,6 +12,7 @@
  *
  * Usage: BASE_URL=http://localhost:3000 [SHOT_DIR=…] npx tsx scripts/browser-verify-project-request-skip-stages-and-owners.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { chromium, type Page } from "playwright";
 import fs from "fs/promises";
 import { prisma } from "@/lib/prisma";
@@ -61,10 +62,10 @@ async function main() {
     ids.roleIds.push(skipRole.id); ids.roleKeys.push(skipRole.key);
     const admin = await mkUser("admin", Role.ADMIN);
     const requester = await mkUser("requester");
-    await prisma.departmentMembership.create({ data: { userId: requester.id, departmentId: deptA.id, role: DepartmentRole.VIEWER, customRoleId: skipRole.id, source: MembershipSource.MANUAL, isPrimary: true, isActive: true } });
-    await prisma.departmentMembership.create({ data: { userId: requester.id, departmentId: deptB.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL, isPrimary: false, isActive: true } });
+    await membershipFixture.create({ data: { userId: requester.id, departmentId: deptA.id, role: DepartmentRole.VIEWER, customRoleId: skipRole.id, source: MembershipSource.MANUAL, isPrimary: true, isActive: true } });
+    await membershipFixture.create({ data: { userId: requester.id, departmentId: deptB.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL, isPrimary: false, isActive: true } });
     const plain = await mkUser("plain");
-    await prisma.departmentMembership.create({ data: { userId: plain.id, departmentId: deptA.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL, isPrimary: true, isActive: true } });
+    await membershipFixture.create({ data: { userId: plain.id, departmentId: deptA.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL, isPrimary: true, isActive: true } });
     const o1 = await mkUser("owner1"), o2 = await mkUser("owner2"), o3 = await mkUser("owner3");
     const pr = await prisma.projectRequest.create({ data: { title: `BV Skip Origin Request ${RUN_ID}`, departmentId: deptA.id, requesterId: plain.id, status: "APPROVED", source: "STANDARD" } });
     ids.requests.push(pr.id);

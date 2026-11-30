@@ -39,6 +39,7 @@
  * Must run with --experimental-test-module-mocks.
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-project-activity-notes.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
@@ -131,7 +132,7 @@ async function main() {
       select: { id: true },
     });
     userIds.push(viewerUser.id);
-    const viewerMembership = await prisma.departmentMembership.create({
+    const viewerMembership = await membershipFixture.create({
       data: { userId: viewerUser.id, departmentId: deptA.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL },
     });
     membershipIds.push(viewerMembership.id);
@@ -142,7 +143,7 @@ async function main() {
       select: { id: true },
     });
     userIds.push(editorUser.id);
-    const editorMembership = await prisma.departmentMembership.create({
+    const editorMembership = await membershipFixture.create({
       data: { userId: editorUser.id, departmentId: deptA.id, role: DepartmentRole.DEPARTMENT_MANAGER, source: MembershipSource.MANUAL },
     });
     membershipIds.push(editorMembership.id);
@@ -154,7 +155,7 @@ async function main() {
       select: { id: true },
     });
     userIds.push(outsiderUser.id);
-    const outsiderMembership = await prisma.departmentMembership.create({
+    const outsiderMembership = await membershipFixture.create({
       data: { userId: outsiderUser.id, departmentId: deptB.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL },
     });
     membershipIds.push(outsiderMembership.id);

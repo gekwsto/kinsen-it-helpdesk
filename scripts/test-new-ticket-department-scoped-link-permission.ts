@@ -51,6 +51,7 @@
  * Must run with --experimental-test-module-mocks.
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-new-ticket-department-scoped-link-permission.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
 (globalThis as any).React = React;
@@ -179,7 +180,7 @@ async function main() {
       const perm = await prisma.permission.findUniqueOrThrow({ where: { key } });
       await prisma.rolePermission.create({ data: { roleKey: deptRole.key, permissionId: perm.id } });
     }
-    const membershipA = await prisma.departmentMembership.create({
+    const membershipA = await membershipFixture.create({
       data: { userId: simpleUser.id, departmentId: deptA.id, role: DepartmentRole.DEPARTMENT_ADMIN, customRoleId: deptRole.id, source: MembershipSource.MANUAL, isActive: true },
     });
     membershipIds.push(membershipA.id);
@@ -285,7 +286,7 @@ async function main() {
     // least one accessible department to default to — unrelated to this
     // fix). Isolates that the GLOBAL grant alone is what enables linking in
     // BOTH departments below, not any department-level standing.
-    const globalGrantedMembership = await prisma.departmentMembership.create({
+    const globalGrantedMembership = await membershipFixture.create({
       data: { userId: globalGrantedUser.id, departmentId: deptA.id, role: DepartmentRole.REQUESTER, source: MembershipSource.MANUAL, isActive: true },
     });
     membershipIds.push(globalGrantedMembership.id);
@@ -421,7 +422,7 @@ async function main() {
       select: { id: true },
     });
     userIds.push(noGrantUser.id);
-    const noGrantMembership = await prisma.departmentMembership.create({
+    const noGrantMembership = await membershipFixture.create({
       data: { userId: noGrantUser.id, departmentId: deptA.id, role: DepartmentRole.REQUESTER, source: MembershipSource.MANUAL, isActive: true },
     });
     membershipIds.push(noGrantMembership.id);

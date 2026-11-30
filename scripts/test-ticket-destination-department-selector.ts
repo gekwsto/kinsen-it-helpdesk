@@ -29,6 +29,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-ticket-destination-department-selector.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
@@ -111,7 +112,7 @@ async function main() {
     // DepartmentMembership (with ticket.create) is Systems Operations.
     const systemsOpsUser = await prisma.user.create({ data: { email: `sysops-user-${RUN_ID}@kinsen.gr`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS } });
     userIds.push(systemsOpsUser.id);
-    const sysOpsMembership = await prisma.departmentMembership.create({
+    const sysOpsMembership = await membershipFixture.create({
       data: { userId: systemsOpsUser.id, departmentId: deptSystemsOps.id, role: DepartmentRole.REQUESTER, source: MembershipSource.MANUAL, isPrimary: true, isActive: true },
     });
     membershipIds.push(sysOpsMembership.id);
@@ -136,7 +137,7 @@ async function main() {
     console.log("\n=== 2. Finance user can submit a ticket addressed to IT without becoming an IT member ===\n");
     const financeUser = await prisma.user.create({ data: { email: `finance-user-${RUN_ID}@kinsen.gr`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS } });
     userIds.push(financeUser.id);
-    const financeMembership = await prisma.departmentMembership.create({
+    const financeMembership = await membershipFixture.create({
       data: { userId: financeUser.id, departmentId: deptFinance.id, role: DepartmentRole.REQUESTER, source: MembershipSource.MANUAL, isPrimary: true, isActive: true },
     });
     membershipIds.push(financeMembership.id);
@@ -171,7 +172,7 @@ async function main() {
     console.log("\n=== 3. Agent visibility of the IT-destination ticket is unchanged — governed by IT's own DepartmentMembership, not the requester's ===\n");
     const itAgent = await prisma.user.create({ data: { email: `it-agent-${RUN_ID}@kinsen.gr`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS } });
     userIds.push(itAgent.id);
-    const itAgentMembership = await prisma.departmentMembership.create({
+    const itAgentMembership = await membershipFixture.create({
       data: { userId: itAgent.id, departmentId: deptIT.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL, isPrimary: true, isActive: true },
     });
     membershipIds.push(itAgentMembership.id);

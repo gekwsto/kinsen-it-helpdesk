@@ -10,6 +10,7 @@
  * Usage: npx tsx scripts/test-workspace-selector-search.ts
  * Requires a reachable DATABASE_URL — skips (not fails) if unreachable.
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { Role, AuthProvider, DepartmentRole, MembershipSource } from "@prisma/client";
 import { createDepartment } from "@/lib/services/department-service";
@@ -139,7 +140,7 @@ async function main() {
       select: { id: true },
     });
     userIds.push(plainUser.id);
-    await prisma.departmentMembership.create({
+    await membershipFixture.create({
       data: { userId: plainUser.id, departmentId: plainDept.id, role: DepartmentRole.REQUESTER, source: MembershipSource.MANUAL, isPrimary: true, isActive: true },
     });
 

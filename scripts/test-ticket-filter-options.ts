@@ -19,6 +19,7 @@
  * Usage: npx tsx scripts/test-ticket-filter-options.ts
  * Requires a reachable DATABASE_URL — skips (not fails) if unreachable.
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { Role, AuthProvider, DepartmentRole, MembershipSource } from "@prisma/client";
 import { createDepartment } from "@/lib/services/department-service";
@@ -133,7 +134,7 @@ async function main() {
       select: { id: true },
     });
     userIds.push(admin.id, scopedUser.id);
-    await prisma.departmentMembership.createMany({
+    await membershipFixture.createMany({
       data: [
         { userId: scopedUser.id, departmentId: deptA.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL, isPrimary: true, isActive: true },
         { userId: scopedUser.id, departmentId: deptB.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL, isPrimary: false, isActive: true },

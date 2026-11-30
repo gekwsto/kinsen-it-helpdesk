@@ -17,6 +17,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-project-request-destination-department.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
 (globalThis as any).React = React;
@@ -61,7 +62,7 @@ async function main() {
   const post = (body: unknown) => requestsPOST(new NextRequest("http://localhost/x", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }));
   const as = (u: any) => { currentSession = u ? { user: { id: u.id, role: u.role ?? Role.USER, customRoleId: u.customRoleId ?? null } } : null; };
   const mkUser = async (s: string, data: any = {}) => { const u = await prisma.user.create({ data: { email: `prd-${s}-${RUN}@kinsen.gr`, name: `PRD ${s}`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true, ...data } }); userIds.push(u.id); return u; };
-  const member = (userId: string, departmentId: string, customRoleId: string | null = null) => prisma.departmentMembership.create({ data: { userId, departmentId, role: DepartmentRole.VIEWER, customRoleId, source: MembershipSource.MANUAL, isPrimary: true, isActive: true } });
+  const member = (userId: string, departmentId: string, customRoleId: string | null = null) => membershipFixture.create({ data: { userId, departmentId, role: DepartmentRole.VIEWER, customRoleId, source: MembershipSource.MANUAL, isPrimary: true, isActive: true } });
   const mkRole = async (s: string, keys: string[]) => {
     const r = await prisma.customRole.create({ data: { key: `PRD_${s}_${RUN}`, name: `PRD ${s} ${RUN}`, isBuiltIn: false, scope: RoleScope.DEPARTMENT, isActive: true } });
     roleKeys.push(r.key);
@@ -108,7 +109,7 @@ async function main() {
     await member(single.id, home.id);
     const multi = await mkUser("multi");
     await member(multi.id, home.id);
-    await prisma.departmentMembership.create({ data: { userId: multi.id, departmentId: second.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL, isPrimary: false, isActive: true } });
+    await membershipFixture.create({ data: { userId: multi.id, departmentId: second.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL, isPrimary: false, isActive: true } });
     const none = await mkUser("none");
     const membershipsBefore = await prisma.departmentMembership.count({ where: { userId: { in: [single.id, multi.id, none.id] } } });
 

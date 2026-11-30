@@ -33,6 +33,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-project-request-intermediate-approval.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 
 let passed = 0;
@@ -150,7 +151,7 @@ async function main() {
   }
   async function makeDeptMember(departmentId: string, email: string) {
     const user = await makeUser(email);
-    await prisma.departmentMembership.create({
+    await membershipFixture.create({
       data: { userId: user.id, departmentId, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL, isPrimary: true, isActive: true },
     });
     return user;
@@ -171,7 +172,7 @@ async function main() {
     const assignablePerm = await prisma.permission.findUniqueOrThrow({ where: { key: "project.assignable" } });
     await prisma.rolePermission.create({ data: { roleKey: role.key, permissionId: assignablePerm.id } });
     const user = await makeUser(`pr-ia-${tag.toLowerCase()}-${RUN_ID}@kinsen.gr`);
-    await prisma.departmentMembership.create({
+    await membershipFixture.create({
       data: { userId: user.id, departmentId, role: DepartmentRole.VIEWER, customRoleId: role.id, source: MembershipSource.MANUAL, isPrimary: true, isActive: true },
     });
     return user;
@@ -186,7 +187,7 @@ async function main() {
     const geokos = await makeUser(`pr-ia-geokos-${RUN_ID}@kinsen.gr`);
     await captureSqlGeneralUsername(geokos.id, "geokos");
     registerSqlGeneralUser("geokos", null);
-    await prisma.departmentMembership.create({
+    await membershipFixture.create({
       data: { userId: geokos.id, departmentId: dept.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL, isPrimary: true, isActive: true },
     });
 

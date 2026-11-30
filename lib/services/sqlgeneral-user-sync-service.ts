@@ -38,7 +38,8 @@ import {
 } from "@/lib/sqlgeneral-api-client";
 import { normalizeCompanyName, normalizeDepartmentName } from "@/lib/services/organization-normalization";
 import { resolveDefaultDepartmentRoleAssignment } from "@/lib/services/default-role-service";
-import { setPrimaryDepartmentMembership } from "@/lib/services/department-membership-service";
+import { mutateMemberships } from "@/lib/services/membership/membership-service";
+import { placementMembershipSource } from "@/lib/services/membership/resolver";
 import { fetchAllGraphUserIdentities, type GraphUserIdentity } from "@/lib/services/microsoft-directory-service";
 import { slugify } from "@/lib/services/department-service";
 import { ensureStatusAndPriorityConfigForDepartment, ensureActivityProgressConfigForDepartment, ensureStarterPrioritiesForDepartment, ensureStarterStatusesForDepartment } from "@/lib/services/config-starter-data";
@@ -516,7 +517,15 @@ async function resolveSqlGeneralPlacementTargetDryRun(
   return captured!;
 }
 
-async function applySqlGeneralDepartmentMembership(userId: string, placement: ResolvedDepartmentPlacement, sqlGeneralCompanyId: string | null): Promise<ApplyOutcome> {
+/**
+ * SQLGeneral HR department as a SECONDARY access grant (primary-placement gate
+ * OFF): replaces this user's SQLGENERAL_HR grant with the currently resolved
+ * HR department (an obsolete one from a previous HR department is removed;
+ * a previously deactivated one is re-established). Never touches any other
+ * source's grant or the placement. `observedAt` is when the HR record was
+ * fetched — an older result than one already applied is ignored.
+ */
+async function applySqlGeneralDepartmentMembership(userId: string, placement: ResolvedDepartmentPlacement, sqlGeneralCompanyId: string | null, observedAt: Date): Promise<ApplyOutcome> {
   const lockRunId = `sqlgeneral:${randomUUID()}`;
   const acquired = await acquireOrganizationSyncLock(lockRunId, { leaseMs: PLACEMENT_LOCK_LEASE_MS });
   if (!acquired) return { ok: false, reason: "Organization sync lock is held by another sync run.", lockBusy: true };
@@ -527,26 +536,19 @@ async function applySqlGeneralDepartmentMembership(userId: string, placement: Re
       if (!resolved.ok) return resolved;
       const { department } = resolved;
 
-      const existingMembership = await tx.departmentMembership.findUnique({ where: { userId_departmentId: { userId, departmentId: department.id } } });
-      if (existingMembership) {
-        if (existingMembership.source !== MembershipSource.SQLGENERAL_DEPARTMENT) {
-          return { ok: false, reason: "An existing non-SQLGeneral membership for this user/department is never overwritten." };
-        }
-        return { ok: true };
-      }
-
       const departmentDefault = await resolveDefaultDepartmentRoleAssignment();
-      await tx.departmentMembership.create({
-        data: {
-          userId,
-          departmentId: department.id,
-          role: departmentDefault.role,
-          customRoleId: departmentDefault.customRoleId,
-          source: MembershipSource.SQLGENERAL_DEPARTMENT,
-          isPrimary: false,
-          isActive: true,
-        },
-      });
+      await mutateMemberships(
+        userId,
+        { type: "SQLGENERAL_WORKER", correlationId: lockRunId },
+        [
+          {
+            kind: "reconcileSourceGrants",
+            source: "SQLGENERAL_HR",
+            desired: [{ departmentId: department.id, role: departmentDefault.role, customRoleId: departmentDefault.customRoleId, sourceRef: String(placement.department.id) }],
+          },
+        ],
+        { tx, observed: { source: "SQLGENERAL", observedAt } }
+      );
       return { ok: true };
     });
   } finally {
@@ -574,7 +576,7 @@ async function applySqlGeneralDepartmentMembership(userId: string, placement: Re
  * setPrimaryDepartmentMembership's own column) — SQLGeneral is
  * authoritative for Company too, per the same REQUIRED.
  */
-async function applySqlGeneralPrimaryPlacement(userId: string, placement: ResolvedDepartmentPlacement, sqlGeneralCompanyId: string | null): Promise<ApplyOutcome> {
+async function applySqlGeneralPrimaryPlacement(userId: string, placement: ResolvedDepartmentPlacement, sqlGeneralCompanyId: string | null, observedAt: Date): Promise<ApplyOutcome> {
   const lockRunId = `sqlgeneral-primary:${randomUUID()}`;
   const acquired = await acquireOrganizationSyncLock(lockRunId, { leaseMs: PLACEMENT_LOCK_LEASE_MS });
   if (!acquired) return { ok: false, reason: "Organization sync lock is held by another sync run.", lockBusy: true };
@@ -585,12 +587,20 @@ async function applySqlGeneralPrimaryPlacement(userId: string, placement: Resolv
     const { company, department } = resolved;
 
     const departmentDefault = await resolveDefaultDepartmentRoleAssignment();
-    const result = await setPrimaryDepartmentMembership(userId, department.id, MembershipSource.SQLGENERAL_DEPARTMENT, {
-      role: departmentDefault.role,
-      customRoleId: departmentDefault.customRoleId,
-      deactivateObsoleteAutomaticPrimary: true,
-    });
-    if (result.outcome === "blocked_primary_protected") {
+    // One mutation: move the placement (guards: explicit lock) and clear this
+    // user's SQLGeneral HR secondary grant, which the placement now supersedes.
+    // Other sources' grants (MANUAL, Microsoft mapping, legacy) are untouched.
+    const result = await mutateMemberships(
+      userId,
+      { type: "SQLGENERAL_WORKER", correlationId: lockRunId },
+      [
+        { kind: "setPlacement", departmentId: department.id, source: "SQLGENERAL", role: departmentDefault.role, customRoleId: departmentDefault.customRoleId },
+        { kind: "reconcileSourceGrants", source: "SQLGENERAL_HR", desired: [] },
+      ],
+      { observed: { source: "SQLGENERAL", observedAt } }
+    );
+    if (result.status === "stale_ignored") return { ok: true };
+    if (result.outcomes[0] === "blocked_primary_protected") {
       return { ok: false, reason: "This user's primary department is explicitly locked against automatic placement — an admin must unlock it first." };
     }
 
@@ -672,8 +682,14 @@ async function deferClaimForLockContention(id: string, token: string, now: Date)
 }
 
 /** Exported so tests can drive claim/process ordering deterministically — same seam as mention-reminder-service.ts's processClaimedMentionReminder. `departments` is the SAME batch-fetched snapshot every row in one worker run shares (see processDueSqlGeneralUserSyncs) — never re-fetched per row. */
-export async function processClaimedSqlGeneralUserSync(id: string, token: string, now: Date, departments: SqlGeneralDepartmentRecord[]): Promise<Outcome> {
-  return processOne(id, token, now, departments);
+export async function processClaimedSqlGeneralUserSync(
+  id: string,
+  token: string,
+  now: Date,
+  departments: SqlGeneralDepartmentRecord[],
+  departmentsObservedAt?: Date
+): Promise<Outcome> {
+  return processOne(id, token, now, departments, departmentsObservedAt);
 }
 
 /**
@@ -703,7 +719,7 @@ async function recordFailureAndMaybeFinalize(id: string, token: string, previous
   return (await finalize(id, token, { status: "PENDING", attemptCount, lastError: reason.slice(0, 1000) }, now)) ? "retrying" : "lost_claim";
 }
 
-async function processOne(id: string, token: string, now: Date, departments: SqlGeneralDepartmentRecord[]): Promise<Outcome> {
+async function processOne(id: string, token: string, now: Date, departments: SqlGeneralDepartmentRecord[], departmentsObservedAt?: Date): Promise<Outcome> {
   const attempt = await prisma.sqlGeneralUserSyncAttempt.findUnique({ where: { id } });
   if (!attempt || attempt.status !== "PROCESSING" || attempt.claimToken !== token) return "lost_claim";
 
@@ -722,6 +738,13 @@ async function processOne(id: string, token: string, now: Date, departments: Sql
   }
 
   try {
+    // Out-of-order protection: the observation time of THIS result = the
+    // EARLIEST fetch initiation among its inputs (the batch's Department list
+    // and this user's HR record), never a response-completion time. A slower
+    // run that fetched older data can never overwrite a newer applied result.
+    const userFetchStartedAt = new Date();
+    const observedAt =
+      departmentsObservedAt && departmentsObservedAt.getTime() < userFetchStartedAt.getTime() ? departmentsObservedAt : userFetchStartedAt;
     const matchResult = await findSqlGeneralUserByUsername(attempt.sqlGeneralUsername);
     if (matchResult.outcome === "not_found") {
       return recordFailureAndMaybeFinalize(id, token, attempt.attemptCount, `No SQLGeneral user found for username "${attempt.sqlGeneralUsername}".`, now, isRevalidation);
@@ -757,7 +780,7 @@ async function processOne(id: string, token: string, now: Date, departments: Sql
       if (user.active !== true) {
         return recordFailureAndMaybeFinalize(id, token, attempt.attemptCount, `SQLGeneral user "${attempt.sqlGeneralUsername}" is not Active — primary placement requires an active HR record.`, now, isRevalidation);
       }
-      const appliedPrimary = await applySqlGeneralPrimaryPlacement(attempt.userId, placementResult.placement, sqlGeneralCompanyId);
+      const appliedPrimary = await applySqlGeneralPrimaryPlacement(attempt.userId, placementResult.placement, sqlGeneralCompanyId, observedAt);
       if (!appliedPrimary.ok && appliedPrimary.lockBusy) return deferClaimForLockContention(id, token, now);
       if (!appliedPrimary.ok) {
         return recordFailureAndMaybeFinalize(id, token, attempt.attemptCount, appliedPrimary.reason, now, isRevalidation);
@@ -765,7 +788,7 @@ async function processOne(id: string, token: string, now: Date, departments: Sql
       return (await finalize(id, token, { status: "SUCCEEDED", attemptCount: attempt.attemptCount + 1, lastError: null, lastSyncCompletedAt: now }, now)) ? "succeeded" : "lost_claim";
     }
 
-    const applied = await applySqlGeneralDepartmentMembership(attempt.userId, placementResult.placement, sqlGeneralCompanyId);
+    const applied = await applySqlGeneralDepartmentMembership(attempt.userId, placementResult.placement, sqlGeneralCompanyId, observedAt);
     if (!applied.ok && applied.lockBusy) return deferClaimForLockContention(id, token, now);
     if (!applied.ok) {
       return recordFailureAndMaybeFinalize(id, token, attempt.attemptCount, applied.reason, now, isRevalidation);
@@ -806,6 +829,8 @@ export async function processDueSqlGeneralUserSyncs(options: { now?: Date; batch
     return result;
   }
 
+  // Fetch initiation of the Department snapshot every row of this run uses.
+  const departmentsObservedAt = new Date();
   const deptResult = await listAllSqlGeneralDepartments();
   if (!deptResult.ok) {
     console.error(`[sqlgeneral-user-sync] could not fetch Departments this run — skipping, no rows claimed: ${deptResult.reason}`);
@@ -831,7 +856,7 @@ export async function processDueSqlGeneralUserSyncs(options: { now?: Date; batch
         continue;
       }
       try {
-        const outcome = await processOne(id, token, now, departments);
+        const outcome = await processOne(id, token, now, departments, departmentsObservedAt);
         if (outcome === "lock_deferred") {
           result.lockDeferred++;
           lockContended = true;
@@ -978,14 +1003,13 @@ interface CurrentPrimaryInfo {
 }
 
 async function currentPrimaryInfo(userId: string): Promise<CurrentPrimaryInfo> {
-  const current = await prisma.departmentMembership.findFirst({
-    where: { userId, isPrimary: true, isActive: true },
-    select: { departmentId: true, source: true, primaryLockedById: true, role: true, customRoleId: true },
-  });
+  // The organizational placement (membership v2) — the same record the
+  // write path's placement guards evaluate.
+  const current = await prisma.userDepartmentPlacement.findUnique({ where: { userId } });
   return {
     departmentId: current?.departmentId ?? null,
-    source: current?.source ?? null,
-    locked: current ? current.primaryLockedById !== null : false,
+    source: current ? placementMembershipSource(current) : null,
+    locked: current ? current.lockedById !== null : false,
     role: current?.role ?? null,
     customRoleId: current?.customRoleId ?? null,
   };

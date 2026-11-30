@@ -21,6 +21,7 @@
  * Usage: npx tsx scripts/test-pending-ticket-visibility.ts
  * Requires a reachable DATABASE_URL — reports clearly and exits if unreachable.
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { DepartmentRole, MembershipSource, Role, AuthProvider } from "@prisma/client";
 import { buildPendingTicketListWhere } from "@/lib/services/department-scope-service";
@@ -86,7 +87,7 @@ async function main() {
     noAccessUser = await prisma.user.create({
       data: { email: `vis-noaccess-${RUN_ID}@kinsen.gr`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true },
     });
-    const membership = await prisma.departmentMembership.create({
+    const membership = await membershipFixture.create({
       data: { userId: managerUser.id, departmentId: deptA.id, role: DepartmentRole.DEPARTMENT_MANAGER, source: MembershipSource.MANUAL },
     });
     membershipIds.push(membership.id);

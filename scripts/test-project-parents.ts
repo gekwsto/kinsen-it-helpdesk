@@ -17,6 +17,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-project-parents.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
 (globalThis as any).React = React;
@@ -95,9 +96,9 @@ async function main() {
     const mkUser = async (s: string, role: any = Role.USER) => { const u = await prisma.user.create({ data: { email: `pp-${s}-${RUN_ID}@example.com`, name: `PP ${s}`, role, authProvider: AuthProvider.CREDENTIALS, passwordHash: "x", isActive: true } }); userIds.push(u.id); return u; };
     const admin = await mkUser("admin", Role.ADMIN);
     const pmA = await mkUser("pm-a"); // PROJECT_MANAGER in A only (project.edit)
-    await prisma.departmentMembership.create({ data: { userId: pmA.id, departmentId: deptA.id, role: DepartmentRole.PROJECT_MANAGER, source: MembershipSource.MANUAL, isActive: true } });
+    await membershipFixture.create({ data: { userId: pmA.id, departmentId: deptA.id, role: DepartmentRole.PROJECT_MANAGER, source: MembershipSource.MANUAL, isActive: true } });
     const viewerA = await mkUser("viewer-a"); // VIEWER in A (no project.edit)
-    await prisma.departmentMembership.create({ data: { userId: viewerA.id, departmentId: deptA.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL, isActive: true } });
+    await membershipFixture.create({ data: { userId: viewerA.id, departmentId: deptA.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL, isActive: true } });
 
     const mkRequest = async (deptId: string, t: string) => { const r = await prisma.projectRequest.create({ data: { title: `${TAG} ${t}`, description: "x", importance: 2, teamConcerned: "IT", expectedBenefits: "x", requesterId: admin.id, departmentId: deptId, status: ProjectRequestStatus.APPROVED } }); requestIds.push(r.id); return r; };
     const mkProject = async (deptId: string, t: string, fromRequest: boolean) => {
@@ -142,7 +143,7 @@ async function main() {
     customRoleKeys.push(deptRole.key);
     await prisma.rolePermission.create({ data: { roleKey: deptRole.key, permissionId: perm!.id } });
     const deptHolder = await mkUser("pp-dept");
-    await prisma.departmentMembership.create({ data: { userId: deptHolder.id, departmentId: deptA.id, role: DepartmentRole.VIEWER, customRoleId: deptRole.id, source: MembershipSource.MANUAL, isActive: true } });
+    await membershipFixture.create({ data: { userId: deptHolder.id, departmentId: deptA.id, role: DepartmentRole.VIEWER, customRoleId: deptRole.id, source: MembershipSource.MANUAL, isActive: true } });
     currentSession = { user: { id: ppManager.id, role: Role.USER, customRoleId: globalRole.id } };
     let gRes = await create(`${TAG} Granted Parent`);
     const granted: any = await gRes.json();

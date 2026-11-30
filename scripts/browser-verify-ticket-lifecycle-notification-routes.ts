@@ -23,6 +23,7 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-ticket-lifecycle-notification-routes.ts
  */
+import { membershipFixture } from "./membership-test-fixture";
 import { chromium, type Page } from "playwright";
 import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/prisma";
@@ -103,7 +104,7 @@ async function main() {
     actor = await prisma.user.create({
       data: { email: NOREPLY_EMAIL, name: "Lifecycle Route Test", role: Role.ADMIN, authProvider: AuthProvider.CREDENTIALS, passwordHash, isActive: true },
     });
-    await prisma.departmentMembership.create({
+    await membershipFixture.create({
       data: { userId: actor.id, departmentId: dept.id, role: DepartmentRole.DEPARTMENT_MANAGER, source: MembershipSource.MANUAL },
     });
 
