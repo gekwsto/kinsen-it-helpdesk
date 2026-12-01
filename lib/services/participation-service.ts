@@ -118,3 +118,39 @@ export async function resolveParticipants(scope: ParticipationScope): Promise<Pa
     .map((u) => ({ ...u, roles: [...roles.get(u.id)!] }))
     .sort((a, b) => (a.name ?? a.email).localeCompare(b.name ?? b.email, "el"));
 }
+
+export interface ParticipantUser {
+  id: string;
+  name: string | null;
+  email: string;
+  image: string | null;
+  isActive: boolean;
+}
+
+/**
+ * Distinct participant USERS of a scoped dataset — the SAME participation
+ * definition as resolveParticipants (Project owner / co-owners /
+ * responsible people of in-scope Projects; owner / assigned users of
+ * in-scope Activities; legacy `assignedUser` excluded), but evaluated
+ * set-based in the database: one User query with EXISTS semi-joins, instead
+ * of loading every scoped Project and Activity with its people into memory.
+ * No roles and no parent-project expansion — for option lists over large
+ * scopes (e.g. the Project Gantt "Participant" filter on All Departments).
+ * Includes inactive users (flagged), sorted like resolveParticipants.
+ */
+export async function listParticipantUsers(scope: Pick<ParticipationScope, "projectWhere" | "activityWhere">): Promise<ParticipantUser[]> {
+  const or: Prisma.UserWhereInput[] = [];
+  if (scope.projectWhere) {
+    or.push(
+      { ownedProjects: { some: scope.projectWhere } },
+      { projectOwnerships: { some: scope.projectWhere } },
+      { responsibleForProjects: { some: scope.projectWhere } }
+    );
+  }
+  if (scope.activityWhere) {
+    or.push({ ownedActivities: { some: scope.activityWhere } }, { activityAssignments: { some: scope.activityWhere } });
+  }
+  if (or.length === 0) return [];
+  const users = await prisma.user.findMany({ where: { OR: or }, select: { id: true, name: true, email: true, image: true, isActive: true } });
+  return users.sort((a, b) => (a.name ?? a.email).localeCompare(b.name ?? b.email, "el"));
+}

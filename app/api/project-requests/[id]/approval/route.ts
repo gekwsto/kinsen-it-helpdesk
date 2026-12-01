@@ -49,6 +49,11 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
             apiError("invalid_assessment", "Business Assessment must be at most 5000 characters.", { field: "businessAssessment" }),
             { status: 422 }
           );
+        case "administrative_override_required":
+          // A global ADMIN with no ordinary approval grant for this
+          // department: the decision must be an explicit, reasoned
+          // Administrative Override (POST .../admin, "override_final").
+          return forbiddenResponse("You have no ordinary approval right for this department — use Administrative Override (with a reason) from the request's Administration panel.");
         default:
           return internalErrorResponse();
       }

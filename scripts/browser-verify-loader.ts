@@ -84,12 +84,14 @@ async function clickSidebarLink(page: Page, opts: { parentLabel?: string; href: 
 
 async function login(page: Page, email: string, password: string) {
   await page.goto(`${BASE_URL}/login`);
+  await page.locator('form[data-hydrated="true"]').waitFor({ timeout: 60000 });
   await page.fill("#credentials-email", email);
   await page.fill("#credentials-password", password);
   await Promise.all([
     page.waitForURL((url) => !url.pathname.includes("/login"), { timeout: 15000 }),
     page.click('button:has-text("Sign in as Admin")'),
   ]);
+  await waitForAppReady(page);
 }
 
 const OVERLAY_SELECTOR = '[role="status"][aria-live="polite"]';
@@ -102,6 +104,37 @@ async function overlayIsVisible(page: Page): Promise<boolean> {
   const el = page.locator(OVERLAY_SELECTOR).first();
   const hidden = await el.getAttribute("aria-hidden");
   return hidden === "false";
+}
+
+/**
+ * Deterministic application readiness — replaces waitForLoadState("networkidle"),
+ * which never settles: the app keeps a persistent realtime connection open.
+ * Ready = the document finished loading AND the NavigationLoader has
+ * installed its navigation listeners (data-nav-loader-ready, set by its own
+ * effect) — before that, a click-driven navigation can't be observed at all.
+ */
+async function waitForAppReady(page: Page) {
+  await page.waitForFunction(
+    (sel) => document.readyState === "complete" && document.querySelector(sel)?.getAttribute("data-nav-loader-ready") === "true",
+    OVERLAY_SELECTOR,
+    { timeout: 30000 }
+  );
+}
+
+/**
+ * The overlay is hidden once the navigation has settled. page.waitForURL()
+ * resolves at Next's history pushState, which runs in an insertion effect
+ * BEFORE the loader's own commit effect hides it — so an immediate read could
+ * catch the last frame. Wait (bounded) for it to settle: a genuinely stuck
+ * loader is only ever cleared by the 15s safety timeout, far beyond this bound,
+ * so it still fails.
+ */
+const OVERLAY_SETTLE_MS = 2000;
+async function overlaySettlesHidden(page: Page): Promise<boolean> {
+  return page
+    .waitForFunction((sel) => document.querySelector(sel)?.getAttribute("aria-hidden") === "true", OVERLAY_SELECTOR, { timeout: OVERLAY_SETTLE_MS })
+    .then(() => true)
+    .catch(() => false);
 }
 
 async function main() {
@@ -124,7 +157,7 @@ async function main() {
 
     console.log("\nTesting overlay is present exactly once in the DOM (no double loader)...\n");
     check("Exactly one loader overlay element exists in the DOM", (await overlayCount(page)) === 1);
-    check("Overlay is hidden (aria-hidden=true) at rest, right after initial load", !(await overlayIsVisible(page)));
+    check("Overlay is hidden (aria-hidden=true) at rest, right after initial load", (await overlaySettlesHidden(page)));
 
     console.log("\nNo hydration errors on initial load...\n");
     const hydrationErrors = consoleErrors.filter((e) => /hydrat/i.test(e));
@@ -134,28 +167,28 @@ async function main() {
     console.log("\nNavigation from the sidebar...\n");
     await clickSidebarLink(page, { parentLabel: "Projects", href: "/projects" });
     check("Sidebar navigation landed on /projects", page.url().endsWith("/projects"));
-    check("Overlay hidden again after the navigation settles (no stuck loader)", !(await overlayIsVisible(page)));
+    check("Overlay hidden again after the navigation settles (no stuck loader)", (await overlaySettlesHidden(page)));
     check("Still exactly one overlay element (no duplicate got created)", (await overlayCount(page)) === 1);
 
     // ── In-page link navigation ──
     console.log("\nNavigation from an in-page link (a second sidebar-driven navigation to a different target)...\n");
     await clickSidebarLink(page, { parentLabel: "Tickets", href: "/tickets" });
     check("In-page/sidebar link navigation landed on /tickets", page.url().endsWith("/tickets"));
-    check("Overlay hidden after settling", !(await overlayIsVisible(page)));
+    check("Overlay hidden after settling", (await overlaySettlesHidden(page)));
 
     // ── Browser back/forward ──
     console.log("\nBrowser back/forward...\n");
     await Promise.all([page.waitForURL((url) => url.pathname === "/projects", { timeout: 10000 }), page.goBack()]);
     check("Back navigation landed on /projects", page.url().endsWith("/projects"));
-    check("Overlay hidden after back navigation settles", !(await overlayIsVisible(page)));
+    check("Overlay hidden after back navigation settles", (await overlaySettlesHidden(page)));
     await Promise.all([page.waitForURL((url) => url.pathname === "/tickets", { timeout: 10000 }), page.goForward()]);
     check("Forward navigation landed on /tickets", page.url().endsWith("/tickets"));
-    check("Overlay hidden after forward navigation settles", !(await overlayIsVisible(page)));
+    check("Overlay hidden after forward navigation settles", (await overlaySettlesHidden(page)));
 
     // ── Very fast successive clicks ──
     console.log("\nVery fast successive navigation clicks (projects -> my-activities -> tickets, no waiting between)...\n");
     await page.goto(`${BASE_URL}/dashboard`);
-    await page.waitForLoadState("networkidle");
+    await waitForAppReady(page);
     // Pre-expand all three sections once (a real click cycle each, but not
     // part of the timed burst below) so their child links are immediately
     // clickable without an expand-click interleaved into the rapid burst.
@@ -176,29 +209,29 @@ async function main() {
     await burstSettled;
     await page.waitForTimeout(300); // let any deferred show-timer from the superseded clicks resolve, if it incorrectly would
     check("After a burst of rapid clicks, the app landed on the LAST clicked destination (/tickets)", page.url().endsWith("/tickets"));
-    check("Overlay is hidden after the burst settles (no stale click left it stuck visible)", !(await overlayIsVisible(page)));
+    check("Overlay is hidden after the burst settles (no stale click left it stuck visible)", (await overlaySettlesHidden(page)));
     check("Still exactly one overlay element after the burst", (await overlayCount(page)) === 1);
 
     // ── Query-parameter-only change within the same route ──
     console.log("\nQuery-parameter change within the same route (Dashboard Tickets/Projects tab)...\n");
     await page.goto(`${BASE_URL}/dashboard`);
-    await page.waitForLoadState("networkidle");
+    await waitForAppReady(page);
     await Promise.all([
       page.waitForURL((url) => url.search.includes("tab=projects"), { timeout: 10000 }),
       page.locator('[role="group"][aria-label="Dashboard"] button:has-text("Projects")').click(),
     ]);
     check("Query-param-only tab swap landed on ?tab=projects", page.url().includes("tab=projects"));
-    check("Overlay hidden after the query-param swap settles", !(await overlayIsVisible(page)));
+    check("Overlay hidden after the query-param swap settles", (await overlaySettlesHidden(page)));
 
     // ── Re-navigating to the SAME route (click the already-active sidebar item) ──
     console.log("\nNavigating to the SAME route twice in a row (nothing to wait for)...\n");
     await page.goto(`${BASE_URL}/projects`);
-    await page.waitForLoadState("networkidle");
+    await waitForAppReady(page);
     await clickSidebarLink(page, { parentLabel: "Projects", href: "/projects" }).catch(() => {
       // Expected: re-navigating to the identical route never changes the URL, so waitForURL inside the helper legitimately times out — that IS the scenario under test.
     });
     await page.waitForTimeout(400); // longer than the show-delay — if this were going to get stuck, it would show by now
-    check("Re-clicking the current route never leaves the overlay stuck visible", !(await overlayIsVisible(page)));
+    check("Re-clicking the current route never leaves the overlay stuck visible", (await overlaySettlesHidden(page)));
 
     // ── Redirect due to permissions (non-admin user hitting an admin-only page) ──
     console.log("\nRedirect due to permissions (USER role visiting an ADMIN-only page)...\n");
@@ -209,7 +242,7 @@ async function main() {
     attachCapture(userPage, userConsoleErrors, userFailedRequests);
     await login(userPage, USER_EMAIL, USER_PASSWORD);
     await userPage.goto(`${BASE_URL}/dashboard`);
-    await userPage.waitForLoadState("networkidle");
+    await waitForAppReady(userPage);
     // The "Administration" sidebar section is ADMIN-only, so a USER role
     // has no clickable Link to /admin/users at all — there is no real <a>
     // in the DOM to click (confirmed: window.history.pushState alone does
@@ -222,9 +255,9 @@ async function main() {
     // path, which the other scenarios above already cover thoroughly with
     // real <Link> clicks.
     await userPage.goto(`${BASE_URL}/admin/users`);
-    await userPage.waitForLoadState("networkidle");
+    await waitForAppReady(userPage);
     check("A permission-gated request for /admin/users redirected the USER role away from it", !userPage.url().includes("/admin/users"));
-    check("Overlay initializes clean (not stuck) on the page the redirect landed on", !(await overlayIsVisible(userPage)));
+    check("Overlay initializes clean (not stuck) on the page the redirect landed on", (await overlaySettlesHidden(userPage)));
     check("No console errors during the permission-redirect flow", userConsoleErrors.length === 0);
 
     // Now prove the loader itself (not just the redirect) behaves via a
@@ -238,7 +271,7 @@ async function main() {
       userPage.locator('nav a[href="/tickets/assigned-to-me"]').first().click(),
     ]);
     check("The USER role can still perform a normal client-side navigation after the earlier redirect", userPage.url().endsWith("/tickets/assigned-to-me"));
-    check("Overlay hidden after that navigation settles", !(await overlayIsVisible(userPage)));
+    check("Overlay hidden after that navigation settles", (await overlaySettlesHidden(userPage)));
     await userContext.close();
 
     // ── Slow page (artificial network delay on the RSC fetch) ──
@@ -248,7 +281,7 @@ async function main() {
     // "Projects" must be explicitly re-expanded here rather than assumed
     // still-expanded from an earlier step in this script.
     await page.goto(`${BASE_URL}/dashboard`);
-    await page.waitForLoadState("networkidle");
+    await waitForAppReady(page);
     await page.locator("nav button", { hasText: "Projects" }).first().click();
     await page.locator('nav a[href="/projects/gantt"]').first().waitFor({ state: "visible", timeout: 5000 });
 
@@ -274,14 +307,14 @@ async function main() {
     await slowNavSettled;
     const slowNavSettleTime = Date.now();
     check("Slow navigation landed on /projects/gantt", page.url().endsWith("/projects/gantt"));
-    check("Overlay hides again once the slow page has actually rendered", !(await overlayIsVisible(page)));
+    check("Overlay hides again once the slow page has actually rendered", (await overlaySettlesHidden(page)));
     await context.unroute("**/projects/gantt*");
     console.log(`   (slow nav total time: ${slowNavSettleTime - slowNavClickTime}ms — includes the injected 600ms delay)`);
 
     // ── Fast/cached page — loader must NOT become visible, no artificial delay ──
     console.log("\nNavigation to a fast page — loader must NOT become visible, no artificial delay after render...\n");
     await page.goto(`${BASE_URL}/dashboard`);
-    await page.waitForLoadState("networkidle");
+    await waitForAppReady(page);
     const fastClickTime = Date.now();
     await page.locator('nav a[href="/goals"]').first().click();
     await page.waitForURL((url) => url.pathname === "/goals", { timeout: 5000 });
@@ -293,7 +326,7 @@ async function main() {
     // ── Failed/aborted navigation request doesn't corrupt future navigations ──
     console.log("\nFailed/aborted navigation request — must not corrupt subsequent navigations...\n");
     await page.goto(`${BASE_URL}/dashboard`);
-    await page.waitForLoadState("networkidle");
+    await waitForAppReady(page);
     let abortedOnce = false;
     await context.route("**/tickets*", async (route) => {
       if (!abortedOnce) {
@@ -314,36 +347,46 @@ async function main() {
       page.locator('nav a[href="/dashboard"]').first().click(),
     ]);
     check("A navigation right after a failed/aborted one still resolves correctly", page.url().endsWith("/dashboard") || page.url() === `${BASE_URL}/`);
-    check("Overlay is hidden after recovering from the failed navigation", !(await overlayIsVisible(page)));
+    check("Overlay is hidden after recovering from the failed navigation", (await overlaySettlesHidden(page)));
 
     // ── Refresh ──
     console.log("\nRefresh (hard reload)...\n");
     await page.reload();
-    await page.waitForLoadState("networkidle");
-    check("Overlay is not stuck visible immediately after a hard reload", !(await overlayIsVisible(page)));
+    await waitForAppReady(page);
+    check("Overlay is not stuck visible immediately after a hard reload", (await overlaySettlesHidden(page)));
 
     // ── Mobile viewport ──
     console.log("\nMobile viewport...\n");
     await page.setViewportSize({ width: 375, height: 812 });
     await page.goto(`${BASE_URL}/dashboard`);
-    await page.waitForLoadState("networkidle");
-    await clickSidebarLink(page, { parentLabel: "Projects", href: "/projects" });
-    await page.waitForLoadState("networkidle");
+    await waitForAppReady(page);
+    // Below md the sidebar is a Sheet opened from the top bar's menu button
+    // (the desktop <nav> is hidden), so navigate the way a phone user does.
+    await page.getByRole("button", { name: "Open navigation menu" }).click();
+    const sheet = page.getByRole("dialog");
+    await sheet.waitFor({ timeout: 10000 });
+    const mobileProjectsLink = sheet.locator('a[href="/projects"]').first();
+    if (!(await mobileProjectsLink.isVisible().catch(() => false))) {
+      await sheet.locator("button", { hasText: "Projects" }).first().click();
+      await mobileProjectsLink.waitFor({ state: "visible", timeout: 5000 });
+    }
+    await Promise.all([page.waitForURL((url) => url.pathname === "/projects", { timeout: 15000 }), mobileProjectsLink.click()]);
+    await waitForAppReady(page);
     check("Navigation works correctly at mobile viewport width", page.url().endsWith("/projects"));
-    check("Overlay hidden after mobile navigation settles", !(await overlayIsVisible(page)));
+    check("Overlay hidden after mobile navigation settles", (await overlaySettlesHidden(page)));
     await page.setViewportSize({ width: 1440, height: 900 });
 
     // ── kinsen_vertical.webp asset check ──
     console.log("\nkinsen_vertical.webp asset requests...\n");
     // Force the slow-page scenario once more so the image is guaranteed to have rendered at least once.
     await page.goto(`${BASE_URL}/dashboard`);
-    await page.waitForLoadState("networkidle");
+    await waitForAppReady(page);
     await context.route("**/tickets*", async (route) => {
       await new Promise((r) => setTimeout(r, 500));
       await route.continue();
     });
     await clickSidebarLink(page, { parentLabel: "Tickets", href: "/tickets" });
-    await page.waitForLoadState("networkidle");
+    await waitForAppReady(page);
     await context.unroute("**/tickets*");
     check("At least one request for kinsen_vertical.webp was made once the loader actually rendered", webpRequests.length > 0);
     check("Every kinsen_vertical.webp request succeeded (2xx/3xx, no 404s)", webpRequests.every((r) => r.status < 400));
@@ -351,7 +394,7 @@ async function main() {
     // ── Number inputs ──
     console.log("\nNumber input spinner removal (goals/new)...\n");
     await page.goto(`${BASE_URL}/goals/new`);
-    await page.waitForLoadState("networkidle");
+    await waitForAppReady(page);
     const numberInputs = page.locator('input[type="number"]');
     const numberInputCount = await numberInputs.count();
     check("The goals/new page has real type=number inputs to test", numberInputCount > 0);

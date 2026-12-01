@@ -22,7 +22,7 @@
  *
  * Usage: npx tsx scripts/test-navigation-loader.ts
  */
-import { resolveTargetUrl, isSameRouteNavigation, createTokenGuard, shouldTreatClickAsNavigation } from "@/lib/navigation-loader";
+import { resolveTargetUrl, isSameRouteNavigation, createTokenGuard, shouldTreatClickAsNavigation, withInPageNavigation, isInPageNavigation } from "@/lib/navigation-loader";
 
 let passed = 0;
 let failed = 0;
@@ -115,6 +115,18 @@ check("A target=\"_blank\" link is NOT treated as navigation", !shouldTreatClick
 check("A target=\"_self\" link (explicit, same as default) IS still treated as navigation", shouldTreatClickAsNavigation({ ...plainClick, targetAttr: "_self" }));
 check("A download link is NOT treated as navigation", !shouldTreatClickAsNavigation({ ...plainClick, hasDownloadAttr: true }));
 check("A cross-origin link is NOT treated as navigation (real navigation, but a hard leave-the-app one, not a client transition)", !shouldTreatClickAsNavigation({ ...plainClick, isSameOrigin: false }));
+
+// ─── withInPageNavigation / isInPageNavigation ───
+check("Outside withInPageNavigation, navigations are global (loader applies)", !isInPageNavigation());
+let seenInside = false;
+const ret = withInPageNavigation(() => { seenInside = isInPageNavigation(); return 42; });
+check("Inside withInPageNavigation the (synchronous) push sees an in-page navigation, and the callback's value is returned", seenInside && ret === 42);
+check("...and the flag is cleared right after", !isInPageNavigation());
+let nestedOk = false;
+withInPageNavigation(() => withInPageNavigation(() => { nestedOk = isInPageNavigation(); }));
+check("Nesting is safe (depth counter) and fully unwinds", nestedOk && !isInPageNavigation());
+try { withInPageNavigation(() => { throw new Error("boom"); }); } catch { /* expected */ }
+check("A throwing callback never leaves the flag stuck on (later navigations still show the global loader)", !isInPageNavigation());
 
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed > 0 ? 1 : 0);

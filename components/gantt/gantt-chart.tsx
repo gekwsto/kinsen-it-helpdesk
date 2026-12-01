@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useMemo, useRef, useEffect, useLayoutEffect, Fragment } from "react";
+import { useHydrated } from "@/hooks/use-hydrated";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
@@ -84,6 +85,30 @@ const UNSCHEDULED_H = 32;
  * always reachable without scrolling the page to the chart's bottom.
  */
 const CHART_MAX_H = "max(24rem, calc(100dvh - 15rem))";
+/**
+ * Row windowing. Every Project / Activity row used to be mounted, so a
+ * multi-department Gantt (thousands of rows, ~14 DOM nodes each) put
+ * ~200k nodes in the page and every filter navigation re-rendered all of
+ * them — multi-second main-thread blocks ("buffering"). Above this many
+ * rows only the rows in (and near) the viewport are mounted; rows have a
+ * fixed height, so positions stay exact (header, sticky panel, dependency
+ * arrows, body stripes and total height are unchanged). Small charts render
+ * every row exactly as before.
+ */
+const ROW_WINDOW_THRESHOLD = 150;
+/** Extra rows mounted above and below the viewport while windowing. */
+const ROW_WINDOW_OVERSCAN = 12;
+
+type UnscheduledRowItem = {
+  id: string; title: string; href: string; status: string;
+  statusColor?: string;
+  priority?: string | null; isGroup: boolean; isMilestone: boolean;
+};
+type FlatRow =
+  | { key: string; kind: "group"; group: GanttGroup }
+  | { key: string; kind: "child"; group: GanttGroup; child: GanttItem }
+  | { key: string; kind: "unscheduled-header" }
+  | { key: string; kind: "unscheduled"; item: UnscheduledRowItem };
 
 // STATUS_DOT was identical to STATUS_BAR (same values) — uses STATUS_BAR
 // directly below instead of keeping a second copy.
@@ -324,6 +349,7 @@ export function GanttChart({ groups, canEdit = false, dependencies, priorityOpti
   const [inlinePriorityFilter, setPriorityFilter] = useState("ALL");
   const priorityFilter = externalFilters ? (externalPriorityFilter || "ALL") : inlinePriorityFilter;
   const scrollRef = useRef<HTMLDivElement>(null);
+  const hydrated = useHydrated();
 
   // ── Split panel: bounded left Project/Activity panel + flexible timeline ──
   // The left panel's width is explicit state (never content-derived — see
@@ -429,13 +455,8 @@ export function GanttChart({ groups, canEdit = false, dependencies, priorityOpti
 
   // ── Separate scheduled / unscheduled ──────────────────────────────────────
   const { scheduledGroups, unscheduledItems } = useMemo(() => {
-    type UItem = {
-      id: string; title: string; href: string; status: string;
-      statusColor?: string;
-      priority?: string | null; isGroup: boolean; isMilestone: boolean;
-    };
     const scheduled: GanttGroup[] = [];
-    const unscheduled: UItem[]    = [];
+    const unscheduled: UnscheduledRowItem[] = [];
 
     for (const g of filteredGroups) {
       const scheduledKids   = g.children.filter((c) => c.startDate && c.endDate);
@@ -689,6 +710,84 @@ export function GanttChart({ groups, canEdit = false, dependencies, priorityOpti
     if (unscheduledItems.length > 0) rows += unscheduledItems.length;
     return HEADER_H + rows * ROW_H + (unscheduledItems.length > 0 ? UNSCHEDULED_H : 0);
   }, [scheduledGroups, collapsed, unscheduledItems]);
+
+  // ── Flat row list + windowing (see ROW_WINDOW_THRESHOLD) ─────────────────
+  // Same order as the rendered chart: each scheduled Project, its expanded
+  // children, then the Unscheduled header and items. `tops` are offsets
+  // from the top of the body (just below the sticky header).
+  const { flatRows, rowTops } = useMemo(() => {
+    const rows: FlatRow[] = [];
+    for (const g of scheduledGroups) {
+      rows.push({ key: g.id, kind: "group", group: g });
+      if (!collapsed.has(g.id)) for (const c of g.children) rows.push({ key: c.id, kind: "child", group: g, child: c });
+    }
+    if (unscheduledItems.length > 0) {
+      rows.push({ key: "u-header", kind: "unscheduled-header" });
+      for (const it of unscheduledItems) rows.push({ key: `u-${it.id}`, kind: "unscheduled", item: it });
+    }
+    const tops: number[] = [];
+    let y = 0;
+    for (const r of rows) {
+      tops.push(y);
+      y += r.kind === "unscheduled-header" ? UNSCHEDULED_H : ROW_H;
+    }
+    tops.push(y); // sentinel: total body height
+    return { flatRows: rows, rowTops: tops };
+  }, [scheduledGroups, collapsed, unscheduledItems]);
+  const windowed = flatRows.length > ROW_WINDOW_THRESHOLD;
+  const [rowRange, setRowRange] = useState<{ start: number; end: number }>({ start: 0, end: Math.min(flatRows.length, 60) });
+  useEffect(() => {
+    if (!windowed) return;
+    const el = scrollRef.current;
+    if (!el) return;
+    let frame = 0;
+    const firstAtOrAfter = (y: number) => {
+      // First row whose bottom is below y (binary search over rowTops).
+      let lo = 0, hi = flatRows.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (rowTops[mid + 1] <= y) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo;
+    };
+    const update = () => {
+      frame = 0;
+      const viewTop = el.scrollTop; // body coords: the sticky header covers the first HEADER_H px
+      const viewBottom = el.scrollTop + el.clientHeight;
+      const start = Math.max(0, firstAtOrAfter(viewTop) - ROW_WINDOW_OVERSCAN);
+      const end = Math.min(flatRows.length, firstAtOrAfter(viewBottom) + 1 + ROW_WINDOW_OVERSCAN);
+      setRowRange((prev) => (prev.start === start && prev.end === end ? prev : { start, end }));
+    };
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(update);
+    };
+    update();
+    el.addEventListener("scroll", schedule, { passive: true });
+    const ro = new ResizeObserver(schedule);
+    ro.observe(el);
+    return () => {
+      el.removeEventListener("scroll", schedule);
+      ro.disconnect();
+      if (frame) cancelAnimationFrame(frame);
+    };
+  }, [windowed, flatRows, rowTops]);
+  const rowWindow = useMemo(() => {
+    if (!windowed) return { rows: flatRows, topPad: 0, bottomPad: 0 };
+    const start = Math.min(rowRange.start, flatRows.length);
+    const end = Math.min(Math.max(rowRange.end, start), flatRows.length);
+    const rows = flatRows.slice(start, end);
+    // A row being dragged is never unmounted mid-gesture (that would drop
+    // its pointer capture), even if it scrolled out of the window.
+    const dragId = dragRef.current?.id;
+    if (dragId && !rows.some((r) => (r.kind === "group" && r.group.id === dragId) || (r.kind === "child" && r.child.id === dragId))) {
+      // Rendered outside the window's spacer math; it keeps its exact
+      // position because it is placed absolutely at its own offset.
+      const idx = flatRows.findIndex((r) => (r.kind === "group" && r.group.id === dragId) || (r.kind === "child" && r.child.id === dragId));
+      if (idx >= 0) return { rows, topPad: rowTops[start], bottomPad: rowTops[flatRows.length] - rowTops[end], pinned: { row: flatRows[idx], top: HEADER_H + rowTops[idx] } };
+    }
+    return { rows, topPad: rowTops[start], bottomPad: rowTops[flatRows.length] - rowTops[end] };
+  }, [windowed, flatRows, rowTops, rowRange]);
 
   const dependencyArrows = useMemo(() => {
     if (!dependencies?.length) return [];
@@ -1096,6 +1195,154 @@ export function GanttChart({ groups, canEdit = false, dependencies, priorityOpti
   }
 
   // ── Render ────────────────────────────────────────────────────────────────
+
+  // ── Row rendering (one flat row list; see flatRows / rowWindow) ──
+  // The JSX below is the chart's row markup, unchanged — only lifted into
+  // per-kind helpers so the full and the windowed paths render identically.
+  const renderGroupRow = (group: GanttGroup) => {
+    const isCollapsed = collapsed.has(group.id);
+    return (
+                        <div className="flex" style={{ height: ROW_H }} data-gantt-row={group.id} data-gantt-row-kind="project">
+                          <div
+                            className="sticky left-0 z-20 flex-none bg-muted border-r overflow-hidden"
+                            style={{ width: "var(--gantt-left)" }}
+                            data-gantt-cell="left"
+                          >
+                            <div className="flex items-center gap-1.5 px-2 h-full min-w-0">
+                              <button onClick={() => toggleCollapse(group.id)} className="flex-shrink-0 text-muted-foreground hover:text-foreground transition-colors" aria-label={isCollapsed ? "Expand" : "Collapse"}>
+                                {isCollapsed ? <ChevronRight className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                              </button>
+                              <span className={cn("h-2 w-2 rounded-full flex-shrink-0", !group.statusColor && (STATUS_BAR[group.status] ?? "bg-slate-400"))} style={group.statusColor ? { backgroundColor: group.statusColor } : undefined} />
+                              {group.ownerImage !== undefined && (
+                                <Avatar className="h-5 w-5 flex-shrink-0">
+                                  <AvatarImage src={group.ownerImage ?? undefined} />
+                                  <AvatarFallback className="text-[9px]">{getInitials(group.ownerName)}</AvatarFallback>
+                                </Avatar>
+                              )}
+                              <Link href={group.href} title={group.title} className="min-w-0 font-semibold text-xs truncate hover:text-primary transition-colors">
+                                {group.title}
+                              </Link>
+                              {group.overdue && (
+                                <AlertTriangle className="h-3 w-3 text-red-600 dark:text-red-400 flex-shrink-0" aria-label="Overdue" />
+                              )}
+                              {group.progress > 0 && (
+                                <span className="text-[10px] text-muted-foreground flex-shrink-0 ml-auto">{group.progress}%</span>
+                              )}
+                            </div>
+                          </div>
+                          <div className="relative flex-none" style={{ width: totalWidth, height: ROW_H }} data-gantt-cell="timeline">
+                            {/* Called as a function, NOT mounted as <Bar/>: Bar is
+                                declared inside GanttChart, so as a component its
+                                identity changed every render and React re-mounted
+                                the bar — a refresh landing mid-drag then lost the
+                                pointer capture. As a call, the returned elements
+                                keep a stable identity across re-renders. */}
+                            {Bar({
+                              item: { id: group.id, title: group.title, status: group.status, statusLabel: group.statusLabel, statusColor: group.statusColor, startDate: group.startDate, endDate: group.endDate, progress: group.progress, href: group.href, ownerName: group.ownerName, ownerImage: group.ownerImage, overdue: group.overdue, facilitiesStartLabel: group.facilitiesStartLabel, facilitiesEndLabel: group.facilitiesEndLabel },
+                              barH: 24,
+                              isGroup: true,
+                            })}
+                          </div>
+                        </div>
+    );
+  };
+  const renderChildRow = (group: GanttGroup, child: GanttItem) => {
+                          const extendsPastProject = !!(child.endDate && group.endDate && new Date(child.endDate) > new Date(group.endDate));
+                          return (
+                            <div key={child.id} className="flex hover:bg-muted/5 transition-colors" style={{ height: ROW_H }} data-gantt-row={child.id} data-gantt-row-kind={child.type}>
+                              <div
+                                className="sticky left-0 z-20 flex-none bg-background border-r overflow-hidden"
+                                style={{ width: "var(--gantt-left)" }}
+                                data-gantt-cell="left"
+                              >
+                                <div className={cn("flex items-center gap-1.5 pr-2 h-full min-w-0", compactPanel ? "pl-5" : "pl-8")}>
+                                  {child.type === "milestone" ? (
+                                    <div className={cn("h-2 w-2 flex-shrink-0 rotate-45", !child.statusColor && (STATUS_BAR[child.status] ?? "bg-slate-400"))} style={child.statusColor ? { backgroundColor: child.statusColor } : undefined} />
+                                  ) : (
+                                    <span className={cn("h-1.5 w-1.5 rounded-full flex-shrink-0", !child.statusColor && (STATUS_BAR[child.status] ?? "bg-slate-400"))} style={child.statusColor ? { backgroundColor: child.statusColor } : undefined} />
+                                  )}
+                                  {child.type !== "milestone" && child.assigneeImage !== undefined && (
+                                    <Avatar className="h-4 w-4 flex-shrink-0">
+                                      <AvatarImage src={child.assigneeImage ?? undefined} />
+                                      <AvatarFallback className="text-[8px]">{getInitials(child.assigneeName)}</AvatarFallback>
+                                    </Avatar>
+                                  )}
+                                  <Link href={child.href} title={child.title} className="min-w-0 text-xs truncate hover:text-primary transition-colors">
+                                    {child.title}
+                                  </Link>
+                                  {child.overdue && (
+                                    <AlertTriangle className="h-3 w-3 text-red-600 dark:text-red-400 flex-shrink-0" aria-label="Overdue" />
+                                  )}
+                                  {extendsPastProject && (
+                                    <CalendarClock
+                                      className="h-3 w-3 text-amber-600 dark:text-amber-400 flex-shrink-0"
+                                      aria-label="Ends after project end date"
+                                    >
+                                      <title>Ends after project end date</title>
+                                    </CalendarClock>
+                                  )}
+                                  {!compactPanel && child.type === "milestone" && (
+                                    <span className="text-[9px] px-1 py-0.5 rounded font-medium flex-shrink-0 ml-auto bg-violet-50 text-violet-700 border border-violet-200">
+                                      M
+                                    </span>
+                                  )}
+                                  {!compactPanel && child.type !== "milestone" && child.priority && PRIORITY_CLS[child.priority] && (
+                                    <span className={cn("text-[9px] px-1 py-0.5 rounded font-medium flex-shrink-0 ml-auto", PRIORITY_CLS[child.priority])}>
+                                      {child.priority}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                              <div className="relative flex-none" style={{ width: totalWidth, height: ROW_H }} data-gantt-cell="timeline">
+                                {child.type === "milestone"
+                                  ? MilestoneMarker({ item: { ...child, extendsPastProject } })
+                                  : Bar({ item: { ...child, extendsPastProject }, barH: 16, isGroup: false })
+                                }
+                              </div>
+                            </div>
+                          );
+  };
+  const renderUnscheduledHeader = () => (
+                      <div className="bg-muted/40 border-y" style={{ height: UNSCHEDULED_H }}>
+                        <div className="sticky left-0 inline-flex h-full items-center px-4">
+                          <span className="text-xs font-medium text-muted-foreground whitespace-nowrap">
+                            Unscheduled — {unscheduledItems.length} item{unscheduledItems.length !== 1 ? "s" : ""} without {isExpectedMode ? "Expected dates" : "dates"}
+                          </span>
+                        </div>
+                      </div>
+  );
+  const renderUnscheduledRow = (item: UnscheduledRowItem) => (
+                        <div key={`u-${item.id}`} className="flex hover:bg-muted/5" style={{ height: ROW_H }} data-gantt-row={item.id} data-gantt-row-kind="unscheduled">
+                          <div
+                            className="sticky left-0 z-20 flex-none bg-background border-r overflow-hidden"
+                            style={{ width: "var(--gantt-left)" }}
+                            data-gantt-cell="left"
+                          >
+                            <div className={cn("flex items-center gap-1.5 h-full min-w-0", item.isGroup ? "px-7" : "pl-8 pr-2")}>
+                              {item.isMilestone ? (
+                                <div className={cn("h-2 w-2 flex-shrink-0 rotate-45", !item.statusColor && (STATUS_BAR[item.status] ?? "bg-slate-400"))} style={item.statusColor ? { backgroundColor: item.statusColor } : undefined} />
+                              ) : (
+                                <span className={cn("rounded-full flex-shrink-0", item.isGroup ? "h-2 w-2" : "h-1.5 w-1.5", !item.statusColor && (STATUS_BAR[item.status] ?? "bg-slate-400"))} style={item.statusColor ? { backgroundColor: item.statusColor } : undefined} />
+                              )}
+                              <Link href={item.href} title={item.title} className={cn("min-w-0 truncate hover:text-primary transition-colors text-muted-foreground/70", item.isGroup ? "text-xs font-semibold" : "text-xs")}>
+                                {item.title}
+                              </Link>
+                            </div>
+                          </div>
+                          <div className="relative flex-none" style={{ width: totalWidth, height: ROW_H }} data-gantt-cell="timeline">
+                            <div className="flex h-full items-center pl-3">
+                              <span className="text-[11px] text-muted-foreground/50 italic select-none whitespace-nowrap">{isExpectedMode ? "No Expected dates set" : "No dates set"}</span>
+                            </div>
+                          </div>
+                        </div>
+  );
+  const renderFlatRow = (row: FlatRow) => {
+    if (row.kind === "group") return <Fragment key={row.key}>{renderGroupRow(row.group)}</Fragment>;
+    if (row.kind === "child") return <Fragment key={row.key}>{renderChildRow(row.group, row.child)}</Fragment>;
+    if (row.kind === "unscheduled-header") return <Fragment key={row.key}>{renderUnscheduledHeader()}</Fragment>;
+    return <Fragment key={row.key}>{renderUnscheduledRow(row.item)}</Fragment>;
+  };
+
   return (
     <TooltipProvider delayDuration={200}>
       <div className="space-y-3 min-w-0">
@@ -1191,6 +1438,7 @@ export function GanttChart({ groups, canEdit = false, dependencies, priorityOpti
         <div
           ref={chartRef}
           data-testid="gantt-chart"
+          data-hydrated={hydrated ? "true" : undefined}
           className="relative min-w-0 rounded-lg border bg-background overflow-hidden [container-type:inline-size]"
           style={{ ["--gantt-left" as string]: leftPanelCss } as React.CSSProperties}
         >
@@ -1259,155 +1507,13 @@ export function GanttChart({ groups, canEdit = false, dependencies, priorityOpti
                     {showToday && <div className="absolute inset-y-0 w-0.5 bg-red-500/70 z-10" style={{ left: todayPx }} />}
                   </div>
 
-                  {scheduledGroups.map((group) => {
-                    const isCollapsed = collapsed.has(group.id);
-                    return (
-                      <Fragment key={group.id}>
-                        {/* Group row */}
-                        <div className="flex" style={{ height: ROW_H }} data-gantt-row={group.id} data-gantt-row-kind="project">
-                          <div
-                            className="sticky left-0 z-20 flex-none bg-muted border-r overflow-hidden"
-                            style={{ width: "var(--gantt-left)" }}
-                            data-gantt-cell="left"
-                          >
-                            <div className="flex items-center gap-1.5 px-2 h-full min-w-0">
-                              <button onClick={() => toggleCollapse(group.id)} className="flex-shrink-0 text-muted-foreground hover:text-foreground transition-colors" aria-label={isCollapsed ? "Expand" : "Collapse"}>
-                                {isCollapsed ? <ChevronRight className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-                              </button>
-                              <span className={cn("h-2 w-2 rounded-full flex-shrink-0", !group.statusColor && (STATUS_BAR[group.status] ?? "bg-slate-400"))} style={group.statusColor ? { backgroundColor: group.statusColor } : undefined} />
-                              {group.ownerImage !== undefined && (
-                                <Avatar className="h-5 w-5 flex-shrink-0">
-                                  <AvatarImage src={group.ownerImage ?? undefined} />
-                                  <AvatarFallback className="text-[9px]">{getInitials(group.ownerName)}</AvatarFallback>
-                                </Avatar>
-                              )}
-                              <Link href={group.href} title={group.title} className="min-w-0 font-semibold text-xs truncate hover:text-primary transition-colors">
-                                {group.title}
-                              </Link>
-                              {group.overdue && (
-                                <AlertTriangle className="h-3 w-3 text-red-600 dark:text-red-400 flex-shrink-0" aria-label="Overdue" />
-                              )}
-                              {group.progress > 0 && (
-                                <span className="text-[10px] text-muted-foreground flex-shrink-0 ml-auto">{group.progress}%</span>
-                              )}
-                            </div>
-                          </div>
-                          <div className="relative flex-none" style={{ width: totalWidth, height: ROW_H }} data-gantt-cell="timeline">
-                            {/* Called as a function, NOT mounted as <Bar/>: Bar is
-                                declared inside GanttChart, so as a component its
-                                identity changed every render and React re-mounted
-                                the bar — a refresh landing mid-drag then lost the
-                                pointer capture. As a call, the returned elements
-                                keep a stable identity across re-renders. */}
-                            {Bar({
-                              item: { id: group.id, title: group.title, status: group.status, statusLabel: group.statusLabel, statusColor: group.statusColor, startDate: group.startDate, endDate: group.endDate, progress: group.progress, href: group.href, ownerName: group.ownerName, ownerImage: group.ownerImage, overdue: group.overdue, facilitiesStartLabel: group.facilitiesStartLabel, facilitiesEndLabel: group.facilitiesEndLabel },
-                              barH: 24,
-                              isGroup: true,
-                            })}
-                          </div>
-                        </div>
-
-                        {/* Activity / milestone rows */}
-                        {!isCollapsed && group.children.map((child) => {
-                          // Purely a display hint — never derived/validated
-                          // server-side, never affects `overdue` (a
-                          // different, self-contained concept). See
-                          // GanttItem's own doc comment.
-                          const extendsPastProject = !!(child.endDate && group.endDate && new Date(child.endDate) > new Date(group.endDate));
-                          return (
-                            <div key={child.id} className="flex hover:bg-muted/5 transition-colors" style={{ height: ROW_H }} data-gantt-row={child.id} data-gantt-row-kind={child.type}>
-                              <div
-                                className="sticky left-0 z-20 flex-none bg-background border-r overflow-hidden"
-                                style={{ width: "var(--gantt-left)" }}
-                                data-gantt-cell="left"
-                              >
-                                <div className={cn("flex items-center gap-1.5 pr-2 h-full min-w-0", compactPanel ? "pl-5" : "pl-8")}>
-                                  {child.type === "milestone" ? (
-                                    <div className={cn("h-2 w-2 flex-shrink-0 rotate-45", !child.statusColor && (STATUS_BAR[child.status] ?? "bg-slate-400"))} style={child.statusColor ? { backgroundColor: child.statusColor } : undefined} />
-                                  ) : (
-                                    <span className={cn("h-1.5 w-1.5 rounded-full flex-shrink-0", !child.statusColor && (STATUS_BAR[child.status] ?? "bg-slate-400"))} style={child.statusColor ? { backgroundColor: child.statusColor } : undefined} />
-                                  )}
-                                  {child.type !== "milestone" && child.assigneeImage !== undefined && (
-                                    <Avatar className="h-4 w-4 flex-shrink-0">
-                                      <AvatarImage src={child.assigneeImage ?? undefined} />
-                                      <AvatarFallback className="text-[8px]">{getInitials(child.assigneeName)}</AvatarFallback>
-                                    </Avatar>
-                                  )}
-                                  <Link href={child.href} title={child.title} className="min-w-0 text-xs truncate hover:text-primary transition-colors">
-                                    {child.title}
-                                  </Link>
-                                  {child.overdue && (
-                                    <AlertTriangle className="h-3 w-3 text-red-600 dark:text-red-400 flex-shrink-0" aria-label="Overdue" />
-                                  )}
-                                  {extendsPastProject && (
-                                    <CalendarClock
-                                      className="h-3 w-3 text-amber-600 dark:text-amber-400 flex-shrink-0"
-                                      aria-label="Ends after project end date"
-                                    >
-                                      <title>Ends after project end date</title>
-                                    </CalendarClock>
-                                  )}
-                                  {!compactPanel && child.type === "milestone" && (
-                                    <span className="text-[9px] px-1 py-0.5 rounded font-medium flex-shrink-0 ml-auto bg-violet-50 text-violet-700 border border-violet-200">
-                                      M
-                                    </span>
-                                  )}
-                                  {!compactPanel && child.type !== "milestone" && child.priority && PRIORITY_CLS[child.priority] && (
-                                    <span className={cn("text-[9px] px-1 py-0.5 rounded font-medium flex-shrink-0 ml-auto", PRIORITY_CLS[child.priority])}>
-                                      {child.priority}
-                                    </span>
-                                  )}
-                                </div>
-                              </div>
-                              <div className="relative flex-none" style={{ width: totalWidth, height: ROW_H }} data-gantt-cell="timeline">
-                                {child.type === "milestone"
-                                  ? MilestoneMarker({ item: { ...child, extendsPastProject } })
-                                  : Bar({ item: { ...child, extendsPastProject }, barH: 16, isGroup: false })
-                                }
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </Fragment>
-                    );
-                  })}
-
-                  {/* Unscheduled section */}
-                  {unscheduledItems.length > 0 && (
-                    <>
-                      <div className="bg-muted/40 border-y" style={{ height: UNSCHEDULED_H }}>
-                        <div className="sticky left-0 inline-flex h-full items-center px-4">
-                          <span className="text-xs font-medium text-muted-foreground whitespace-nowrap">
-                            Unscheduled — {unscheduledItems.length} item{unscheduledItems.length !== 1 ? "s" : ""} without {isExpectedMode ? "Expected dates" : "dates"}
-                          </span>
-                        </div>
-                      </div>
-                      {unscheduledItems.map((item) => (
-                        <div key={`u-${item.id}`} className="flex hover:bg-muted/5" style={{ height: ROW_H }} data-gantt-row={item.id} data-gantt-row-kind="unscheduled">
-                          <div
-                            className="sticky left-0 z-20 flex-none bg-background border-r overflow-hidden"
-                            style={{ width: "var(--gantt-left)" }}
-                            data-gantt-cell="left"
-                          >
-                            <div className={cn("flex items-center gap-1.5 h-full min-w-0", item.isGroup ? "px-7" : "pl-8 pr-2")}>
-                              {item.isMilestone ? (
-                                <div className={cn("h-2 w-2 flex-shrink-0 rotate-45", !item.statusColor && (STATUS_BAR[item.status] ?? "bg-slate-400"))} style={item.statusColor ? { backgroundColor: item.statusColor } : undefined} />
-                              ) : (
-                                <span className={cn("rounded-full flex-shrink-0", item.isGroup ? "h-2 w-2" : "h-1.5 w-1.5", !item.statusColor && (STATUS_BAR[item.status] ?? "bg-slate-400"))} style={item.statusColor ? { backgroundColor: item.statusColor } : undefined} />
-                              )}
-                              <Link href={item.href} title={item.title} className={cn("min-w-0 truncate hover:text-primary transition-colors text-muted-foreground/70", item.isGroup ? "text-xs font-semibold" : "text-xs")}>
-                                {item.title}
-                              </Link>
-                            </div>
-                          </div>
-                          <div className="relative flex-none" style={{ width: totalWidth, height: ROW_H }} data-gantt-cell="timeline">
-                            <div className="flex h-full items-center pl-3">
-                              <span className="text-[11px] text-muted-foreground/50 italic select-none whitespace-nowrap">{isExpectedMode ? "No Expected dates set" : "No dates set"}</span>
-                            </div>
-                          </div>
-                        </div>
-                      ))}
-                    </>
+                  {rowWindow.topPad > 0 && <div aria-hidden style={{ height: rowWindow.topPad }} />}
+                  {rowWindow.rows.map(renderFlatRow)}
+                  {rowWindow.bottomPad > 0 && <div aria-hidden style={{ height: rowWindow.bottomPad }} />}
+                  {"pinned" in rowWindow && rowWindow.pinned && (
+                    <div className="absolute inset-x-0" style={{ top: rowWindow.pinned.top }}>
+                      {renderFlatRow(rowWindow.pinned.row)}
+                    </div>
                   )}
                 </>
               )}

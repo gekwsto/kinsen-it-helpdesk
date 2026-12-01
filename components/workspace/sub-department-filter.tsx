@@ -15,6 +15,14 @@ interface SubDepartmentFilterProps {
   departmentId: string | null | undefined;
   /** Overrides the trigger's default fixed width (e.g. "w-full" inside a vertical filter rail) — defaults to the original fixed-width horizontal-bar sizing so every existing caller stays pixel-identical. */
   triggerClassName?: string;
+  /**
+   * Optional CONTROLLED mode for a parent that owns URL filter navigation
+   * (e.g. Resource Planning via hooks/use-url-filter-navigation.ts): the
+   * displayed sub-department id (null = all) and the change handler. Omit
+   * both to keep the original self-contained behavior (reads/pushes the URL).
+   */
+  value?: string | null;
+  onValueChange?: (subDepartmentId: string | null) => void;
 }
 
 /**
@@ -22,7 +30,7 @@ interface SubDepartmentFilterProps {
  * have a richer filter bar (Projects, Activities) — pushes `?subDepartmentId=`
  * onto the current URL, same convention as the ticket filters' equivalent.
  */
-export function SubDepartmentFilter({ departmentId, triggerClassName }: SubDepartmentFilterProps) {
+export function SubDepartmentFilter({ departmentId, triggerClassName, value: controlledValue, onValueChange }: SubDepartmentFilterProps) {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -41,9 +49,13 @@ export function SubDepartmentFilter({ departmentId, triggerClassName }: SubDepar
 
   if (!departmentId || subDepartments.length === 0) return null;
 
-  const value = searchParams.get("subDepartmentId") ?? "all";
+  const value = (onValueChange ? controlledValue : searchParams.get("subDepartmentId")) ?? "all";
 
   const handleChange = (v: string) => {
+    if (onValueChange) {
+      onValueChange(v === "all" ? null : v);
+      return;
+    }
     const params = new URLSearchParams(searchParams.toString());
     if (v === "all") params.delete("subDepartmentId");
     else params.set("subDepartmentId", v);

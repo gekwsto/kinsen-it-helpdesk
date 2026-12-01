@@ -29,6 +29,8 @@ interface ApprovalActionsProps {
   finalApprovalSkipped?: boolean;
   finalApprovalSkippedBy?: { name: string | null; email: string } | null;
   finalApprovalSkippedAt?: Date | string | null;
+  /** Final Approval was skipped AFTER submission by an administrator (Administrative Override), not requested at submission. */
+  finalSkippedByAdministrativeOverride?: boolean;
 }
 
 /**
@@ -52,7 +54,7 @@ interface ApprovalActionsProps {
  * Setup" to anyone who currently holds that same approval authority for
  * this department — see canCompleteSetup.
  */
-export function ApprovalActions({ requestId, status, canDecideNow, approver, approvedAt, rejectedAt, businessAssessment, project, canCompleteSetup, finalApprovalSkipped = false, finalApprovalSkippedBy = null, finalApprovalSkippedAt = null }: ApprovalActionsProps) {
+export function ApprovalActions({ requestId, status, canDecideNow, approver, approvedAt, rejectedAt, businessAssessment, project, canCompleteSetup, finalApprovalSkipped = false, finalApprovalSkippedBy = null, finalApprovalSkippedAt = null, finalSkippedByAdministrativeOverride = false }: ApprovalActionsProps) {
   const router = useRouter();
   const [pendingDecision, setPendingDecision] = useState<"approve" | "reject" | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -103,7 +105,7 @@ export function ApprovalActions({ requestId, status, canDecideNow, approver, app
   if (finalApprovalSkipped) {
     return (
       <div className="text-sm">
-        <SkippedFinalStage skippedBy={finalApprovalSkippedBy} skippedAt={finalApprovalSkippedAt} />
+        <SkippedFinalStage skippedBy={finalApprovalSkippedBy} skippedAt={finalApprovalSkippedAt} byAdministrativeOverride={finalSkippedByAdministrativeOverride} />
         {status === "APPROVED" &&
           (project ? (
             <Link href={`/projects/${project.id}`} className="inline-flex items-center gap-1.5 mt-2 text-primary hover:underline">

@@ -9,7 +9,7 @@ import { listAccessibleWorkspaces, isAccessibleDepartment } from "@/lib/services
 import { ALL_WORKSPACES_VALUE } from "@/types/department";
 import { createInAppNotification, dispatchCreatedNotification } from "@/lib/notifications/create-notification";
 import { scheduleSetupReminderInTx, cancelSetupReminderInTx } from "@/lib/services/project-request-setup-reminder-service";
-import { APPROVE_PERMISSION_KEY, getEligibleApproverUserIds } from "@/lib/services/project-request-approver-eligibility-service";
+import { APPROVE_PERMISSION_KEY, getEligibleApproverUserIds, hasExplicitProjectRequestGrant } from "@/lib/services/project-request-approver-eligibility-service";
 import { findSqlGeneralUserByUsername, type SqlGeneralUserRecord } from "@/lib/sqlgeneral-api-client";
 import { resolveProjectDuration } from "@/lib/project-duration";
 import { resolveProjectAudienceOrganizationalIds, resolveSystemWideActiveUserIds } from "@/lib/services/project-audience-service";
@@ -105,8 +105,9 @@ export async function resolveDepartmentForRequest(
 // that file's own header comment for why it was extracted out of here.
 
 /** Submission-time notification to every currently-eligible approver in the request's department — best-effort, called only after the ProjectRequest row itself has committed. */
-export async function notifyEligibleApproversOfSubmission(departmentId: string, requestId: string, title: string): Promise<void> {
-  const approverIds = await getEligibleApproverUserIds(departmentId);
+export async function notifyEligibleApproversOfSubmission(departmentId: string, requestId: string, title: string, excludeUserIds: Iterable<string> = []): Promise<void> {
+  const exclude = new Set(excludeUserIds);
+  const approverIds = (await getEligibleApproverUserIds(departmentId)).filter((id) => !exclude.has(id));
   await Promise.all(
     approverIds.map((userId) =>
       createInAppNotification({
@@ -131,8 +132,9 @@ export async function notifyEligibleApproversOfSubmission(departmentId: string, 
  * created), and each user is notified once. The delayed setup reminder is
  * scheduled separately and unchanged; nothing is created automatically.
  */
-export async function notifyEligibleApproversReadyForProjectCreation(departmentId: string, requestId: string, title: string): Promise<void> {
-  const approverIds = Array.from(new Set(await getEligibleApproverUserIds(departmentId)));
+export async function notifyEligibleApproversReadyForProjectCreation(departmentId: string, requestId: string, title: string, excludeUserIds: Iterable<string> = []): Promise<void> {
+  const exclude = new Set(excludeUserIds);
+  const approverIds = Array.from(new Set(await getEligibleApproverUserIds(departmentId))).filter((id) => !exclude.has(id));
   await Promise.all(
     approverIds.map((userId) =>
       createInAppNotification({
@@ -545,7 +547,15 @@ export type ApprovalActionError =
   // actually reach PENDING_APPROVAL/have a PENDING intermediate row) that
   // this normal-workflow action was attempted against a source !==
   // STANDARD request. See ProjectRequestSource's own doc comment.
-  | { code: "not_standard_request" };
+  | { code: "not_standard_request" }
+  // FINAL decision by a global ADMIN whose only authority for this
+  // department is the runtime ADMIN bypass (no ordinary, explicit
+  // projectRequest.approve grant): it must be an explicit Administrative
+  // Override with a reason (see decideApproval's `options`).
+  | { code: "administrative_override_required" }
+  // An override reason was supplied by someone who IS an ordinary approver
+  // here (or who isn't an active ADMIN) — never recorded as an override.
+  | { code: "override_not_applicable" };
 
 export type ApprovalActionResult =
   | { ok: true }
@@ -588,9 +598,22 @@ export async function decideApproval(
   role: Role,
   customRoleId: string | null | undefined,
   decision: "approve" | "reject",
-  businessAssessment?: string | null
+  businessAssessment?: string | null,
+  /**
+   * Administrative Override (global ADMIN only, via
+   * POST /api/project-requests/[id]/admin "override_final"). Required — and
+   * only accepted — when the acting ADMIN has NO ordinary, explicit
+   * projectRequest.approve grant covering this department (global role /
+   * custom-role catalogue grant, or a department membership grant) and is
+   * therefore acting on the runtime ADMIN bypass alone. The decision itself
+   * is the SAME transactional write as a normal approval; the override adds
+   * a ProjectRequestAuditEvent (actor = this administrator, reason) in the
+   * same transaction.
+   */
+  options?: { administrativeOverrideReason?: string | null }
 ): Promise<ApprovalActionResult> {
   const trimmedAssessment = businessAssessment?.trim() || null;
+  const overrideReason = options?.administrativeOverrideReason?.trim() || null;
   if (trimmedAssessment && trimmedAssessment.length > MAX_BUSINESS_ASSESSMENT_LENGTH) {
     return { ok: false, error: { code: "invalid_assessment" } };
   }
@@ -622,6 +645,25 @@ export async function decideApproval(
   const allowed = await hasEffectiveEntityPermission(userId, role, customRoleId, existing.departmentId, APPROVE_PERMISSION_KEY);
   if (!allowed) return { ok: false, error: { code: "forbidden" } };
 
+  // Ordinary entitlement vs. administrative authority. Non-ADMIN callers are
+  // unaffected (`allowed` above is already their exact, unchanged rule). A
+  // global ADMIN acting under an ORDINARY grant is a normal approver; one
+  // acting on the ADMIN bypass alone must make it an explicit, audited
+  // Administrative Override (fresh-DB active-ADMIN check).
+  let overrideActorId: string | null = null;
+  if (role === Role.ADMIN) {
+    const ordinary = await hasExplicitProjectRequestGrant(userId, role, customRoleId, existing.departmentId, APPROVE_PERMISSION_KEY);
+    if (ordinary && overrideReason) return { ok: false, error: { code: "override_not_applicable" } };
+    if (!ordinary) {
+      if (!overrideReason) return { ok: false, error: { code: "administrative_override_required" } };
+      const actor = await prisma.user.findUnique({ where: { id: userId }, select: { role: true, isActive: true } });
+      if (!actor?.isActive || actor.role !== Role.ADMIN) return { ok: false, error: { code: "forbidden" } };
+      overrideActorId = userId;
+    }
+  } else if (overrideReason) {
+    return { ok: false, error: { code: "override_not_applicable" } };
+  }
+
   const nextStatus: ProjectRequestStatus = decision === "approve" ? "APPROVED" : "REJECTED";
   const now = new Date();
 
@@ -638,6 +680,18 @@ export async function decideApproval(
     if (updateResult.count === 0) {
       // Lost a race against a concurrent identical call — nothing else to do.
       return;
+    }
+    if (overrideActorId && overrideReason) {
+      await tx.projectRequestAuditEvent.create({
+        data: {
+          projectRequestId: requestId,
+          actorId: overrideActorId,
+          action: decision === "approve" ? "FINAL_OVERRIDE_APPROVED" : "FINAL_OVERRIDE_REJECTED",
+          reason: overrideReason,
+          previousState: { status: "PENDING_APPROVAL", departmentId: existing.departmentId },
+          resultingState: { status: nextStatus, departmentId: existing.departmentId, approverId: overrideActorId },
+        },
+      });
     }
     const decisionLabel = decision === "approve" ? "approved" : "rejected";
     notificationRow = await tx.notification.create({
@@ -1092,9 +1146,7 @@ export async function decideIntermediateApproval(
 
   let myDecisionRecorded = false;
   let rejectNotificationRow: { id: string; userId: string; title: string; body: string; link: string | null; isRead: boolean; createdAt: Date } | null = null;
-  let justCompletedUnanimously = false;
-  let approvedWithoutFinalStage = false;
-  let approvedNotificationRow: { id: string; userId: string; title: string; body: string; link: string | null; isRead: boolean; createdAt: Date } | null = null;
+  let completion: IntermediateStageCompletion | null = null;
 
   await prisma.$transaction(async (tx) => {
     // See this function's own doc comment — serializes every concurrent
@@ -1144,26 +1196,7 @@ export async function decideIntermediateApproval(
       // Canonical stage machine: Final Approval next, or — when it was
       // skipped at submission — APPROVED directly (no final decision is
       // fabricated: approverId/approvedAt stay null).
-      const nextStatus = nextProjectRequestStatus("intermediate_completed", { intermediateRequired: true, finalRequired: !existing.finalApprovalSkipped });
-      const parentUpdate = await tx.projectRequest.updateMany({
-        where: { id: requestId, status: "PENDING_INTERMEDIATE_APPROVAL" },
-        data: { status: nextStatus },
-      });
-      if (parentUpdate.count > 0) {
-        justCompletedUnanimously = true;
-        if (nextStatus === "APPROVED") {
-          approvedWithoutFinalStage = true;
-          await scheduleSetupReminderInTx(tx, requestId, now);
-          approvedNotificationRow = await tx.notification.create({
-            data: {
-              userId: requesterId,
-              title: "Project Request approved",
-              body: `Your Project Request "${existing.title}" was approved (Final Approval was skipped at submission).`,
-              link: `/project-requests/${requestId}`,
-            },
-          });
-        }
-      }
+      completion = await completeIntermediateStageInTx(tx, requestId, now);
     }
   });
 
@@ -1182,20 +1215,79 @@ export async function decideIntermediateApproval(
   // at submission time and never before unanimous intermediate approval. A
   // misleading "ready for final approval" notification before this point
   // is structurally impossible: this call site is the ONLY place that
-  // fires it, gated by justCompletedUnanimously.
-  if (approvedNotificationRow) {
-    await dispatchCreatedNotification(approvedNotificationRow);
-  }
-  // Final approvers are asked to act ONLY when Final Approval is actually
-  // the next stage — never for a skipped one.
-  if (justCompletedUnanimously && !approvedWithoutFinalStage) {
-    await notifyEligibleApproversOfSubmission(existing.departmentId, requestId, existing.title);
-  }
-  // Final Approval was skipped: the request is APPROVED now — tell the users
-  // who can create its Project (exactly once, from this transition only).
-  if (approvedWithoutFinalStage) {
-    await notifyEligibleApproversReadyForProjectCreation(existing.departmentId, requestId, existing.title);
+  // fires it, gated by `completion` (set only by the transition that actually happened).
+  if (completion) {
+    await dispatchIntermediateStageCompletion(completion);
   }
 
   return { ok: true };
+}
+
+// ─── Intermediate stage completion (shared) ─────────────────────────────────
+
+type CreatedNotificationRow = { id: string; userId: string; title: string; body: string; link: string | null; isRead: boolean; createdAt: Date };
+
+export interface IntermediateStageCompletion {
+  requestId: string;
+  title: string;
+  /** Read under the row lock — current even if an administrator changed it concurrently. */
+  departmentId: string;
+  nextStatus: ProjectRequestStatus;
+  /** Final Approval was skipped, so the request went straight to APPROVED. */
+  approvedWithoutFinalStage: boolean;
+  approvedNotificationRow: CreatedNotificationRow | null;
+}
+
+/**
+ * Advances a request whose Intermediate stage has just been completed —
+ * by the last unanimous approval (decideIntermediateApproval) or by an
+ * administrator's override/skip (project-request-admin-service). MUST run
+ * inside the transaction that holds the request's `FOR UPDATE` row lock: the
+ * inputs that decide the next stage (finalApprovalSkipped, departmentId) are
+ * re-read HERE, under that lock, never trusted from a read taken before it —
+ * an administrator may have skipped Final Approval or moved the request to
+ * another department while this decision was in flight.
+ * The canonical stage machine decides the next status: Final Approval next,
+ * or APPROVED directly when Final Approval is skipped (no final decision is
+ * fabricated: approverId/approvedAt stay null; the setup reminder is
+ * scheduled and the requester notified in the same transaction). Returns
+ * null when the conditional status write matched nothing (already moved on).
+ */
+export async function completeIntermediateStageInTx(tx: Prisma.TransactionClient, requestId: string, now: Date): Promise<IntermediateStageCompletion | null> {
+  const current = await tx.projectRequest.findUnique({
+    where: { id: requestId },
+    select: { title: true, requesterId: true, departmentId: true, finalApprovalSkipped: true },
+  });
+  if (!current?.requesterId) return null;
+  const nextStatus = nextProjectRequestStatus("intermediate_completed", { intermediateRequired: true, finalRequired: !current.finalApprovalSkipped });
+  const parentUpdate = await tx.projectRequest.updateMany({
+    where: { id: requestId, status: "PENDING_INTERMEDIATE_APPROVAL" },
+    data: { status: nextStatus },
+  });
+  if (parentUpdate.count === 0) return null;
+  let approvedNotificationRow: CreatedNotificationRow | null = null;
+  if (nextStatus === "APPROVED") {
+    await scheduleSetupReminderInTx(tx, requestId, now);
+    approvedNotificationRow = await tx.notification.create({
+      data: {
+        userId: current.requesterId,
+        title: "Project Request approved",
+        body: `Your Project Request "${current.title}" was approved (Final Approval was skipped).`,
+        link: `/project-requests/${requestId}`,
+      },
+    });
+  }
+  return { requestId, title: current.title, departmentId: current.departmentId, nextStatus, approvedWithoutFinalStage: nextStatus === "APPROVED", approvedNotificationRow };
+}
+
+/**
+ * Post-commit side of completeIntermediateStageInTx — fired only by the code
+ * path that actually performed the transition. Final approvers are asked to
+ * act ONLY when Final Approval is actually the next stage; when it was
+ * skipped, the users who can create the Project are told it is ready.
+ */
+export async function dispatchIntermediateStageCompletion(completion: IntermediateStageCompletion): Promise<void> {
+  if (completion.approvedNotificationRow) await dispatchCreatedNotification(completion.approvedNotificationRow);
+  if (completion.approvedWithoutFinalStage) await notifyEligibleApproversReadyForProjectCreation(completion.departmentId, completion.requestId, completion.title);
+  else await notifyEligibleApproversOfSubmission(completion.departmentId, completion.requestId, completion.title);
 }

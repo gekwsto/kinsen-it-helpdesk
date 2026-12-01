@@ -1240,6 +1240,7 @@ model User {
   submittedProjectFeedback            ProjectFeedback[]                    @relation("ProjectFeedbackSubmitter")
   projectFeedbackRequests              ProjectFeedbackRequest[]             @relation("ProjectFeedbackRequestRecipient")
   projectRequestIntermediateApprovals ProjectRequestIntermediateApprover[] @relation("ProjectRequestIntermediateApprover")
+  projectRequestAuditEvents           ProjectRequestAuditEvent[]           @relation("ProjectRequestAuditActor")
   assignedActivities                  ProjectActivity[]                    @relation("ActivityAssignee")
   activityAssignments                 ProjectActivity[]                    @relation("ActivityAssignees")
   createdActivities                   ProjectActivity[]                    @relation("ActivityCreator")
@@ -2571,6 +2572,15 @@ enum IntermediateApprovalStatus {
   PENDING
   APPROVED
   REJECTED
+  // Administrative states — NEVER decisions by the approver, and never shown
+  // as approvals. The row (the original assignment) is preserved; the
+  // ProjectRequestAuditEvent records who/why/when.
+  // An administrator removed this still-outstanding obligation while
+  // reassigning the request's intermediate approvers.
+  REMOVED
+  // An administrator decided (or skipped) the intermediate stage by
+  // Administrative Override while this obligation was still outstanding.
+  OVERRIDDEN
 }
 
 // See ProjectRequest.intermediateApprovalSkipReason's own doc comment.
@@ -2582,6 +2592,9 @@ enum IntermediateApprovalSkipReason {
   // The requester explicitly ticked "Skip Intermediate Approval" at
   // submission (available to every requester, no permission needed).
   REQUESTER_OPTED_OUT
+  // A global ADMIN skipped the stage after submission (Administrative
+  // Override, mandatory reason — see ProjectRequestAuditEvent).
+  ADMIN_OVERRIDE
 }
 
 // Phase 3 — distinguishes a normal user-submitted request (the complete
@@ -2807,6 +2820,8 @@ model ProjectRequest {
   // one of these, by construction (no retroactive reminder is ever
   // generated for it).
   setupReminder ProjectRequestSetupReminder?
+
+  auditEvents ProjectRequestAuditEvent[]
 
   // Nullable as of Phase 3 (previously always auto-populated at creation
   // time) — the column default still applies for every STANDARD
@@ -3270,6 +3285,51 @@ enum ProjectRequestSetupReminderStatus {
 // a completed setup needs no reminder. `projectRequestId` is `@unique`: a
 // request is approved at most once, ever (status transitions are one-way to
 // a terminal state), so at most one reminder is ever scheduled for it.
+// Append-only audit trail of ADMINISTRATIVE actions on a Project Request
+// (lib/services/project-request-admin-service.ts): detail edits, intermediate
+// approver reassignment, Administrative Overrides and post-submission stage
+// skips. `actorId` is always the real administrator who acted — never the
+// original approver (no impersonation). Every row carries the mandatory
+// reason and a snapshot of the workflow state before and after. Rows are
+// never updated or deleted by the application; both relations RESTRICT so
+// neither the request nor the actor can be removed out from under the trail.
+model ProjectRequestAuditEvent {
+  id String @id @default(cuid())
+
+  projectRequest   ProjectRequest @relation(fields: [projectRequestId], references: [id], onDelete: Restrict)
+  projectRequestId String
+
+  actor   User   @relation("ProjectRequestAuditActor", fields: [actorId], references: [id], onDelete: Restrict)
+  actorId String
+
+  action ProjectRequestAuditAction
+  reason String                    @db.Text
+
+  // { status, departmentId, finalApprovalSkipped, intermediateApprovalSkipReason, intermediateApprovers: [{ approverId, status }], ...edited fields }
+  previousState  Json
+  resultingState Json
+
+  createdAt DateTime @default(now())
+
+  @@index([projectRequestId, createdAt])
+  @@index([actorId])
+}
+
+enum ProjectRequestAuditAction {
+  DETAILS_EDITED
+  INTERMEDIATE_APPROVERS_REASSIGNED
+  INTERMEDIATE_OVERRIDE_APPROVED
+  INTERMEDIATE_OVERRIDE_REJECTED
+  INTERMEDIATE_SKIPPED
+  FINAL_SKIPPED
+  // A global ADMIN recorded the FINAL decision on administrative authority
+  // alone (the runtime ADMIN bypass) — i.e. WITHOUT an ordinary, explicit
+  // projectRequest.approve grant covering the request's department. An
+  // ADMIN acting under an ordinary grant is a normal approver (no event).
+  FINAL_OVERRIDE_APPROVED
+  FINAL_OVERRIDE_REJECTED
+}
+
 model ProjectRequestSetupReminder {
   id                 String                            @id @default(cuid())
   projectRequest     ProjectRequest                    @relation(fields: [projectRequestId], references: [id], onDelete: Cascade)

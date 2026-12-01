@@ -44,11 +44,41 @@ async function newPage(browser: Browser, f: GanttFixture, email: string, opts: {
   return page;
 }
 
+/** Two animation frames — scroll/resize/ResizeObserver work scheduled by the last action has run. */
+const frames = (page: Page) => page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+
+/**
+ * Deterministic readiness (no sleeps, no networkidle — the app keeps a
+ * persistent realtime connection): the Gantt chart and its filter card have
+ * hydrated (data-hydrated, set by their own effects — interactions before
+ * that are silently ignored), no filter navigation is pending (aria-busy),
+ * the global navigation overlay is hidden, and the chart has a real width.
+ */
+async function settled(page: Page) {
+  await page.waitForFunction(
+    () => {
+      const chart = document.querySelector('[data-testid="gantt-chart"]');
+      const filters = document.querySelector('[data-testid="gantt-filters"]');
+      const overlay = document.querySelector('[role="status"][aria-live="polite"]');
+      const sc = document.querySelector('[data-testid="gantt-scroll"]') as HTMLElement | null;
+      return (
+        chart?.getAttribute("data-hydrated") === "true" &&
+        filters?.getAttribute("data-hydrated") === "true" &&
+        filters.getAttribute("aria-busy") !== "true" &&
+        overlay?.getAttribute("aria-hidden") !== "false" &&
+        (sc?.clientWidth ?? 0) > 0
+      );
+    },
+    null,
+    { timeout: 60000 }
+  );
+  await frames(page);
+}
+
 async function openGantt(page: Page, query: string) {
   await page.goto(`${BASE}/projects/gantt${query}`, { waitUntil: "domcontentloaded" });
   await page.getByTestId("gantt-scroll").waitFor({ timeout: 60000 });
-  await page.waitForFunction(() => ((document.querySelector('[data-testid="gantt-scroll"]') as HTMLElement | null)?.clientWidth ?? 0) > 0);
-  await page.waitForTimeout(400);
+  await settled(page);
   await page.mouse.move(0, 0);
 }
 
@@ -59,7 +89,7 @@ async function pickFilter(page: Page, label: string, option: string | RegExp) {
   await page.getByRole("option", { name: option, exact: typeof option === "string" }).first().click();
   await page.waitForURL((u) => u.toString() !== before, { timeout: 30000 });
   await page.getByTestId("gantt-scroll").waitFor({ timeout: 60000 });
-  await page.waitForTimeout(800);
+  await settled(page);
 }
 
 const metrics = (page: Page) =>
@@ -110,7 +140,7 @@ async function main() {
     });
     const g0 = await geo();
     await page.getByTestId("gantt-scroll").evaluate((el) => { el.scrollLeft += 1500; });
-    await page.waitForTimeout(150);
+    await frames(page);
     const g1 = await geo();
     check("L5. horizontal scroll moves the timeline only — the Project/Activity panel stays visible in place", g1.scrollLeft > g0.scrollLeft && g1.panelX === g0.panelX && g1.rowPanelX === g0.panelX, { g0, g1 });
     check("L6. timeline header stays aligned with its date columns while scrolled", Math.abs(g1.headerTimelineX - g1.rowTimelineX) < 0.5 && Math.abs(g0.headerTimelineX - g0.rowTimelineX) < 0.5, { g0, g1 });
@@ -142,7 +172,7 @@ async function main() {
       await page.mouse.move(b.x + b.width / 2 + dx / 2, b.y + 200, { steps: 4 });
       await page.mouse.move(b.x + b.width / 2 + dx, b.y + 200, { steps: 4 });
       await page.mouse.up();
-      await page.waitForTimeout(150);
+      await frames(page);
     };
     await dragDivider(150);
     m = await metrics(page);
@@ -175,7 +205,7 @@ async function main() {
     // Browser resizing.
     for (const [w, h, label] of [[1100, 900, "laptop"], [900, 1000, "tablet"], [390, 844, "mobile"]] as const) {
       await page.setViewportSize({ width: w, height: h });
-      await page.waitForTimeout(400);
+      await frames(page);
       m = await metrics(page);
       const maxShare = m.container < 640 ? 0.5 : 0.6;
       check(`L16. resize to ${w}px (${label}): panel re-bounded (<= ${maxShare * 100}%), timeline visible, no page overflow`, m.left <= Math.floor(m.container * maxShare) + 1 && m.container - m.left >= m.container * 0.4 && m.pageOverflow <= 0 && m.mainOverflow <= 0, m);
@@ -228,7 +258,7 @@ async function main() {
     check("F2. Participant (activity-level) -> only that user's Activity under its Project", (await projectLink(ap, f.projectTitles.beta).count()) === 1 && (await activityRowCount(ap)) === 1);
     await ap.getByTestId("gantt-clear-filters").click();
     await ap.waitForURL((u) => !u.search.includes("companyId"), { timeout: 30000 });
-    await ap.waitForTimeout(800);
+    await settled(ap);
     url = new URL(ap.url());
     check("F3. Clear filters removes every filter param (back to the workspace default)", [...url.searchParams.keys()].length === 0, url.search);
 
@@ -244,7 +274,7 @@ async function main() {
     check("F6. + Project -> filters combine (only that Project's matching Activities)", (await ap.locator('[data-gantt-row-kind="project"]').count()) === 1 && (await activityRowCount(ap)) === wideInProgress);
     await ap.getByTestId("timeline-mode-toggle").getByRole("button", { name: "Expected" }).click();
     await ap.waitForSelector('[data-testid="timeline-mode-toggle"][data-mode="expected"]', { timeout: 30000 });
-    await ap.waitForTimeout(600);
+    await settled(ap);
     url = new URL(ap.url());
     check("F7. Expected mode keeps every filter and shows the same filtered rows", url.searchParams.get("projectId") === f.projects.wide && url.searchParams.get("activityStatus") === "IN_PROGRESS" && url.searchParams.get("timeline") === "expected" && (await activityRowCount(ap)) === wideInProgress, url.search);
     await ap.getByTestId("gantt-clear-filters").click();
@@ -293,11 +323,11 @@ async function main() {
     check("M8. + Company keeps 'All Departments' and the same union", murl.searchParams.get("departmentId") === "all" && murl.searchParams.get("companyId") === f.companies.alpha && (await projectLink(mp, f.projectTitles.other).count()) === 1);
     await mp.getByTestId("timeline-mode-toggle").getByRole("button", { name: "Expected" }).click();
     await mp.waitForSelector('[data-testid="timeline-mode-toggle"][data-mode="expected"]', { timeout: 30000 });
-    await mp.waitForTimeout(600);
+    await settled(mp);
     check("M9. Expected mode keeps 'All Departments' + Company", new URL(mp.url()).searchParams.get("departmentId") === "all" && (await projectLink(mp, f.projectTitles.other).count()) === 1 && (await projectLink(mp, f.projectTitles.long).count()) === 1);
     await mp.goto(`${BASE}/projects/gantt?departmentId=all&projectId=${f.projects.beta}`, { waitUntil: "domcontentloaded" });
     await mp.getByTestId("gantt-scroll").waitFor({ timeout: 60000 });
-    await mp.waitForTimeout(600);
+    await settled(mp);
     check("M10. crafted URL (All + another Company's Project id) returns nothing from b1", (await mp.getByText(f.projectTitles.beta).count()) === 0 && (await mp.locator('[data-gantt-row-kind="project"]').count()) === 0);
     await openGantt(mp, "");
     check("M11. without a Department param the active workspace (a1) is still the default", (await mp.locator('[id="gantt-filter-department-card"]').innerText()).trim() === f.departmentNames.a1 && (await projectLink(mp, f.projectTitles.other).count()) === 0);
@@ -330,7 +360,7 @@ async function main() {
         const r = el.getBoundingClientRect(), c = sc.getBoundingClientRect();
         sc.scrollLeft += r.left - c.left - c.width / 2;
       });
-      await dp.waitForTimeout(150);
+      await frames(dp);
       const b = (await bar.boundingBox())!;
       const [res] = await Promise.all([
         dp.waitForResponse((r) => r.url().includes(`/api/activities/${target.id}`) && r.request().method() === "PATCH", { timeout: 15000 }),

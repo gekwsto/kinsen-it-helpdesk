@@ -20,10 +20,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Check, FileText, X, Eye, FolderKanban, Wrench } from "lucide-react";
+import { Check, FileText, X, Eye, FolderKanban, Wrench, Settings2 } from "lucide-react";
 import { ProjectRequestStatusBadge } from "@/components/project-requests/project-request-status-badge";
 import { ProjectRequestDecisionDialog } from "@/components/project-requests/project-request-decision-dialog";
-import { SkippedIntermediateStage, SkippedFinalStage, type IntermediateSkipReason } from "@/components/project-requests/skipped-stage";
+import { SkippedIntermediateStage, SkippedFinalStage, intermediateRowStatusLabel, intermediateRowStatusClass, type IntermediateSkipReason } from "@/components/project-requests/skipped-stage";
 import { PreviewField } from "@/components/shared/preview-field";
 import { PROJECT_PRIORITY_LABEL } from "@/lib/project-priority";
 import { formatDate, formatDateTime } from "@/lib/utils";
@@ -99,6 +99,16 @@ export interface ProjectRequestRow {
    * canDecideNow (different request statuses).
    */
   canDecideIntermediateNow: boolean;
+  /**
+   * Administrator History only (global ADMIN, re-checked server-side on the
+   * page): offers an explicit "Manage" link to the request's detail page,
+   * where the lifecycle-appropriate administrative actions live. Optional —
+   * absent/false everywhere else. A user-initiated link, never a forced
+   * navigation (row title / Preview still open the in-place Quick View).
+   */
+  canManage?: boolean;
+  /** At most one: the Administrative Override that rejected this request during Intermediate Approval (ProjectRequestAuditEvent). */
+  auditEvents?: { createdAt: Date; reason: string; actor: { name: string | null; email: string } }[];
 }
 
 interface ProjectRequestTableProps {
@@ -319,6 +329,14 @@ export function ProjectRequestTable({ requests, emptyMessage }: ProjectRequestTa
                         <Button size="sm" variant="ghost" onClick={() => setPreviewTarget(r)} title="Preview this request">
                           <Eye className="h-3.5 w-3.5" />
                         </Button>
+                        {r.canManage && (
+                          <Button size="sm" variant="outline" asChild>
+                            <Link href={`/project-requests/${r.id}`} data-testid="pr-manage-link">
+                              <Settings2 className="h-3.5 w-3.5 mr-1.5" />
+                              Manage
+                            </Link>
+                          </Button>
+                        )}
                         {decidableStage(r) && (
                           <>
                             <Button size="sm" variant="outline" disabled={rowBusy} onClick={() => openDecision(r, "approve")}>
@@ -414,15 +432,9 @@ export function ProjectRequestTable({ requests, emptyMessage }: ProjectRequestTa
                         <div key={row.id} className="flex items-center justify-between text-sm">
                           <span>{row.approver.name ?? row.approver.email}</span>
                           <span
-                            className={
-                              row.status === "APPROVED"
-                                ? "text-xs font-medium text-green-700"
-                                : row.status === "REJECTED"
-                                ? "text-xs font-medium text-red-700"
-                                : "text-xs font-medium text-muted-foreground"
-                            }
+                            className={intermediateRowStatusClass(row.status)}
                           >
-                            {row.status === "APPROVED" ? "Approved" : row.status === "REJECTED" ? "Rejected" : "Pending"}
+                            {intermediateRowStatusLabel(row.status)}
                           </span>
                         </div>
                       ))}
@@ -483,6 +495,15 @@ export function ProjectRequestTable({ requests, emptyMessage }: ProjectRequestTa
                           </>
                         );
                       })()
+                    ) : previewTarget.status === "REJECTED" && !previewTarget.approver && previewTarget.auditEvents?.[0] ? (
+                      <>
+                        <p className="text-sm">
+                          {previewTarget.auditEvents[0].actor.name ?? previewTarget.auditEvents[0].actor.email}
+                          <span className="text-muted-foreground"> · Administrative Override</span>
+                        </p>
+                        <p className="text-xs text-muted-foreground mt-0.5">{formatDateTime(previewTarget.auditEvents[0].createdAt)}</p>
+                        <p className="text-sm whitespace-pre-wrap mt-2">{previewTarget.auditEvents[0].reason}</p>
+                      </>
                     ) : previewTarget.approver ? (
                       <>
                         <p className="text-sm">
@@ -533,6 +554,14 @@ export function ProjectRequestTable({ requests, emptyMessage }: ProjectRequestTa
             <Button variant="outline" onClick={() => setPreviewTarget(null)}>
               Close
             </Button>
+            {previewTarget?.canManage && (
+              <Button variant="outline" asChild>
+                <Link href={`/project-requests/${previewTarget.id}`}>
+                  <Settings2 className="h-3.5 w-3.5 mr-1.5" />
+                  Manage
+                </Link>
+              </Button>
+            )}
             {previewTarget && decidableStage(previewTarget) && (
               <>
                 <Button variant="outline" onClick={() => openDecision(previewTarget, "reject")}>

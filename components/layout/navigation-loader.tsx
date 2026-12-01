@@ -4,7 +4,7 @@ import { Suspense, useEffect, useRef, useState } from "react";
 import { usePathname, useSearchParams, useRouter } from "next/navigation";
 import Image from "next/image";
 import { cn } from "@/lib/utils";
-import { resolveTargetUrl, isSameRouteNavigation, createTokenGuard, shouldTreatClickAsNavigation, isNavLoaderIgnored } from "@/lib/navigation-loader";
+import { resolveTargetUrl, isSameRouteNavigation, createTokenGuard, shouldTreatClickAsNavigation, isNavLoaderIgnored, isInPageNavigation } from "@/lib/navigation-loader";
 
 // Only actually show the overlay if a navigation is still pending after this
 // long — most in-app transitions resolve faster than this, so the loader
@@ -76,6 +76,10 @@ function NavigationLoaderInner() {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const [visible, setVisible] = useState(false);
+  // Set once the start-of-navigation listeners below are installed: before
+  // that, a navigation can't be detected at all. Exposed as
+  // data-nav-loader-ready for deterministic readiness checks.
+  const [ready, setReady] = useState(false);
 
   const tokenGuardRef = useRef(createTokenGuard());
   const pendingRef = useRef(false);
@@ -111,7 +115,18 @@ function NavigationLoaderInner() {
     // useSearchParams() will never change value, so nothing would ever
     // clear a loader started here. Skipping it entirely is the correct fix,
     // not a compensating timeout.
-    if (isSameRouteNavigation(targetUrl, currentUrlRef.current)) return;
+    // A newer navigation back to the CURRENT route also supersedes whatever
+    // was still pending (the router honors the latest navigation), and the
+    // URL then never changes — so a loader still waiting on the superseded
+    // navigation would only ever be cleared by the 15s safety timeout. Clear
+    // it now.
+    if (isSameRouteNavigation(targetUrl, currentUrlRef.current)) {
+      if (pendingRef.current) {
+        tokenGuardRef.current.bump();
+        stopLoading();
+      }
+      return;
+    }
 
     const myToken = tokenGuardRef.current.bump();
     pendingRef.current = true;
@@ -143,12 +158,15 @@ function NavigationLoaderInner() {
     const originalPush = router.push.bind(router);
     const originalReplace = router.replace.bind(router);
 
+    // In-page navigations (withInPageNavigation, lib/navigation-loader.ts)
+    // render their own pending state with the current content kept visible —
+    // no full-screen overlay for those.
     router.push = ((href: string, options?: Parameters<typeof router.push>[1]) => {
-      startLoading(resolveTargetUrl(href, window.location.href));
+      if (!isInPageNavigation()) startLoading(resolveTargetUrl(href, window.location.href));
       return originalPush(href, options);
     }) as typeof router.push;
     router.replace = ((href: string, options?: Parameters<typeof router.replace>[1]) => {
-      startLoading(resolveTargetUrl(href, window.location.href));
+      if (!isInPageNavigation()) startLoading(resolveTargetUrl(href, window.location.href));
       return originalReplace(href, options);
     }) as typeof router.replace;
 
@@ -187,6 +205,7 @@ function NavigationLoaderInner() {
       startLoading(window.location.pathname + window.location.search);
     }
     window.addEventListener("popstate", onPopState);
+    setReady(true);
 
     return () => {
       router.push = originalPush;
@@ -203,6 +222,7 @@ function NavigationLoaderInner() {
       role="status"
       aria-live="polite"
       aria-hidden={!visible}
+      data-nav-loader-ready={ready ? "true" : undefined}
       className={cn(
         "fixed inset-0 z-[100] flex items-center justify-center",
         "bg-background/80 backdrop-blur-sm",

@@ -1,5 +1,5 @@
 import { auth } from "@/lib/auth";
-import { SkippedIntermediateStage, SkippedFinalStage } from "@/components/project-requests/skipped-stage";
+import { SkippedIntermediateStage, SkippedFinalStage, intermediateRowStatusLabel } from "@/components/project-requests/skipped-stage";
 import { prisma } from "@/lib/prisma";
 import { hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
 import { hasProjectViewAccess } from "@/lib/services/project-access-service";
@@ -563,7 +563,7 @@ export default async function ProjectDetailPage({
                                   : "font-medium text-muted-foreground"
                               }
                             >
-                              {row.status === "APPROVED" ? "Approved" : row.status === "REJECTED" ? "Rejected" : "Pending"}
+                              {intermediateRowStatusLabel(row.status)}
                               {row.decidedAt && <span className="text-muted-foreground font-normal"> · {formatDateTime(row.decidedAt)}</span>}
                             </span>
                           </div>

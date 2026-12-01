@@ -39,7 +39,7 @@ export const SKIP_INTERMEDIATE_APPROVAL_PERMISSION_KEY = "projectRequest.skipInt
 export const SKIP_FINAL_APPROVAL_PERMISSION_KEY = "projectRequest.skipFinalApproval";
 
 /** Bypass-free global check — the SAME RolePermission/CustomRole lookup hasPermission (lib/permissions.ts) uses internally, but WITHOUT its `role === Role.ADMIN -> true` shortcut. */
-async function hasExplicitGlobalGrant(role: Role, customRoleId: string | null | undefined, permissionKey: string): Promise<boolean> {
+export async function hasExplicitGlobalGrant(role: Role, customRoleId: string | null | undefined, permissionKey: string): Promise<boolean> {
   if (customRoleId) {
     const customRole = await prisma.customRole.findUnique({ where: { id: customRoleId } });
     if (customRole && customRole.isActive) {

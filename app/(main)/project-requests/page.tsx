@@ -7,6 +7,10 @@ import { Plus } from "lucide-react";
 import { parsePageParam, parsePageSizeParam, computePagination } from "@/lib/pagination";
 import { resolveApprovalScope, buildAwaitingMyApprovalWhere, buildAwaitingMyIntermediateApprovalWhere, buildHistoryWhere } from "@/lib/services/project-request-service";
 import { ProjectRequestTable } from "@/components/project-requests/project-request-table";
+import { AdminHistoryFilters } from "@/components/project-requests/admin-history-filters";
+import { isActiveGlobalAdmin, parseAdminHistoryFilters, buildAdminHistoryWhere, getAdminHistoryFilterOptions } from "@/lib/services/project-request-admin-service";
+import { hasExplicitGlobalGrant, APPROVE_PERMISSION_KEY } from "@/lib/services/project-request-approver-eligibility-service";
+import { Role } from "@prisma/client";
 import { cn } from "@/lib/utils";
 import type { Prisma } from "@prisma/client";
 
@@ -26,6 +30,12 @@ interface SearchParams {
   tab?: string;
   page?: string;
   pageSize?: string;
+  // Administrator History filters (ignored for everyone else).
+  companyId?: string;
+  departmentId?: string;
+  status?: string;
+  requesterId?: string;
+  approverId?: string;
 }
 
 export default async function ProjectRequestsPage({
@@ -47,6 +57,18 @@ export default async function ProjectRequestsPage({
   // request's own department) — never the active workspace, never a
   // broader "any admin" shortcut.
   const scope = await resolveApprovalScope(session.user.id, session.user.role, session.user.customRoleId);
+  // Global ADMIN — re-checked fresh from the database (role + isActive),
+  // never the session snapshot alone. Only ADMIN gets the all-requests
+  // History and the Manage entry point; every other user's tabs are
+  // computed exactly as before.
+  const isAdmin = await isActiveGlobalAdmin(session.user.id);
+  const adminFilters = parseAdminHistoryFilters(params as Record<string, string | undefined>);
+  const adminHistory = isAdmin && tab === "history";
+  // ADMIN's ORDINARY final-approval entitlement (explicit global grant, or a
+  // membership grant — scope.approveDepartmentIds comes from memberships, no
+  // bypass). Without it, quick Approve/Reject is withheld: the decision must
+  // be an audited Administrative Override from the request's page.
+  const adminOrdinaryGlobalApprove = session.user.role === Role.ADMIN ? await hasExplicitGlobalGrant(session.user.role, session.user.customRoleId, APPROVE_PERMISSION_KEY) : true;
 
   let where: Prisma.ProjectRequestWhereInput;
   if (tab === "mine") {
@@ -55,11 +77,13 @@ export default async function ProjectRequestsPage({
     where = buildAwaitingMyIntermediateApprovalWhere(session.user.id);
   } else if (tab === "awaiting") {
     where = buildAwaitingMyApprovalWhere(session.user.id, scope);
+  } else if (adminHistory) {
+    where = buildAdminHistoryWhere(adminFilters);
   } else {
     where = buildHistoryWhere(session.user.id, scope);
   }
 
-  const [requests, total] = await Promise.all([
+  const [requests, total, filterOptions] = await Promise.all([
     prisma.projectRequest.findMany({
       where,
       skip,
@@ -76,15 +100,27 @@ export default async function ProjectRequestsPage({
           orderBy: { createdAt: "asc" },
         },
         project: { select: { id: true, title: true } },
+        // The administrator who rejected by Administrative Override (if any) —
+        // so the preview never shows such a rejection as "Not recorded".
+        auditEvents: {
+          where: { action: "INTERMEDIATE_OVERRIDE_REJECTED" },
+          select: { createdAt: true, reason: true, actor: { select: { name: true, email: true } } },
+          take: 1,
+        },
       },
     }),
     prisma.projectRequest.count({ where }),
+    adminHistory ? getAdminHistoryFilterOptions() : Promise.resolve(null),
   ]);
 
   const pagination = computePagination(total, requestedPage, pageSize);
 
   const tabHref = (key: TabKey) => `/project-requests?tab=${key}`;
-  const pageHref = (page: number) => `/project-requests?tab=${tab}&page=${page}`;
+  const pageHref = (page: number) => {
+    const q = new URLSearchParams({ tab, page: String(page) });
+    if (adminHistory) for (const [k, v] of Object.entries(adminFilters)) if (v) q.set(k, v);
+    return `/project-requests?${q.toString()}`;
+  };
 
   // Per-row canDecideNow from the SAME scope already resolved above for the
   // "awaiting"/"history" where-clauses — zero additional queries (no
@@ -96,7 +132,10 @@ export default async function ProjectRequestsPage({
   // SQL.
   const rowsWithActions = requests.map((r) => ({
     ...r,
-    canDecideNow: r.status === "PENDING_APPROVAL" && (scope.hasGlobalApprove || scope.approveDepartmentIds.includes(r.departmentId)),
+    canDecideNow:
+      r.status === "PENDING_APPROVAL" &&
+      (scope.hasGlobalApprove || scope.approveDepartmentIds.includes(r.departmentId)) &&
+      (session.user.role !== Role.ADMIN || adminOrdinaryGlobalApprove || scope.approveDepartmentIds.includes(r.departmentId)),
     // INTERMEDIATE stage — the exact rule buildAwaitingMyIntermediateApprovalWhere
     // encodes (request still PENDING_INTERMEDIATE_APPROVAL AND this viewer's
     // own selected-approver row is still PENDING), evaluated on the
@@ -106,6 +145,10 @@ export default async function ProjectRequestsPage({
     canDecideIntermediateNow:
       r.status === "PENDING_INTERMEDIATE_APPROVAL" &&
       r.intermediateApprovers.some((a) => a.approver.id === session.user.id && a.status === "PENDING"),
+    // Administrator entry point to the request's management page (History
+    // tab only). The detail page and every admin mutation re-check ADMIN
+    // server-side; this only renders the link.
+    canManage: adminHistory,
     // Same scope, applied at the Project-setup stage instead of the decision
     // stage: APPROVED + no Project yet + this viewer currently holds
     // projectRequest.approve for the row's own department — not tied to
@@ -145,6 +188,16 @@ export default async function ProjectRequestsPage({
         ))}
       </div>
 
+      {adminHistory && filterOptions && (
+        <AdminHistoryFilters
+          companies={filterOptions.companies}
+          departments={filterOptions.departments}
+          requesters={filterOptions.requesters}
+          approvers={filterOptions.approvers}
+          values={adminFilters}
+        />
+      )}
+
       <ProjectRequestTable
         requests={rowsWithActions}
         emptyMessage={
@@ -154,6 +207,8 @@ export default async function ProjectRequestsPage({
             ? "Nothing is awaiting your intermediate approval."
             : tab === "awaiting"
             ? "Nothing is awaiting your approval."
+            : adminHistory
+            ? "No Project Requests match these filters."
             : "No decided requests to show."
         }
       />

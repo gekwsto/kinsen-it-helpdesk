@@ -1268,6 +1268,48 @@ export const projectRequestIntermediateApprovalDecisionSchema = z.object({
   businessAssessment: z.string().trim().max(5000).optional(),
 });
 
+// ─── Project Request administration (global ADMIN only) ───────────────────────
+// POST /api/project-requests/[id]/admin — every action carries a MANDATORY
+// reason, persisted in ProjectRequestAuditEvent. Field rules for "edit" are
+// the same as createProjectRequestSchema's (same limits/minimums).
+const adminReasonSchema = z.string().trim().min(5, "Give a reason of at least 5 characters").max(2000);
+
+export const projectRequestAdminActionSchema = z.discriminatedUnion("action", [
+  z.object({
+    action: z.literal("edit"),
+    reason: adminReasonSchema,
+    title: z.string().trim().min(3, "Title must be at least 3 characters").max(200),
+    description: z.string().trim().min(10, "Description must be at least 10 characters").max(5000),
+    importance: z.number().int().min(1).max(3),
+    teamConcerned: optionalTrimmedText(200, { length: 2, message: "Team concerned must be at least 2 characters" }),
+    expectedBenefits: optionalTrimmedText(5000, { length: 10, message: "Expected benefits must be at least 10 characters" }),
+    replacesExisting: z.boolean(),
+    replacementDescription: z.string().trim().max(5000).optional(),
+    departmentId: z.string().trim().min(1, "Select the department this request is for"),
+  }),
+  z.object({
+    action: z.literal("reassign_intermediate"),
+    reason: adminReasonSchema,
+    /** The complete set of OUTSTANDING intermediate approvers after reassignment (decided rows are preserved and cannot be changed). */
+    approverIds: z
+      .array(z.string().min(1))
+      .min(1, "Select at least one intermediate approver")
+      .refine((ids) => new Set(ids).size === ids.length, "The same approver was selected more than once"),
+  }),
+  z.object({ action: z.literal("override_intermediate"), reason: adminReasonSchema, decision: z.enum(["approve", "reject"]) }),
+  z.object({ action: z.literal("skip_intermediate"), reason: adminReasonSchema }),
+  z.object({ action: z.literal("skip_final"), reason: adminReasonSchema }),
+  // FINAL decision on administrative authority (no ordinary grant) — performed by the
+  // existing transactional decideApproval with an administrativeOverrideReason.
+  z.object({
+    action: z.literal("override_final"),
+    reason: adminReasonSchema,
+    decision: z.enum(["approve", "reject"]),
+    businessAssessment: z.string().trim().max(5000).optional(),
+  }),
+]);
+export type ProjectRequestAdminActionInput = z.infer<typeof projectRequestAdminActionSchema>;
+
 // Task Type (formerly "Project Request Type" / "Project Type" on
 // ProjectRequest — see TaskType in prisma/schema.prisma for the full move
 // to an Activity classification). Identity/name + lifecycle (isActive)

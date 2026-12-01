@@ -1,7 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter, usePathname, useSearchParams } from "next/navigation";
+import { useUrlFilterNavigation } from "@/hooks/use-url-filter-navigation";
+import { useHydrated } from "@/hooks/use-hydrated";
+import { FiltersUpdating } from "@/components/shared/filters-updating";
 import {
   Select,
   SelectContent,
@@ -85,38 +87,37 @@ interface ResourcePlanningFiltersProps {
  */
 export function ResourcePlanningFilters({
   departments,
-  selectedDepartmentId,
+  selectedDepartmentId: serverDepartmentId,
   projects,
-  selectedProjectId,
-  selectedStatus,
-  selectedPriority,
+  selectedProjectId: serverProjectId,
+  selectedStatus: serverStatus,
+  selectedPriority: serverPriority,
   priorityOptions = CANONICAL_PRIORITY_OPTIONS,
   statusOptions = STATUS_OPTIONS,
   unscheduled,
   resources,
   timelineMode,
-  showEligible = false,
+  showEligible: serverShowEligible = false,
 }: ResourcePlanningFiltersProps) {
-  const router = useRouter();
-  const pathname = usePathname();
-  const searchParams = useSearchParams();
   const [mobileOpen, setMobileOpen] = useState(false);
-
-  const push = (updates: Record<string, string | null>) => {
-    const params = new URLSearchParams(searchParams.toString());
-    for (const [k, v] of Object.entries(updates)) {
-      if (v) params.set(k, v);
-      else params.delete(k);
-    }
-    router.push(`${pathname}?${params.toString()}`);
-  };
+  const hydrated = useHydrated();
+  // Shared optimistic URL-filter navigation (hooks/use-url-filter-navigation.ts,
+  // same as Project Gantt): rapid changes compose, every control shows the
+  // pending choice, and the current board stays visible (no global loader)
+  // while the filter card shows "Updating…".
+  const { push, shown, param, pending, isPending } = useUrlFilterNavigation();
+  const selectedDepartmentId = pending.departmentId ?? serverDepartmentId;
+  const selectedProjectId = shown("projectId", serverProjectId ?? undefined);
+  const selectedStatus = shown("status", serverStatus ?? undefined);
+  const selectedPriority = shown("priority", serverPriority ?? undefined);
+  const showEligible = "eligible" in pending ? pending.eligible === "1" : serverShowEligible;
 
   const handleDepartmentChange = (departmentId: string) => {
     // The old sub-department/project (if any) belong to the previous department.
     push({ departmentId, subDepartmentId: null, projectId: null });
   };
 
-  const activeSubDepartmentId = searchParams.get("subDepartmentId");
+  const activeSubDepartmentId = param("subDepartmentId");
   const hasActiveFilters = !!(activeSubDepartmentId || selectedProjectId || selectedStatus || selectedPriority);
   const resetFilters = () => push({ subDepartmentId: null, projectId: null, status: null, priority: null });
 
@@ -140,12 +141,17 @@ export function ResourcePlanningFilters({
         )}
       </div>
 
-      <SubDepartmentFilter departmentId={selectedDepartmentId} triggerClassName="h-9 w-full text-xs" />
+      <SubDepartmentFilter
+        departmentId={selectedDepartmentId}
+        triggerClassName="h-9 w-full text-xs"
+        value={activeSubDepartmentId}
+        onValueChange={(subDepartmentId) => push({ subDepartmentId })}
+      />
 
       <div className="space-y-1.5">
         <Label className="text-xs font-normal text-muted-foreground">Project</Label>
         <Select value={selectedProjectId || "all"} onValueChange={(v) => push({ projectId: v === "all" ? null : v })}>
-          <SelectTrigger className="h-9 w-full text-xs">
+          <SelectTrigger className="h-9 w-full text-xs" data-testid="rp-filter-project">
             <SelectValue placeholder="Any project" />
           </SelectTrigger>
           <SelectContent>
@@ -160,7 +166,7 @@ export function ResourcePlanningFilters({
       <div className="space-y-1.5">
         <Label className="text-xs font-normal text-muted-foreground">Status</Label>
         <Select value={selectedStatus || "all"} onValueChange={(v) => push({ status: v === "all" ? null : v })}>
-          <SelectTrigger className="h-9 w-full text-xs">
+          <SelectTrigger className="h-9 w-full text-xs" data-testid="rp-filter-status">
             <SelectValue placeholder="Any status" />
           </SelectTrigger>
           <SelectContent>
@@ -175,7 +181,7 @@ export function ResourcePlanningFilters({
       <div className="space-y-1.5">
         <Label className="text-xs font-normal text-muted-foreground">Priority</Label>
         <Select value={selectedPriority || "all"} onValueChange={(v) => push({ priority: v === "all" ? null : v })}>
-          <SelectTrigger className="h-9 w-full text-xs">
+          <SelectTrigger className="h-9 w-full text-xs" data-testid="rp-filter-priority">
             <SelectValue placeholder="Any priority" />
           </SelectTrigger>
           <SelectContent>
@@ -216,8 +222,11 @@ export function ResourcePlanningFilters({
     <>
       {/* Desktop/laptop: the entire left rail — [filters | main timeline] shell. */}
       <aside className="hidden lg:flex lg:w-[300px] lg:flex-shrink-0 flex-col gap-4 self-start lg:sticky lg:top-4">
-        <div className="rounded-lg border bg-card p-4 space-y-4">
-          <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Filters</p>
+        <div className="rounded-lg border bg-card p-4 space-y-4" data-testid="rp-filters" data-hydrated={hydrated ? "true" : undefined} aria-busy={isPending}>
+          <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
+            Filters
+            <FiltersUpdating show={isPending} testId="rp-filters-updating" className="ml-3" />
+          </p>
           {fields}
         </div>
         <UnscheduledPanel unscheduled={unscheduled} resources={resources} timelineMode={timelineMode} />
@@ -230,6 +239,7 @@ export function ResourcePlanningFilters({
             <SlidersHorizontal className="h-3.5 w-3.5" />
             Filters
             {hasActiveFilters && <span className="h-1.5 w-1.5 rounded-full bg-primary" />}
+            <FiltersUpdating show={isPending} testId="rp-filters-updating-mobile" />
           </Button>
           <DialogContent className="max-w-sm">
             <DialogHeader>

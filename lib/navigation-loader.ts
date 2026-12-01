@@ -115,3 +115,28 @@ export function createTokenGuard() {
     },
   };
 }
+
+// ─── In-page navigations (programmatic opt-out) ──────────────────────────────
+// The programmatic counterpart of NAV_LOADER_IGNORE_ATTR (which covers
+// clicks): a router.push()/replace() made inside withInPageNavigation() is a
+// navigation whose pending state the PAGE renders itself — typically a
+// URL-driven filter run inside React's useTransition, which keeps the current
+// content visible and interactive and shows its own non-blocking "updating"
+// state. The global full-screen loader skips it: covering the page would hide
+// that content and block input (a filter changed while the previous one is
+// still loading). Only for callers that render their own pending state.
+let inPageNavigationDepth = 0;
+
+export function withInPageNavigation<T>(fn: () => T): T {
+  inPageNavigationDepth++;
+  try {
+    return fn();
+  } finally {
+    inPageNavigationDepth--;
+  }
+}
+
+/** True while inside withInPageNavigation() — read synchronously by the patched router.push/replace. */
+export function isInPageNavigation(): boolean {
+  return inPageNavigationDepth > 0;
+}

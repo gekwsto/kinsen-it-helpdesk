@@ -8,6 +8,7 @@ import { Check, X } from "lucide-react";
 import type { IntermediateApprovalStatus } from "@prisma/client";
 import { ProjectRequestDecisionDialog } from "@/components/project-requests/project-request-decision-dialog";
 import { formatDateTime } from "@/lib/utils";
+import { intermediateRowStatusLabel, intermediateRowStatusClass } from "@/components/project-requests/skipped-stage";
 
 export interface IntermediateApproverRow {
   id: string;
@@ -82,15 +83,9 @@ export function IntermediateApprovalActions({ requestId, approvers, myRow }: Int
             <div className="flex items-center justify-between gap-2">
               <span className="font-medium">{row.approver.name ?? row.approver.email}</span>
               <span
-                className={
-                  row.status === "APPROVED"
-                    ? "text-xs font-medium text-green-700"
-                    : row.status === "REJECTED"
-                    ? "text-xs font-medium text-red-700"
-                    : "text-xs font-medium text-muted-foreground"
-                }
+                className={intermediateRowStatusClass(row.status)}
               >
-                {row.status === "APPROVED" ? "Approved" : row.status === "REJECTED" ? "Rejected" : "Pending"}
+                {intermediateRowStatusLabel(row.status)}
               </span>
             </div>
             {row.decidedAt && <p className="text-xs text-muted-foreground mt-0.5">{formatDateTime(row.decidedAt)}</p>}

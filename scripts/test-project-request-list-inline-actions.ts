@@ -87,7 +87,15 @@ async function main() {
   // 3. Preview opens a local-state dialog, never a Link/navigation.
   check("3. The row Preview button sets local dialog state (setPreviewTarget), not a navigation", /onClick=\{\(\) => setPreviewTarget\(r\)\}/.test(tableSrc));
   check("3. The Title button ALSO opens the same Preview dialog, not a <Link> to the detail page", /onClick=\{\(\) => setPreviewTarget\(r\)\}[\s\S]{0,40}className="text-sm font-medium truncate hover:text-primary hover:underline/.test(tableSrc));
-  check("3. ...the table never renders an <a>/<Link> pointing at /project-requests/<id> (no forced navigation anywhere in the list rows)", !/href=\{?`?\/project-requests\/\$\{/.test(tableSrc));
+  // The ONLY links to /project-requests/<id> are the explicit, ADMIN-only
+  // "Manage" entry points (row + Preview footer, both gated by canManage,
+  // which the page sets only for a fresh-DB-verified global ADMIN on the
+  // History tab). Title and Preview still open the in-place dialog.
+  const detailHrefs = [...tableSrc.matchAll(/href=\{`\/project-requests\/\$\{/g)];
+  check(
+    "3. ...the table renders a link to /project-requests/<id> ONLY as the explicit admin 'Manage' action (gated by canManage) — no forced navigation in list rows",
+    detailHrefs.length === 2 && detailHrefs.every((m) => /canManage && \(\s*<Button[^]*?$/.test(tableSrc.slice(Math.max(0, m.index! - 260), m.index!)))
+  );
 
   // 5/9. Approve/Reject reuse the ONE shared decision dialog — never a second modal.
   check("5/9. Exactly ONE <ProjectRequestDecisionDialog> is rendered by the list table (shared for both Approve and Reject, row AND preview entry points)", (tableSrc.match(/<ProjectRequestDecisionDialog/g) ?? []).length === 1);

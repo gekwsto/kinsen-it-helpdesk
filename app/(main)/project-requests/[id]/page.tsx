@@ -3,8 +3,13 @@ import { prisma } from "@/lib/prisma";
 import { redirect, notFound } from "next/navigation";
 import Link from "next/link";
 import { ChevronLeft } from "lucide-react";
-import { canViewProjectRequest } from "@/lib/services/project-request-service";
+import { canViewProjectRequest, listProjectRequestDestinationDepartments } from "@/lib/services/project-request-service";
+import { isActiveGlobalAdmin, adminActionAvailability, getProjectRequestAuditEvents } from "@/lib/services/project-request-admin-service";
+import { AdminManagementPanel } from "@/components/project-requests/admin-management-panel";
+import { ProjectRequestAuditHistory } from "@/components/project-requests/project-request-audit-history";
 import { hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
+import { hasExplicitProjectRequestGrant, APPROVE_PERMISSION_KEY } from "@/lib/services/project-request-approver-eligibility-service";
+import { Role } from "@prisma/client";
 import { PROJECT_PRIORITY_LABEL } from "@/lib/project-priority";
 import { ProjectRequestStatusBadge } from "@/components/project-requests/project-request-status-badge";
 import { ApprovalActions } from "@/components/project-requests/approval-actions";
@@ -59,7 +64,15 @@ export default async function ProjectRequestDetailPage({
     request.departmentId,
     "projectRequest.approve"
   );
-  const canDecideNow = request.status === "PENDING_APPROVAL" && hasApprovePermission;
+  // A global ADMIN without an ORDINARY (explicit) approve grant for this
+  // department holds approval power only through the runtime ADMIN bypass:
+  // the normal Approve/Reject is withheld and an audited Administrative
+  // Override (reason required) is offered in the Administration panel
+  // instead. decideApproval enforces the same rule server-side.
+  const adminNeedsFinalOverride =
+    session.user.role === Role.ADMIN &&
+    !(await hasExplicitProjectRequestGrant(session.user.id, session.user.role, session.user.customRoleId, request.departmentId, APPROVE_PERMISSION_KEY));
+  const canDecideNow = request.status === "PENDING_APPROVAL" && hasApprovePermission && !adminNeedsFinalOverride;
 
   // THIS viewer's own intermediate-approver row, only if the requester
   // explicitly selected them for THIS request — never derived any other way.
@@ -67,6 +80,35 @@ export default async function ProjectRequestDetailPage({
   // The persisted intermediate decision that rejected this request (if it was
   // rejected during Intermediate Approval — there is then no final approver).
   const intermediateRejectionRow = request.intermediateApprovers.find((r) => r.status === "REJECTED") ?? null;
+
+  // Administrative history (shown to every viewer of this request) and the
+  // global-ADMIN management panel. ADMIN is re-checked fresh from the DB;
+  // the panel is UI only — POST /api/project-requests/[id]/admin enforces
+  // ADMIN + lifecycle again on every action.
+  const [isAdmin, auditEvents] = await Promise.all([isActiveGlobalAdmin(session.user.id), getProjectRequestAuditEvents(request.id)]);
+  const overrideRejection = auditEvents.find((e) => e.action === "INTERMEDIATE_OVERRIDE_REJECTED") ?? null;
+  const finalSkippedByOverride = auditEvents.some((e) => e.action === "FINAL_SKIPPED");
+  const auditStates = auditEvents.flatMap((e) => [e.previousState, e.resultingState]) as { departmentId?: string; intermediateApprovers?: { approverId: string }[] }[];
+  const auditDepartmentIds = [...new Set(auditStates.map((st) => st?.departmentId).filter((d): d is string => !!d))];
+  const auditUserIds = [...new Set(auditStates.flatMap((st) => (st?.intermediateApprovers ?? []).map((a) => a.approverId)))];
+  const availability = isAdmin
+    ? adminActionAvailability(
+        {
+          ...request,
+          intermediateApprovers: request.intermediateApprovers.map((a) => ({ approverId: a.approver.id, status: a.status })),
+          adminHasOrdinaryFinalEntitlement: !adminNeedsFinalOverride,
+        },
+        session.user.id
+      )
+    : null;
+  const [auditDepartments, auditUsers, destinationDepartments, candidateUsers] = await Promise.all([
+    auditDepartmentIds.length ? prisma.department.findMany({ where: { id: { in: auditDepartmentIds } }, select: { id: true, name: true } }) : Promise.resolve([]),
+    auditUserIds.length ? prisma.user.findMany({ where: { id: { in: auditUserIds } }, select: { id: true, name: true, email: true } }) : Promise.resolve([]),
+    availability?.edit ? listProjectRequestDestinationDepartments() : Promise.resolve([]),
+    availability?.reassignIntermediate
+      ? prisma.user.findMany({ where: { isActive: true }, select: { id: true, name: true, email: true }, orderBy: [{ name: "asc" }, { email: "asc" }] })
+      : Promise.resolve([]),
+  ]);
 
   return (
     <div className="space-y-6 max-w-3xl">
@@ -91,6 +133,33 @@ export default async function ProjectRequestDetailPage({
         </div>
         <ProjectRequestStatusBadge status={request.status} />
       </div>
+
+      {isAdmin && availability && (
+        <AdminManagementPanel
+          requestId={request.id}
+          availability={availability}
+          adminIsPendingAssignee={request.intermediateApprovers.some((a) => a.approver.id === session.user.id && a.status === "PENDING")}
+          details={{
+            title: request.title,
+            description: request.description ?? "",
+            importance: request.importance ?? 2,
+            teamConcerned: request.teamConcerned ?? "",
+            expectedBenefits: request.expectedBenefits ?? "",
+            replacesExisting: request.replacesExisting,
+            replacementDescription: request.replacementDescription ?? "",
+            departmentId: request.departmentId,
+          }}
+          departments={
+            destinationDepartments.some((d) => d.id === request.departmentId)
+              ? destinationDepartments
+              : [{ id: request.department.id, name: `${request.department.name} (inactive)` }, ...destinationDepartments]
+          }
+          pendingApproverIds={request.intermediateApprovers.filter((a) => a.status === "PENDING").map((a) => a.approver.id)}
+          decidedApprovers={request.intermediateApprovers.filter((a) => a.status === "APPROVED" || a.status === "REJECTED").map((a) => a.approver)}
+          candidateUsers={candidateUsers}
+          requesterId={request.requesterId}
+        />
+      )}
 
       <div className="rounded-lg border divide-y">
         {/* Phase 4.1 — description/importance/teamConcerned/expectedBenefits
@@ -170,6 +239,12 @@ export default async function ProjectRequestDetailPage({
               <span className="font-medium text-foreground">{intermediateRejectionRow.approver.name ?? intermediateRejectionRow.approver.email}</span>
               {intermediateRejectionRow.decidedAt ? ` on ${intermediateRejectionRow.decidedAt.toLocaleString()}` : ""}.
             </p>
+          ) : request.status === "REJECTED" && !request.approver && overrideRejection ? (
+            <p className="text-sm text-muted-foreground" data-testid="final-not-reached">
+              Not reached — rejected during Intermediate Approval by Administrative Override (
+              <span className="font-medium text-foreground">{overrideRejection.actor.name ?? overrideRejection.actor.email}</span>, administrator) on{" "}
+              {overrideRejection.createdAt.toLocaleString()}. See the Administrative history.
+            </p>
           ) : (
             <ApprovalActions
               requestId={request.id}
@@ -184,10 +259,17 @@ export default async function ProjectRequestDetailPage({
               finalApprovalSkipped={request.finalApprovalSkipped}
               finalApprovalSkippedBy={request.finalApprovalSkippedBy}
               finalApprovalSkippedAt={request.finalApprovalSkippedAt}
+              finalSkippedByAdministrativeOverride={finalSkippedByOverride}
             />
           )}
         </div>
       </div>
+
+      <ProjectRequestAuditHistory
+        events={auditEvents}
+        departmentNames={Object.fromEntries(auditDepartments.map((d) => [d.id, d.name]))}
+        userNames={Object.fromEntries(auditUsers.map((u) => [u.id, u.name ?? u.email]))}
+      />
     </div>
   );
 }

@@ -187,8 +187,10 @@ export default async function ProjectGanttPage({
   // see lib/activities/activity-progress.ts), so it's resolved fresh here
   // rather than trusting the possibly-stale stored column. Project progress
   // (below) has no such per-status formula — it stays the stored average.
-  const activityDepartmentIds = projects.flatMap((p) => p.activities.map((a) => a.departmentId).filter((id): id is string => !!id));
-  const projectDepartmentIds = projects.map((p) => p.departmentId).filter((id): id is string => !!id);
+  // Distinct ids — these feed four per-department config lookups (IN lists);
+  // one entry per Activity (thousands on a multi-department view) was waste.
+  const activityDepartmentIds = [...new Set(projects.flatMap((p) => p.activities.map((a) => a.departmentId).filter((id): id is string => !!id)))];
+  const projectDepartmentIds = [...new Set(projects.map((p) => p.departmentId).filter((id): id is string => !!id))];
   const progressConfigs = await getProgressConfigsForDepartments(activityDepartmentIds);
   const statusDisplayConfigs = await getActivityStatusDisplayConfigsForDepartments(activityDepartmentIds);
 

@@ -1,7 +1,9 @@
 "use client";
 
-import { useState, useTransition } from "react";
-import { useRouter, usePathname, useSearchParams } from "next/navigation";
+import { useState } from "react";
+import { useUrlFilterNavigation } from "@/hooks/use-url-filter-navigation";
+import { useHydrated } from "@/hooks/use-hydrated";
+import { FiltersUpdating } from "@/components/shared/filters-updating";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -54,32 +56,32 @@ interface GanttFiltersProps {
  */
 export function GanttFilters({
   options,
-  selectedCompanyId,
-  selectedDepartment,
+  selectedCompanyId: serverCompanyId,
+  selectedDepartment: serverDepartment,
   isExplicitDepartment,
   canSelectAllDepartments,
-  selectedProjectId,
-  selectedProjectStatusId,
-  selectedActivityStatus,
-  selectedParticipantId,
-  selectedPriority,
+  selectedProjectId: serverProjectId,
+  selectedProjectStatusId: serverProjectStatusId,
+  selectedActivityStatus: serverActivityStatus,
+  selectedParticipantId: serverParticipantId,
+  selectedPriority: serverPriority,
   priorityOptions = CANONICAL_PRIORITY_OPTIONS,
 }: GanttFiltersProps) {
-  const router = useRouter();
-  const pathname = usePathname();
-  const searchParams = useSearchParams();
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [isPending, startTransition] = useTransition();
-
-  const push = (updates: Record<string, string | null>) => {
-    const params = new URLSearchParams(searchParams.toString());
-    for (const [k, v] of Object.entries(updates)) {
-      if (v) params.set(k, v);
-      else params.delete(k);
-    }
-    const qs = params.toString();
-    startTransition(() => router.push(qs ? `${pathname}?${qs}` : pathname));
-  };
+  const hydrated = useHydrated();
+  // Shared optimistic URL-filter navigation (hooks/use-url-filter-navigation.ts):
+  // pending choices compose and stay displayed; the current Gantt stays
+  // visible (no global loader) while this card shows "Updating…".
+  const { push, shown, pending, isPending, searchParams } = useUrlFilterNavigation();
+  const selectedCompanyId = shown("companyId", serverCompanyId);
+  // A cleared department falls back to the workspace default, which only the
+  // server knows — keep showing the current one until it answers.
+  const selectedDepartment = pending.departmentId ?? serverDepartment;
+  const selectedProjectId = shown("projectId", serverProjectId);
+  const selectedProjectStatusId = shown("projectStatusId", serverProjectStatusId);
+  const selectedActivityStatus = shown("activityStatus", serverActivityStatus);
+  const selectedParticipantId = shown("participantId", serverParticipantId);
+  const selectedPriority = shown("priority", serverPriority);
 
   const departmentsInCompany = selectedCompanyId
     ? options.departments.filter((d) => d.companyId === selectedCompanyId)
@@ -257,13 +259,15 @@ export function GanttFilters({
       <section
         aria-label="Gantt filters"
         data-testid="gantt-filters"
-        className={cn("hidden lg:block rounded-lg border bg-card p-4 transition-opacity", isPending && "opacity-60")}
+        data-hydrated={hydrated ? "true" : undefined}
+        className="hidden lg:block rounded-lg border bg-card p-4"
         aria-busy={isPending}
       >
         <div className="flex items-center justify-between gap-2 mb-3 min-h-8">
           <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
             Filters
             {activeCount > 0 && <span className="ml-2 normal-case font-normal tracking-normal">({activeCount} active)</span>}
+            <FiltersUpdating show={isPending} testId="gantt-filters-updating" className="ml-3" />
           </p>
           {hasActiveFilters && clearButton()}
         </div>
