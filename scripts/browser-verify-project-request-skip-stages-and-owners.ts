@@ -138,8 +138,19 @@ async function main() {
     await pp.waitForURL((u) => u.pathname === `/project-requests/${ip.id}`, { timeout: 30000 });
     const ipText = await pp.locator("main").innerText();
     check("Submitted -> detail shows Intermediate 'Skipped — skipped by the requester' and Final still pending", ipText.includes("skipped by the requester at submission") && ipText.includes("Awaiting approval"));
-    const forgedRes = await pp.request.post(`${BASE_URL}/api/project-requests`, { data: { title: `BV Forged ${RUN_ID}`, description: "Forged skip final attempt via API.", importance: 2, replacesExisting: false, intermediateApproverIds: [], skipIntermediateApproval: true, skipFinalApproval: true } });
-    check("Direct API attempt to skip Final Approval without the permission -> 403", forgedRes.status() === 403);
+    // departmentId is REQUIRED by createProjectRequestSchema (destination
+    // department); without it the request is rejected by validation (422)
+    // BEFORE the authorization check, so it never tested authorization. Target
+    // the plain requester's own department A, where they hold no
+    // projectRequest.skipFinalApproval grant.
+    const requestsBeforeForged = await prisma.projectRequest.count({ where: { requesterId: plain.id } });
+    const forgedRes = await pp.request.post(`${BASE_URL}/api/project-requests`, { data: { title: `BV Forged ${RUN_ID}`, description: "Forged skip final attempt via API.", importance: 2, replacesExisting: false, intermediateApproverIds: [], departmentId: deptA.id, skipIntermediateApproval: true, skipFinalApproval: true } });
+    const forgedBody = await forgedRes.json().catch(() => ({}));
+    check(
+      "Direct API attempt to skip Final Approval without the permission -> 403 skip_final_approval_not_allowed, nothing created",
+      forgedRes.status() === 403 && forgedBody.code === "skip_final_approval_not_allowed" && (await prisma.projectRequest.count({ where: { requesterId: plain.id } })) === requestsBeforeForged,
+      `${forgedRes.status()} ${JSON.stringify(forgedBody).slice(0, 160)}`
+    );
 
     // ═══ 4. Revoke ═══
     console.log("\n=== 4. Permissions tab: revoke; requester loses the option ===\n");

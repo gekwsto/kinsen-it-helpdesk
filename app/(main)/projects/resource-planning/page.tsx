@@ -27,6 +27,8 @@ interface SearchParams {
   from?: string;
   /** Actual (default) / Expected timeline — see lib/timeline-mode.ts. */
   timeline?: string;
+  /** "Show eligible users": "1" adds active assignment-eligible users (participants only by default). */
+  eligible?: string;
 }
 
 /** v1, count-based (no hours/estimate field exists on ProjectActivity — see the architecture plan). Thresholds are approximate and labeled as such in the UI, never shown as fake precision. */
@@ -87,6 +89,8 @@ export default async function ResourcePlanningPage({
   }
 
   const subDepartmentId = params.subDepartmentId || undefined;
+  // Default OFF: rows are actual participants only (getResourcePlanningResources).
+  const showEligible = params.eligible === "1";
   const projectId = params.projectId || undefined;
   const status =
     params.status && (Object.values(ActivityStatus) as string[]).includes(params.status)
@@ -128,7 +132,7 @@ export default async function ResourcePlanningPage({
   const [result, projects, canEdit, priorityConfigs] = await Promise.all([
     getResourcePlanningData(
       { userId: session.user.id, role: session.user.role, customRoleId: session.user.customRoleId },
-      { departmentId, subDepartmentId, projectId, status, priority, rangeStart, rangeEnd, timelineMode }
+      { departmentId, subDepartmentId, projectId, status, priority, rangeStart, rangeEnd, timelineMode, includeEligible: showEligible }
     ),
     prisma.project.findMany({ where: { departmentId }, select: { id: true, title: true }, orderBy: { title: "asc" } }),
     // resourcePlanning.view never implies edit — this is the same
@@ -158,9 +162,9 @@ export default async function ResourcePlanningPage({
 
   // Department-role label per resource — DepartmentMembership first (real
   // per-department standing), falling back to the global Role label only
-  // for a resource reached via the cross-department bypass with no
-  // membership row here (e.g. an Admin/Director who happens to be
-  // activity/project-assignable without being a department member).
+  // for a participant with no membership row here (e.g. an Admin/Director
+  // who owns or is assigned to work in this department without being a
+  // department member).
   const [memberships, usersWithoutMembership] = await Promise.all([
     resourceIds.length > 0
       ? prisma.departmentMembership.findMany({
@@ -220,6 +224,7 @@ export default async function ResourcePlanningPage({
           unscheduled={unscheduled}
           resources={resources}
           timelineMode={timelineMode}
+          showEligible={showEligible}
         />
 
         <div className="flex-1 min-w-0 w-full space-y-3">
@@ -231,8 +236,8 @@ export default async function ResourcePlanningPage({
             <div className="flex flex-col items-center justify-center gap-3 rounded-lg border py-16 text-center text-muted-foreground">
               <Building2 className="h-8 w-8" />
               <p className="text-sm">
-                No assignable agents found for {selectedDepartment.name}
-                {subDepartmentId ? " in this sub-department" : ""}.
+                No one participates in projects or activities matching these filters in {selectedDepartment.name}
+                {subDepartmentId ? " (this sub-department)" : ""}.
               </p>
             </div>
           ) : (

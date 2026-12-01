@@ -11,10 +11,12 @@ import { GanttChart, GanttGroup, GanttDependency } from "@/components/gantt/gant
 import { getProgressConfigsForDepartments, resolveProgressPercentOrNull } from "@/lib/activities/activity-progress";
 import { getActivityStatusDisplayConfigsForDepartments, resolveActivityStatusDisplay } from "@/lib/services/activity-status-config";
 import { getFacilitiesServicesDepartmentId, formatFacilitiesQuarterLabel } from "@/lib/services/project-facilities-service";
+import { participantActivityWhere } from "@/lib/services/participation-service";
 
 interface SearchParams {
   status?: string;
   projectId?: string;
+  /** Participant filter — Activity owner / assigned user, or Project owner / co-owner / responsible person. */
   userId?: string;
   departmentId?: string;
   from?: string;
@@ -86,7 +88,10 @@ export default async function ActivityGanttPage({
   const andConditions: any[] = [scope];
   if (params.status) andConditions.push({ status: params.status });
   if (params.projectId) andConditions.push({ projectId: params.projectId });
-  if (params.userId) andConditions.push({ assignedUsers: { some: { id: params.userId } } });
+  // Participation-based (lib/services/participation-service.ts): activities the
+  // user owns / is assigned to, plus every activity of a project they own,
+  // co-own or are responsible for — never role- or membership-based.
+  if (params.userId) andConditions.push(participantActivityWhere(params.userId));
   if (params.from || params.to) {
     andConditions.push({
       OR: [

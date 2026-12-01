@@ -54,7 +54,7 @@ async function main() {
   try {
     console.log("\n=== A. Param parsing ===\n");
     const p = parseProjectGanttFilters({ activityStatus: "NOPE", projectId: "all", companyId: "  ", assigneeId: f.assignees[0].id, projectStatusId: f.statusDefinitionIds[0] });
-    check("A1. unknown Activity Status dropped; 'all' and blanks ignored; real ids kept", p.activityStatus === undefined && p.projectId === undefined && p.companyId === undefined && p.assigneeId === f.assignees[0].id && p.projectStatusId === f.statusDefinitionIds[0], p);
+    check("A1. unknown Activity Status dropped; 'all' and blanks ignored; real ids kept", p.activityStatus === undefined && p.projectId === undefined && p.companyId === undefined && p.participantId === f.assignees[0].id && p.projectStatusId === f.statusDefinitionIds[0], p);
     check("A2. valid ActivityStatus kept", parseProjectGanttFilters({ activityStatus: "IN_PROGRESS" }).activityStatus === ActivityStatus.IN_PROGRESS);
 
     console.log("\n=== B. Scope — ADMIN ===\n");
@@ -96,8 +96,8 @@ async function main() {
     const mAllCarol = await query(f, mAll.scopeWhere, { assigneeId: f.assignees[2].id });
     check("C9. a filter can't reach outside the union (b1-only assignee -> nothing)", mAllCarol.length === 0);
     const mAllOpts = await getProjectGanttFilterOptions(f.member.id, Role.USER, mAll.scopeWhere, undefined, undefined);
-    const mAllUserIds = mAllOpts.assignees.map((u) => u.id);
-    check("C10. 'All' options: Projects of a1 + a2 only; assignees within the union only (Carol never)", mAllOpts.projects.some((x) => x.id === f.projects.other) && mAllOpts.projects.some((x) => x.id === f.projects.long) && !mAllOpts.projects.some((x) => x.id === f.projects.beta) && mAllUserIds.includes(f.assignees[1].id) && !mAllUserIds.includes(f.assignees[2].id));
+    const mAllUserIds = mAllOpts.participants.map((u) => u.id);
+    check("C10. 'All' options: Projects of a1 + a2 only; participants within the union only (Carol never)", mAllOpts.projects.some((x) => x.id === f.projects.other) && mAllOpts.projects.some((x) => x.id === f.projects.long) && !mAllOpts.projects.some((x) => x.id === f.projects.beta) && mAllUserIds.includes(f.assignees[1].id) && !mAllUserIds.includes(f.assignees[2].id));
     check("C11. 'All' Activity Status options come from the authorized departments' configuration", mAllOpts.activityStatuses.length > 0 && mAllOpts.activityStatuses.every((o) => !!o.label));
 
     const sAll = await resolveProjectGanttScope(f.single.id, Role.USER, GANTT_ALL_DEPARTMENTS, ws);
@@ -136,7 +136,7 @@ async function main() {
     const inProg = await query(f, aAll.scopeWhere, { companyId: f.companies.alpha, activityStatus: "IN_PROGRESS" });
     check("E1. Activity Status -> parent Projects kept, only matching Activities included", sameSet(inProg.map((r) => r.id), [f.projects.long, f.projects.wide, f.projects.other]) && inProg.every((r) => r.activities.length > 0 && r.activities.every((a) => a.status === ActivityStatus.IN_PROGRESS)));
     const carol = await query(f, aAll.scopeWhere, { assigneeId: f.assignees[2].id });
-    check("E2. Assigned User -> only Projects containing their Activities, only those Activities", carol.length === 1 && carol[0].id === f.projects.beta && carol[0].activities.length === 1 && carol[0].activities[0].assignedUsers.some((u) => u.id === f.assignees[2].id));
+    check("E2. Activity-level participant (legacy ?assigneeId= alias) -> only Projects containing their Activities, only those Activities", carol.length === 1 && carol[0].id === f.projects.beta && carol[0].activities.length === 1 && carol[0].activities[0].assignedUsers.some((u) => u.id === f.assignees[2].id));
     const bobDone = await query(f, aAll.scopeWhere, { assigneeId: f.assignees[1].id, activityStatus: "COMPLETED" });
     check("E3. Assignee + Activity Status combine (AND) per Activity", bobDone.length > 0 && bobDone.every((r) => r.activities.every((a) => a.status === ActivityStatus.COMPLETED && a.assignedUsers.some((u) => u.id === f.assignees[1].id))));
     const none = await query(f, aAll.scopeWhere, { assigneeId: f.assignees[0].id, activityStatus: "COMPLETED" });
@@ -149,8 +149,8 @@ async function main() {
     check("F1. departments = member's project.view departments only (a1, a2 — never b1)", sameSet(mo.departments.map((d) => d.id), [f.departments.a1, f.departments.a2]), mo.departments.map((d) => d.name));
     check("F2. companies = companies of those departments only (Alpha, not Beta)", mo.companies.some((c) => c.id === f.companies.alpha) && !mo.companies.some((c) => c.id === f.companies.beta));
     check("F3. projects = scoped Projects only", mo.projects.some((x) => x.id === f.projects.long) && mo.projects.some((x) => x.id === f.projects.wide) && !mo.projects.some((x) => x.id === f.projects.other || x.id === f.projects.beta));
-    const ids = mo.assignees.map((u) => u.id);
-    check("F4. assignees = users assigned within scope (Alice, Bob) — Carol (b1 only) never offered", ids.includes(f.assignees[0].id) && ids.includes(f.assignees[1].id) && !ids.includes(f.assignees[2].id), mo.assignees);
+    const ids = mo.participants.map((u) => u.id);
+    check("F4. participants = users taking part within scope (Alice, Bob, the project owner) — Carol (b1 only) never offered", ids.includes(f.assignees[0].id) && ids.includes(f.assignees[1].id) && ids.includes(f.admin.id) && !ids.includes(f.assignees[2].id), mo.participants);
     const configured = (await getDepartmentActivityStatusRows(f.departments.a1)).filter((r) => r.isEnabled);
     check("F5. Activity Status options = the department's configured ENABLED statuses, in its order and labels", JSON.stringify(mo.activityStatuses) === JSON.stringify(configured.map((r) => ({ value: r.status, label: r.label }))), { got: mo.activityStatuses, want: configured.map((r) => r.label) });
     const defs = await prisma.projectStatusDefinition.count();
@@ -159,7 +159,7 @@ async function main() {
     console.log("\n=== G. Company narrowing of options (ADMIN, all departments) ===\n");
     const go = await getProjectGanttFilterOptions(f.admin.id, Role.ADMIN, aAll.scopeWhere, undefined, f.companies.beta);
     check("G1. Company Beta -> fixture projects offered: only the Beta Project", go.projects.filter((x) => Object.values(f.projects).includes(x.id)).map((x) => x.id).join() === f.projects.beta);
-    check("G2. Company Beta -> Carol offered, Alice not", go.assignees.some((u) => u.id === f.assignees[2].id) && !go.assignees.some((u) => u.id === f.assignees[0].id));
+    check("G2. Company Beta -> Carol offered, Alice not", go.participants.some((u) => u.id === f.assignees[2].id) && !go.participants.some((u) => u.id === f.assignees[0].id));
     check("G3. ADMIN sees every department incl. both Companies' fixture departments", Object.values(f.departments).every((id) => go.departments.some((d) => d.id === id)));
 
     console.log("\n=== H. Left panel clamp (pure) ===\n");

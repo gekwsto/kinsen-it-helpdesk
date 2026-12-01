@@ -118,6 +118,7 @@ export function IntermediateApprovalActions({ requestId, approvers, myRow }: Int
             onCancel={cancel}
             onConfirm={submit}
             showAssessment={false}
+            stageLabel="Intermediate approval"
           />
         </>
       )}

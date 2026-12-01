@@ -31,11 +31,12 @@
  *  10. An activity with real dates fully outside [rangeStart, rangeEnd] is
  *      dropped entirely by getResourcePlanningEvents — not in `events`, not
  *      in `unscheduled`.
- *  11. getResourcePlanningResources includes a user who is ONLY
- *      project-assignable (not activity-assignable) — the union, not just
- *      getAssignableUsersForActivity — tagged assignableFor: ["project"].
- *  12. An inactive user, even if otherwise eligible (active DepartmentMembership,
- *      assignable role), never appears as a resource.
+ *  11. Rows are PARTICIPATION-based (lib/services/participation-service.ts):
+ *      a project-only-assignable user with no participation gets NO row;
+ *      once they participate (project co-owner) they get one, still tagged
+ *      assignableFor: ["project"] — eligibility flags are unchanged and
+ *      independent of row visibility.
+ *  12. An inactive user never appears as a resource, even as a participant.
  *  13. Priority filter (getResourcePlanningEvents) narrows events to one
  *      ActivityPriority.
  *  14. Returned `events` are sorted canonical-priority-first (URGENT before
@@ -61,10 +62,9 @@
  *  18. An activity assigned to a user with NO activity.assignable/
  *      project.assignable standing in this department still appears in
  *      `events` (in range) under that user's id.
- *  19. getResourcePlanningResources grows a row for that same user (tagged
- *      assignableFor: [] — visible, but not offered as a new-assignment
- *      drag target) even though they'd never appear via the assignable-
- *      permission union alone.
+ *  19. getResourcePlanningResources has a row for that same user (an
+ *      assignee is a participant) tagged assignableFor: [] — visible, but
+ *      not offered as a new-assignment drag target.
  *  20. An activity with zero assignees is no longer dropped — it appears in
  *      `unscheduled` with unscheduledReason: "no-assignee", dates
  *      preserved (not nulled out).
@@ -504,7 +504,7 @@ async function main() {
     );
     check("They're all distinct activity ids — not merged/deduped into one", uniqueIds.size === sameAgentSameRange.length);
 
-    console.log("\nTesting getResourcePlanningResources: union with project-only-assignable users...\n");
+    console.log("\nTesting getResourcePlanningResources: rows are participation-based, eligibility flags unchanged...\n");
     const projectAssignablePerm = await prisma.permission.findUnique({ where: { key: "project.assignable" } });
     check("project.assignable permission is seeded", projectAssignablePerm !== null);
     if (projectAssignablePerm) {
@@ -534,10 +534,13 @@ async function main() {
       });
       membershipIds.push(projectOnlyMembership.id);
 
-      const resourcesWithUnion = await getResourcePlanningResources(deptA.id);
-      const projectOnlyResource = resourcesWithUnion.find((r) => r.id === projectOnlyUser!.id);
-      check("Project-only-assignable user appears in the resource union", !!projectOnlyResource);
-      check("Project-only-assignable user is tagged assignableFor: ['project'] only", JSON.stringify(projectOnlyResource?.assignableFor) === '["project"]');
+      const beforeParticipation = await getResourcePlanningResources({ departmentId: deptA.id });
+      check("Project-only-assignable user WITHOUT participation gets no row (eligibility alone never adds a row)", !beforeParticipation.some((r) => r.id === projectOnlyUser!.id));
+      await prisma.project.update({ where: { id: project.id }, data: { owners: { connect: [{ id: projectOnlyUser.id }] } } });
+      const resourcesWithParticipation = await getResourcePlanningResources({ departmentId: deptA.id });
+      const projectOnlyResource = resourcesWithParticipation.find((r) => r.id === projectOnlyUser!.id);
+      check("...once they participate (project co-owner) they get a row", !!projectOnlyResource);
+      check("...still tagged assignableFor: ['project'] only (eligibility flags unchanged)", JSON.stringify(projectOnlyResource?.assignableFor) === '["project"]');
     }
 
     console.log("\nTesting getResourcePlanningResources excludes inactive users...\n");
@@ -548,8 +551,9 @@ async function main() {
       data: { userId: inactiveAgent.id, departmentId: deptA.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL },
     });
     membershipIds.push(inactiveMembership.id);
-    const resourcesAfterInactive = await getResourcePlanningResources(deptA.id);
-    check("An inactive user never appears as a resource even with an otherwise-eligible active membership", !resourcesAfterInactive.some((r) => r.id === inactiveAgent!.id));
+    await prisma.project.update({ where: { id: project.id }, data: { responsiblePeople: { connect: [{ id: inactiveAgent.id }] } } });
+    const resourcesAfterInactive = await getResourcePlanningResources({ departmentId: deptA.id });
+    check("An inactive user never appears as a resource, even as an eligible participant", !resourcesAfterInactive.some((r) => r.id === inactiveAgent!.id));
 
     console.log("\nTesting the core regression fix: an activity assigned to a user with NO activity.assignable/project.assignable standing still shows up...\n");
     // No DepartmentMembership at all in deptA — genuinely not "currently
@@ -587,15 +591,9 @@ async function main() {
     );
     check("getResourcePlanningEvents' own assignedUserIds output includes them", assignedUserIdsInScope.includes(unassignableAgent.id));
 
-    const resourcesWithoutReconciliation = await getResourcePlanningResources(deptA.id, undefined, []);
-    check(
-      "Without threading assignedUserIds back in, they correctly do NOT get a row (proves the fix is the reconciliation, not a general leak)",
-      !resourcesWithoutReconciliation.some((r) => r.id === unassignableAgent!.id)
-    );
-
-    const resourcesWithReconciliation = await getResourcePlanningResources(deptA.id, undefined, assignedUserIdsInScope);
-    const orphanResource = resourcesWithReconciliation.find((r) => r.id === unassignableAgent!.id);
-    check("Threading it back in (as getResourcePlanningData does) DOES grow a row for them", !!orphanResource);
+    const resourcesForOrphan = await getResourcePlanningResources({ departmentId: deptA.id });
+    const orphanResource = resourcesForOrphan.find((r) => r.id === unassignableAgent!.id);
+    check("An assignee is a participant: they have a row even without any assignable standing", !!orphanResource);
     check("...tagged assignableFor: [] (visible, but never offered as a NEW drag-and-drop assignment target)", JSON.stringify(orphanResource?.assignableFor) === "[]");
 
     console.log("\nTesting department/workspace isolation still holds after broadening the query...\n");
@@ -624,7 +622,7 @@ async function main() {
       "deptB's activity never leaks into deptA's events, even unfiltered by resource",
       !deptAEventsAfterDeptBSetup.some((e) => e.id === deptBActivity.id) && !deptAUnscheduledAfterDeptBSetup.some((e) => e.id === deptBActivity.id)
     );
-    const deptAResourcesAfterDeptBSetup = await getResourcePlanningResources(deptA.id);
+    const deptAResourcesAfterDeptBSetup = await getResourcePlanningResources({ departmentId: deptA.id });
     check("deptB's user never gets a row in deptA's resource list", !deptAResourcesAfterDeptBSetup.some((r) => r.id === deptBUser!.id));
   } finally {
     console.log("\nCleaning up test data...\n");

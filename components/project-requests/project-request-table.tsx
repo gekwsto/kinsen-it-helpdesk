@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { toast } from "sonner";
@@ -90,6 +90,15 @@ export interface ProjectRequestRow {
    * see createProjectFromApprovedRequest's own doc comment.
    */
   canCompleteSetup: boolean;
+  /**
+   * Server-computed (status === PENDING_INTERMEDIATE_APPROVAL AND this
+   * viewer's own ProjectRequestIntermediateApprover row is still PENDING —
+   * the same rule buildAwaitingMyIntermediateApprovalWhere encodes). A UI
+   * convenience only; decideIntermediateApproval independently re-checks
+   * selection, isActive and status on every submit. Mutually exclusive with
+   * canDecideNow (different request statuses).
+   */
+  canDecideIntermediateNow: boolean;
 }
 
 interface ProjectRequestTableProps {
@@ -98,6 +107,15 @@ interface ProjectRequestTableProps {
 }
 
 type Decision = "approve" | "reject";
+/** Which approval stage a quick decision belongs to — decided by the row itself, never chosen by the user. */
+type DecisionStage = "final" | "intermediate";
+
+/** The stage this viewer can decide RIGHT NOW for this row, or null. */
+function decidableStage(r: ProjectRequestRow): DecisionStage | null {
+  if (r.canDecideNow) return "final";
+  if (r.canDecideIntermediateNow) return "intermediate";
+  return null;
+}
 
 /**
  * Inline Preview/Approve/Reject for the Project Requests list — same UX
@@ -108,6 +126,13 @@ type Decision = "approve" | "reject";
  * POST /api/project-requests/[id]/approval endpoint the detail page's
  * ApprovalActions uses — never a second/duplicated approval modal or a
  * second copy of the decision logic.
+ *
+ * Intermediate-stage rows (canDecideIntermediateNow — "Awaiting My
+ * Intermediate Approval") use the SAME preview + decision dialog, routed to
+ * the intermediate stage's OWN endpoint (POST
+ * /api/project-requests/[id]/intermediate-approval → decideIntermediateApproval),
+ * with the dialog's assessment field hidden exactly like the detail page's
+ * IntermediateApprovalActions — never the final /approval workflow.
  */
 /** The persisted intermediate decision that rejected this request, if it was rejected during Intermediate Approval. */
 function intermediateRejection(r: { intermediateApprovers: ProjectRequestRow["intermediateApprovers"] }) {
@@ -118,8 +143,15 @@ export function ProjectRequestTable({ requests, emptyMessage }: ProjectRequestTa
   const router = useRouter();
 
   const [previewTarget, setPreviewTarget] = useState<ProjectRequestRow | null>(null);
-  const [decisionTarget, setDecisionTarget] = useState<{ row: ProjectRequestRow; decision: Decision } | null>(null);
+  const [decisionTarget, setDecisionTarget] = useState<{ row: ProjectRequestRow; decision: Decision; stage: DecisionStage } | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  // Synchronous duplicate-submit guard: `submitting` state only disables the
+  // confirm button after the next render, so a fast double click could
+  // otherwise POST twice. (The server is race-safe either way.)
+  const inFlight = useRef(false);
+  // The stage the decision dialog renders for — kept after it closes so the
+  // closing animation never flashes the other stage's fields.
+  const [dialogStage, setDialogStage] = useState<DecisionStage>("final");
   const [serverError, setServerError] = useState<string | null>(null);
 
   // Opening a decision FROM the preview modal closes the preview first —
@@ -127,9 +159,12 @@ export function ProjectRequestTable({ requests, emptyMessage }: ProjectRequestTa
   // "preview still shows stale data after a decision" problem rather than
   // trying to reconcile two open dialogs.
   const openDecision = (row: ProjectRequestRow, decision: Decision) => {
+    const stage = decidableStage(row);
+    if (!stage) return;
     setPreviewTarget(null);
     setServerError(null);
-    setDecisionTarget({ row, decision });
+    setDialogStage(stage);
+    setDecisionTarget({ row, decision, stage });
   };
 
   const cancelDecision = () => {
@@ -138,11 +173,16 @@ export function ProjectRequestTable({ requests, emptyMessage }: ProjectRequestTa
   };
 
   const submitDecision = async ({ businessAssessment }: { businessAssessment: string }) => {
-    if (!decisionTarget) return;
-    const { row, decision } = decisionTarget;
+    if (!decisionTarget || inFlight.current) return;
+    const { row, decision, stage } = decisionTarget;
+    inFlight.current = true;
     setSubmitting(true);
     setServerError(null);
     try {
+      if (stage === "intermediate") {
+        await submitIntermediateDecision(row, decision, businessAssessment);
+        return;
+      }
       const res = await fetch(`/api/project-requests/${row.id}/approval`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -182,8 +222,40 @@ export function ProjectRequestTable({ requests, emptyMessage }: ProjectRequestTa
       // Dialog deliberately stays open (decisionTarget untouched) so the
       // typed assessment is never lost on a failed submit.
     } finally {
+      inFlight.current = false;
       setSubmitting(false);
     }
+  };
+
+  /**
+   * Intermediate stage — same request/response contract as the detail
+   * page's IntermediateApprovalActions (same endpoint, same body, same
+   * toasts). Throws on a retryable failure so submitDecision's shared catch
+   * keeps the dialog open with the error inline.
+   */
+  const submitIntermediateDecision = async (row: ProjectRequestRow, decision: Decision, businessAssessment: string) => {
+    const res = await fetch(`/api/project-requests/${row.id}/intermediate-approval`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ decision, businessAssessment: businessAssessment || undefined }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      if (res.status === 409 || res.status === 404) {
+        // Already decided (by this user elsewhere, or the request was
+        // rejected by another approver / moved on) — nothing to retry.
+        toast.error(`${err.message ?? "This request is no longer awaiting your intermediate approval."} Refreshing.`);
+        setDecisionTarget(null);
+        router.refresh();
+        return;
+      }
+      throw new Error(err.message ?? err.error ?? "Failed to submit decision");
+    }
+    toast.success(decision === "approve" ? "Intermediate approval recorded" : "Request rejected");
+    setDecisionTarget(null);
+    // Re-runs the server page: the row leaves "Awaiting My Intermediate
+    // Approval" (its own approver row is no longer PENDING).
+    router.refresh();
   };
 
   return (
@@ -247,7 +319,7 @@ export function ProjectRequestTable({ requests, emptyMessage }: ProjectRequestTa
                         <Button size="sm" variant="ghost" onClick={() => setPreviewTarget(r)} title="Preview this request">
                           <Eye className="h-3.5 w-3.5" />
                         </Button>
-                        {r.canDecideNow && (
+                        {decidableStage(r) && (
                           <>
                             <Button size="sm" variant="outline" disabled={rowBusy} onClick={() => openDecision(r, "approve")}>
                               <Check className="h-3.5 w-3.5 mr-1.5 text-emerald-600" />
@@ -461,7 +533,7 @@ export function ProjectRequestTable({ requests, emptyMessage }: ProjectRequestTa
             <Button variant="outline" onClick={() => setPreviewTarget(null)}>
               Close
             </Button>
-            {previewTarget?.canDecideNow && (
+            {previewTarget && decidableStage(previewTarget) && (
               <>
                 <Button variant="outline" onClick={() => openDecision(previewTarget, "reject")}>
                   <X className="h-3.5 w-3.5 mr-1.5 text-destructive" />
@@ -485,6 +557,8 @@ export function ProjectRequestTable({ requests, emptyMessage }: ProjectRequestTa
         serverError={serverError}
         onCancel={cancelDecision}
         onConfirm={submitDecision}
+        showAssessment={dialogStage === "final"}
+        stageLabel={dialogStage === "intermediate" ? "Intermediate approval" : undefined}
       />
     </div>
   );

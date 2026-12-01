@@ -668,7 +668,14 @@ export function ResourceTimeline({ resources, events, rangeStart, rangeEnd, view
                     </Avatar>
                     <div className="min-w-0">
                       <p className="text-xs font-medium truncate">{r.name ?? r.email}</p>
-                      <p className="text-[10px] text-muted-foreground truncate">{r.roleLabel}</p>
+                      <p className="text-[10px] text-muted-foreground truncate">
+                        {r.roleLabel}
+                        {!r.isParticipant && (
+                          <span className="ml-1 rounded border px-1 text-[9px]" data-testid="rp-eligible-marker" title="Eligible for assignment — not taking part in this work yet">
+                            Eligible
+                          </span>
+                        )}
+                      </p>
                       <div className="flex items-center gap-1 mt-0.5">
                         <Badge variant="secondary" className={cn("text-[9px] px-1 py-0 h-4", r.utilization.className)}>
                           {r.utilization.label}

@@ -42,7 +42,9 @@ interface SearchParams {
   projectStatusId?: string;
   /** ActivityStatus enum key. */
   activityStatus?: string;
-  /** Activity assignee (ProjectActivity.assignedUsers). */
+  /** Participant — Project owner / co-owner / responsible person or Activity owner / assigned user (lib/services/participation-service.ts). */
+  participantId?: string;
+  /** Legacy alias of participantId. */
   assigneeId?: string;
   /** In-chart Priority filter (client-side, see lib/gantt-filters.ts). */
   priority?: string;
@@ -123,7 +125,7 @@ export default async function ProjectGanttPage({
   }
   const effectiveDepartmentId = scope.effectiveDepartmentId;
 
-  // Company / Project / Project Status / Activity Status / Assignee —
+  // Company / Project / Project Status / Activity Status / Participant —
   // narrowing only, hierarchy-preserving (see buildProjectGanttWhere).
   const filters = parseProjectGanttFilters(params);
   const { projectWhere, activityWhere } = buildProjectGanttWhere(scope.scopeWhere, filters);
@@ -323,7 +325,7 @@ export default async function ProjectGanttPage({
         selectedProjectId={filters.projectId}
         selectedProjectStatusId={filters.projectStatusId}
         selectedActivityStatus={filters.activityStatus}
-        selectedAssigneeId={filters.assigneeId}
+        selectedParticipantId={filters.participantId}
         selectedPriority={params.priority}
         priorityOptions={priorityOptions}
       />

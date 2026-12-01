@@ -8,7 +8,8 @@
  * it instead of duplicating it.
  */
 import { prisma } from "@/lib/prisma";
-import { Role, ActivityStatus, ActivityPriority } from "@prisma/client";
+import { Role, ActivityStatus, ActivityPriority, type Prisma } from "@prisma/client";
+import { resolveParticipants } from "@/lib/services/participation-service";
 import { buildResourcePlanningWhere } from "@/lib/services/department-scope-service";
 import { getDefaultLegacyDepartmentId } from "@/lib/services/department-service";
 import {
@@ -28,6 +29,8 @@ import {
 export interface ResourcePlanningResource extends AssignableUserSummary {
   /** Which assignability check(s) this resource qualified through — shown as a badge only when it's not both. */
   assignableFor: Array<"activity" | "project">;
+  /** True when the user actually participates in the scoped dataset; false for a row added only by "Show eligible users". */
+  isParticipant: boolean;
 }
 
 export interface ResourceEvent {
@@ -54,58 +57,108 @@ export interface ResourceEvent {
 }
 
 /**
- * Rows for the timeline — the union of project- and activity-assignable
- * users (a resource useful for either kind of work, deduped by id, each
- * tagged with which check(s) it passed) PLUS anyone in `extraAssignedUserIds`
- * who isn't already in that union — real, current assignees of in-scope
- * activities whose role/membership has since changed and no longer grants
- * `activity.assignable`/`project.assignable`. Their row exists so their
- * actual assigned work is never hidden by a permission snapshot that no
- * longer matches (see getResourcePlanningData, which threads
- * getResourcePlanningEvents' own assignedUserIds output back in here) —
- * they're tagged `assignableFor: []` so the timeline still won't offer them
- * as a valid NEW drag-and-drop reassignment target (the PATCH route itself
- * also re-validates this via userHasAssignablePermissionForEntity either
- * way). Narrowed to a sub-department's active members when one is selected
- * — applied to the extras too, for the same reason it applies to the core
- * assignable set: a sub-department-scoped view shouldn't grow a row for
- * someone outside that sub-team just because of a data anomaly.
+ * Rows for the timeline = the PARTICIPANTS of the scoped dataset
+ * (lib/services/participation-service.ts): project owners / co-owners /
+ * responsible people of the in-scope projects, and owners / assigned users
+ * of the in-scope activities — each user once. A user with no participation
+ * gets no row, whatever their role (an administrator included); a
+ * participant always does, administrators included, even with only
+ * unscheduled work or project-level participation (their row simply has no
+ * bars — no artificial workload).
+ *
+ * The scope is exactly the one the events use (buildResourcePlanningActivityWhere:
+ * department incl. the legacy-department fallback, sub-department, project,
+ * status, priority). Project-level participants come from the parent
+ * projects of the in-scope activities, plus — when no activity-level filter
+ * (status / priority / sub-department) is active — every in-scope project of
+ * the department (so a project with no activities still shows its owners).
+ *
+ * Row VISIBILITY is separate from assignment ELIGIBILITY: `assignableFor`
+ * still comes from the unchanged assignability checks and only decides
+ * whether a row is a valid drag-and-drop reassignment target (the PATCH route
+ * re-validates either way). An eligible user with no participation simply
+ * has no row here — they remain assignable everywhere else (activity forms,
+ * pickers, the API). Inactive users get no row (as before). A selected
+ * sub-department keeps narrowing rows to its active members (as before).
+ *
+ * `includeEligible` ("Show eligible users", default off) additionally adds
+ * every active user the unchanged assignability checks already consider
+ * eligible in this department — participants or not — so an idle eligible
+ * user can be a drag-and-drop reassignment target. Rows are deduplicated by
+ * user; each is flagged `isParticipant`. Same department / sub-department
+ * scope, same `assignableFor` drop rules; workload is unaffected (an added
+ * user's row simply has no bars).
  */
+export interface ResourcePlanningResourceScope {
+  departmentId: string;
+  subDepartmentId?: string | null;
+  projectId?: string | null;
+  status?: ActivityStatus | null;
+  priority?: ActivityPriority | null;
+}
+
+/** The in-scope activities of a Resource Planning view — shared by events and resource rows so both always describe the same dataset. */
+export async function buildResourcePlanningActivityWhere(scope: ResourcePlanningResourceScope): Promise<Prisma.ProjectActivityWhereInput> {
+  const { departmentId, subDepartmentId, projectId, status, priority } = scope;
+  // ProjectActivity.departmentId is nullable — rows predating department
+  // scoping (or created by a path that never set it, e.g. seed/import data)
+  // sit with departmentId: null. Every OTHER department-scoped list query
+  // in this app (buildEntityListWhere, backing buildProjectListWhere/
+  // buildActivityListWhere/ticket lists) folds those legacy rows into
+  // whichever department is configured as the app's default legacy
+  // department (DEFAULT_DEPARTMENT_SLUG, "IT Department" here).
+  const legacyDepartmentId = await getDefaultLegacyDepartmentId();
+  const departmentWhere: Prisma.ProjectActivityWhereInput =
+    legacyDepartmentId && legacyDepartmentId === departmentId ? { OR: [{ departmentId }, { departmentId: null }] } : { departmentId };
+  return {
+    ...departmentWhere,
+    ...(subDepartmentId ? { subDepartmentId } : {}),
+    ...(projectId ? { projectId } : {}),
+    ...(status ? { status } : {}),
+    ...(priority ? { priority } : {}),
+  };
+}
+
 export async function getResourcePlanningResources(
-  departmentId: string,
-  subDepartmentId?: string | null,
-  extraAssignedUserIds: string[] = []
+  scope: ResourcePlanningResourceScope,
+  options: { includeEligible?: boolean } = {}
 ): Promise<ResourcePlanningResource[]> {
-  const [activityAssignable, projectAssignable] = await Promise.all([
+  const { departmentId, subDepartmentId, projectId, status, priority } = scope;
+  const activityWhere = await buildResourcePlanningActivityWhere(scope);
+  const activityLevelFilter = !!(status || priority || subDepartmentId);
+  let projectWhere: Prisma.ProjectWhereInput | null = null;
+  if (!activityLevelFilter) {
+    const legacyDepartmentId = await getDefaultLegacyDepartmentId();
+    projectWhere = {
+      ...(legacyDepartmentId && legacyDepartmentId === departmentId ? { OR: [{ departmentId }, { departmentId: null }] } : { departmentId }),
+      ...(projectId ? { id: projectId } : {}),
+    };
+  }
+
+  const [participants, activityAssignable, projectAssignable] = await Promise.all([
+    resolveParticipants({ projectWhere, activityWhere, includeActivityParentProjects: true }),
     getAssignableUsersForActivity(departmentId),
     getAssignableUsersForProject(departmentId),
   ]);
+  const activityEligible = new Set(activityAssignable.map((u) => u.id));
+  const projectEligible = new Set(projectAssignable.map((u) => u.id));
 
+  const flagsFor = (id: string): ResourcePlanningResource["assignableFor"] => [
+    ...(activityEligible.has(id) ? (["activity"] as const) : []),
+    ...(projectEligible.has(id) ? (["project"] as const) : []),
+  ];
   const byId = new Map<string, ResourcePlanningResource>();
-  for (const u of activityAssignable) {
-    byId.set(u.id, { ...u, assignableFor: ["activity"] });
+  for (const p of participants) {
+    if (!p.isActive) continue;
+    byId.set(p.id, { id: p.id, name: p.name, email: p.email, image: p.image, assignableFor: flagsFor(p.id), isParticipant: true });
   }
-  for (const u of projectAssignable) {
-    const existing = byId.get(u.id);
-    if (existing) {
-      if (!existing.assignableFor.includes("project")) existing.assignableFor.push("project");
-    } else {
-      byId.set(u.id, { ...u, assignableFor: ["project"] });
+  if (options.includeEligible) {
+    // The eligibility lists only ever contain active users (assignment-eligibility-service).
+    for (const u of [...activityAssignable, ...projectAssignable]) {
+      if (!byId.has(u.id)) byId.set(u.id, { id: u.id, name: u.name, email: u.email, image: u.image, assignableFor: flagsFor(u.id), isParticipant: false });
     }
   }
-
-  const missingIds = extraAssignedUserIds.filter((id) => !byId.has(id));
-  if (missingIds.length > 0) {
-    const extraUsers = await prisma.user.findMany({
-      where: { id: { in: missingIds }, isActive: true },
-      select: { id: true, name: true, email: true, image: true },
-    });
-    for (const u of extraUsers) {
-      byId.set(u.id, { ...u, assignableFor: [] });
-    }
-  }
-
-  let resources = Array.from(byId.values());
+  let resources: ResourcePlanningResource[] = [...byId.values()];
 
   if (subDepartmentId) {
     const memberships = await prisma.subDepartmentMembership.findMany({
@@ -181,34 +234,13 @@ export interface ResourcePlanningEventsResult {
 export async function getResourcePlanningEvents(
   filters: ResourcePlanningEventFilters
 ): Promise<ResourcePlanningEventsResult> {
-  const { departmentId, subDepartmentId, projectId, status, priority, rangeStart, rangeEnd } = filters;
+  const { departmentId, rangeStart, rangeEnd } = filters;
   const timelineMode = filters.timelineMode ?? DEFAULT_TIMELINE_MODE;
 
-  // ProjectActivity.departmentId is nullable — rows predating department
-  // scoping (or created by a path that never set it, e.g. seed/import data)
-  // sit with departmentId: null. Every OTHER department-scoped list query
-  // in this app (buildEntityListWhere, backing buildProjectListWhere/
-  // buildActivityListWhere/ticket lists) folds those legacy rows into
-  // whichever department is configured as the app's default legacy
-  // department (DEFAULT_DEPARTMENT_SLUG, "IT Department" here) — this query
-  // was missing that exact fallback, so a legacy activity a viewer had
-  // correctly assigned dates/assignees on (visible everywhere else in the
-  // app) simply never matched a strict `departmentId: departmentId` filter
-  // and was invisible on the Resource Planning grid.
-  const legacyDepartmentId = await getDefaultLegacyDepartmentId();
-  const departmentWhere =
-    legacyDepartmentId && legacyDepartmentId === departmentId
-      ? { OR: [{ departmentId }, { departmentId: null }] }
-      : { departmentId };
-
+  // Same in-scope activity set the resource rows are derived from (incl. the
+  // legacy-department fallback — see buildResourcePlanningActivityWhere).
   const activities = await prisma.projectActivity.findMany({
-    where: {
-      ...departmentWhere,
-      ...(subDepartmentId ? { subDepartmentId } : {}),
-      ...(projectId ? { projectId } : {}),
-      ...(status ? { status } : {}),
-      ...(priority ? { priority } : {}),
-    },
+    where: await buildResourcePlanningActivityWhere(filters),
     include: {
       assignedUsers: { select: { id: true } },
       project: { select: { id: true, title: true } },
@@ -303,6 +335,8 @@ export interface ResourcePlanningDataFilters {
   rangeStart: Date;
   rangeEnd: Date;
   timelineMode?: TimelineMode;
+  /** "Show eligible users" — see getResourcePlanningResources. Default false (participants only). */
+  includeEligible?: boolean;
 }
 
 export type ResourcePlanningDataResult =
@@ -326,7 +360,7 @@ export async function getResourcePlanningData(
   const scope = await buildResourcePlanningWhere(viewer.userId, viewer.role, filters.departmentId);
   if ("denied" in scope) return { denied: true };
 
-  const { events, unscheduled, assignedUserIds } = await getResourcePlanningEvents({
+  const { events, unscheduled } = await getResourcePlanningEvents({
     departmentId: filters.departmentId,
     subDepartmentId: filters.subDepartmentId,
     projectId: filters.projectId,
@@ -337,7 +371,15 @@ export async function getResourcePlanningData(
     timelineMode: filters.timelineMode,
   });
 
-  const resources = await getResourcePlanningResources(filters.departmentId, filters.subDepartmentId, assignedUserIds);
+  // Rows = participants of the same scoped dataset (every in-scope assignee
+  // is a participant, so no assigned work is ever without a row).
+  const resources = await getResourcePlanningResources({
+    departmentId: filters.departmentId,
+    subDepartmentId: filters.subDepartmentId,
+    projectId: filters.projectId,
+    status: filters.status,
+    priority: filters.priority,
+  }, { includeEligible: filters.includeEligible });
 
   return { denied: false, resources, events, unscheduled };
 }

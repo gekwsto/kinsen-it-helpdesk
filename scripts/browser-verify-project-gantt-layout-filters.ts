@@ -8,7 +8,7 @@
  *     keyboard + persistence), browser resize (desktop/tablet/mobile),
  *     dark theme, expand/collapse.
  *  F. Filters (ADMIN): Company, Department (incl. All), Project, Project
- *     Status, Activity Status, Assigned User — combined, hierarchy kept,
+ *     Status, Activity Status, Participant — combined, hierarchy kept,
  *     identical in Expected mode, Clear filters.
  *  M. Filters (non-admins): RBAC-scoped options, denied out-of-scope
  *     department, "All Departments" = union of authorized departments
@@ -194,7 +194,7 @@ async function main() {
         await p.getByTestId("gantt-filters-mobile-trigger").click();
         const dlg = p.getByRole("dialog");
         await dlg.waitFor();
-        const labels = ["Company", "Department", "Project", "Project Status", "Activity Status", "Assigned User", "Priority"];
+        const labels = ["Company", "Department", "Project", "Project Status", "Activity Status", "Participant", "Priority"];
         const present = await Promise.all(labels.map((l) => dlg.getByText(l, { exact: true }).count()));
         check("L19. mobile dialog offers all seven filters + Clear filters", present.every((c) => c === 1) && (await dlg.getByTestId("gantt-clear-filters").count()) === 1, present);
         await shot(p, "after-mobile-filters-dialog");
@@ -224,8 +224,8 @@ async function main() {
     await pickFilter(ap, "company", `GNT Beta ${f.run}`);
     let url = new URL(ap.url());
     check("F1. Company (Beta) widens Department to 'All departments in company' and narrows to Beta's Projects", url.searchParams.get("companyId") === f.companies.beta && url.searchParams.get("departmentId") === "all" && (await projectLink(ap, f.projectTitles.beta).count()) === 1 && (await projectLink(ap, f.projectTitles.long).count()) === 0, url.search);
-    await pickFilter(ap, "assignee", `Carol Fleet ${f.run}`);
-    check("F2. Assigned User -> only that user's Activity under its Project", (await projectLink(ap, f.projectTitles.beta).count()) === 1 && (await activityRowCount(ap)) === 1);
+    await pickFilter(ap, "participant", `Carol Fleet ${f.run}`);
+    check("F2. Participant (activity-level) -> only that user's Activity under its Project", (await projectLink(ap, f.projectTitles.beta).count()) === 1 && (await activityRowCount(ap)) === 1);
     await ap.getByTestId("gantt-clear-filters").click();
     await ap.waitForURL((u) => !u.search.includes("companyId"), { timeout: 30000 });
     await ap.waitForTimeout(800);
@@ -270,10 +270,10 @@ async function main() {
     const coOpts = (await mp.getByRole("option").allTextContents()).map((t) => t.trim());
     await mp.keyboard.press("Escape");
     check("M2. Company options = own departments' companies only", coOpts.includes(`GNT Alpha ${f.run}`) && !coOpts.includes(`GNT Beta ${f.run}`), coOpts);
-    await mp.locator('button[role="combobox"][id="gantt-filter-assignee-card"]').click();
+    await mp.locator('button[role="combobox"][id="gantt-filter-participant-card"]').click();
     const userOpts = (await mp.getByRole("option").allTextContents()).map((t) => t.trim());
     await mp.keyboard.press("Escape");
-    check("M3. Assigned User options never include users outside scope", !userOpts.includes(`Carol Fleet ${f.run}`) && userOpts.includes(`Alice Planner ${f.run}`), userOpts);
+    check("M3. Participant options never include users outside scope", !userOpts.includes(`Carol Fleet ${f.run}`) && userOpts.includes(`Alice Planner ${f.run}`), userOpts);
     await pickFilter(mp, "department", f.departmentNames.a2);
     check("M4. switching to the second own department shows its Projects (inspect across authorized departments)", (await projectLink(mp, f.projectTitles.other).count()) === 1 && (await projectLink(mp, f.projectTitles.long).count()) === 0);
     await mp.goto(`${BASE}/projects/gantt?departmentId=${f.departments.b1}`, { waitUntil: "domcontentloaded" });
@@ -284,7 +284,7 @@ async function main() {
     await pickFilter(mp, "department", "All Departments");
     let murl = new URL(mp.url());
     check("M6. member picks 'All Departments' -> Projects of BOTH own departments, none of b1", murl.searchParams.get("departmentId") === "all" && (await projectLink(mp, f.projectTitles.long).count()) === 1 && (await projectLink(mp, f.projectTitles.other).count()) === 1 && (await projectLink(mp, f.projectTitles.beta).count()) === 0, murl.search);
-    await mp.locator('button[role="combobox"][id="gantt-filter-assignee-card"]').click();
+    await mp.locator('button[role="combobox"][id="gantt-filter-participant-card"]').click();
     const allUserOpts = (await mp.getByRole("option").allTextContents()).map((t) => t.trim());
     await mp.keyboard.press("Escape");
     check("M7. 'All Departments' assignee options stay inside the union (Bob from a2 yes, Carol from b1 never)", allUserOpts.includes(`Bob Builder ${f.run}`) && !allUserOpts.includes(`Carol Fleet ${f.run}`), allUserOpts);

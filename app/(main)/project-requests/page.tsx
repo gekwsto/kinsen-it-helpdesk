@@ -97,6 +97,15 @@ export default async function ProjectRequestsPage({
   const rowsWithActions = requests.map((r) => ({
     ...r,
     canDecideNow: r.status === "PENDING_APPROVAL" && (scope.hasGlobalApprove || scope.approveDepartmentIds.includes(r.departmentId)),
+    // INTERMEDIATE stage — the exact rule buildAwaitingMyIntermediateApprovalWhere
+    // encodes (request still PENDING_INTERMEDIATE_APPROVAL AND this viewer's
+    // own selected-approver row is still PENDING), evaluated on the
+    // already-included intermediateApprovers — zero additional queries. UI
+    // convenience only: decideIntermediateApproval re-checks selection,
+    // isActive and status on every submit.
+    canDecideIntermediateNow:
+      r.status === "PENDING_INTERMEDIATE_APPROVAL" &&
+      r.intermediateApprovers.some((a) => a.approver.id === session.user.id && a.status === "PENDING"),
     // Same scope, applied at the Project-setup stage instead of the decision
     // stage: APPROVED + no Project yet + this viewer currently holds
     // projectRequest.approve for the row's own department — not tied to

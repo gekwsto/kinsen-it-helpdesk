@@ -25,7 +25,7 @@ const CANONICAL_PRIORITY_OPTIONS: PriorityFilterOption[] = [ActivityPriority.URG
 );
 
 /** Every param this component owns — Clear filters removes all of them (incl. legacy no-UI params). */
-const FILTER_PARAMS = ["companyId", "departmentId", "projectId", "projectStatusId", "activityStatus", "assigneeId", "priority", "status", "userId", "from", "to"] as const;
+const FILTER_PARAMS = ["companyId", "departmentId", "projectId", "projectStatusId", "activityStatus", "participantId", "assigneeId", "priority", "status", "userId", "from", "to"] as const;
 
 interface GanttFiltersProps {
   options: ProjectGanttFilterOptions;
@@ -38,7 +38,8 @@ interface GanttFiltersProps {
   selectedProjectId?: string;
   selectedProjectStatusId?: string;
   selectedActivityStatus?: string;
-  selectedAssigneeId?: string;
+  /** Participant (Project owner / co-owner / responsible person, Activity owner / assigned user). */
+  selectedParticipantId?: string;
   selectedPriority?: string;
   priorityOptions?: PriorityFilterOption[];
 }
@@ -60,7 +61,7 @@ export function GanttFilters({
   selectedProjectId,
   selectedProjectStatusId,
   selectedActivityStatus,
-  selectedAssigneeId,
+  selectedParticipantId,
   selectedPriority,
   priorityOptions = CANONICAL_PRIORITY_OPTIONS,
 }: GanttFiltersProps) {
@@ -90,7 +91,7 @@ export function GanttFilters({
       ? [...departmentsInCompany, ...options.departments.filter((d) => d.id === selectedDepartment)]
       : departmentsInCompany;
 
-  // Project / Assignee options are derived from the Department + Company
+  // Project / Participant options are derived from the Department + Company
   // scope, so a value picked under the previous scope is cleared with it.
   const handleCompanyChange = (value: string) => {
     const companyId = value === ALL ? null : value;
@@ -100,9 +101,9 @@ export function GanttFilters({
       // company's departments when allowed, else the company's first one.
       departmentId = canSelectAllDepartments ? ALL : (options.departments.find((d) => d.companyId === companyId)?.id ?? null);
     }
-    push({ companyId, ...(departmentId !== undefined ? { departmentId } : {}), projectId: null, assigneeId: null });
+    push({ companyId, ...(departmentId !== undefined ? { departmentId } : {}), projectId: null, participantId: null, assigneeId: null });
   };
-  const handleDepartmentChange = (value: string) => push({ departmentId: value, projectId: null, assigneeId: null });
+  const handleDepartmentChange = (value: string) => push({ departmentId: value, projectId: null, participantId: null, assigneeId: null });
   const set = (key: string) => (value: string) => push({ [key]: value === ALL ? null : value });
 
   const activeCount = [
@@ -111,7 +112,7 @@ export function GanttFilters({
     selectedProjectId,
     selectedProjectStatusId,
     selectedActivityStatus,
-    selectedAssigneeId,
+    selectedParticipantId,
     selectedPriority,
   ].filter(Boolean).length;
   const legacyActive = ["status", "userId", "from", "to"].some((k) => searchParams.get(k));
@@ -211,15 +212,15 @@ export function GanttFilters({
         </Select>
       )}
       {field(
-        `gantt-filter-assignee-${ctx}`,
-        "Assigned User",
-        <Select value={selectedAssigneeId ?? ALL} onValueChange={set("assigneeId")}>
-          <SelectTrigger id={`gantt-filter-assignee-${ctx}`} className={TRIGGER}>
-            <SelectValue placeholder="All assigned users" />
+        `gantt-filter-participant-${ctx}`,
+        "Participant",
+        <Select value={selectedParticipantId ?? ALL} onValueChange={(v) => push({ participantId: v === ALL ? null : v, assigneeId: null })}>
+          <SelectTrigger id={`gantt-filter-participant-${ctx}`} className={TRIGGER}>
+            <SelectValue placeholder="All participants" />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value={ALL}>All assigned users</SelectItem>
-            {options.assignees.map((u) => (
+            <SelectItem value={ALL}>All participants</SelectItem>
+            {options.participants.map((u) => (
               <SelectItem key={u.id} value={u.id}>{u.name}</SelectItem>
             ))}
           </SelectContent>

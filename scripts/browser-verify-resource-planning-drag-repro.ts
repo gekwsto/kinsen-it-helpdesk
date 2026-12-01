@@ -92,16 +92,27 @@ async function main() {
     });
 
     project = await prisma.project.create({
-      data: { title: `RP Drag Repro Project ${RUN_ID}`, ownerId: agent1.id, departmentId: dept.id, status: ProjectStatus.IN_PROGRESS },
+      // The pad agents participate (responsible people): Resource Planning rows
+      // are participation-based, and the padding must keep producing rows.
+      data: {
+        title: `RP Drag Repro Project ${RUN_ID}`, ownerId: agent1.id, departmentId: dept.id, status: ProjectStatus.IN_PROGRESS,
+        responsiblePeople: { connect: extraAgentIds.map((id) => ({ id })) },
+      },
     });
 
-    const monday = new Date();
-    const day = monday.getDay();
-    const diffToMonday = (day + 6) % 7;
-    monday.setDate(monday.getDate() - diffToMonday);
-    monday.setHours(0, 0, 0, 0);
+    // Scheduling dates are date-only values stored at UTC midnight, and the
+    // board's week is computed on UTC calendar dates. Anchor everything to the
+    // browser's LOCAL calendar day (passed to the board as ?from=) so the
+    // fixture week, the board week and the client-only today column always
+    // agree — local-midnight Dates would land on the previous UTC day east of
+    // UTC (e.g. Athens: Monday 00:00 local = Sunday 22:00 UTC).
+    const nowLocal = new Date();
+    const todayYmd = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, "0")}-${String(nowLocal.getDate()).padStart(2, "0")}`;
+    const todayUtc = new Date(`${todayYmd}T00:00:00.000Z`);
+    const monday = new Date(todayUtc);
+    monday.setUTCDate(monday.getUTCDate() - ((todayUtc.getUTCDay() + 6) % 7));
     const wed = new Date(monday);
-    wed.setDate(wed.getDate() + 2);
+    wed.setUTCDate(wed.getUTCDate() + 2);
 
     const activity1 = await prisma.projectActivity.create({
       data: {
@@ -159,12 +170,34 @@ async function main() {
     console.log("\nLogging in as admin...\n");
     await login(page, ADMIN_EMAIL, ADMIN_PASSWORD);
 
-    const url = `${BASE_URL}/projects/resource-planning?departmentId=${dept.id}`;
+    const url = `${BASE_URL}/projects/resource-planning?departmentId=${dept.id}&view=week&from=${todayYmd}`;
 
+    // Deterministic application readiness (no "networkidle": the app keeps a
+    // persistent realtime EventSource open, so the network never goes idle):
+    //   1. the server-rendered board contains the fixture's bar;
+    //   2. the board has HYDRATED — the today-column highlight is applied only
+    //      in the browser after hydration (ResourceTimeline's client-only
+    //      `today`; the board is pinned to the browser's current week via ?from=), so drag
+    //      handlers are live before any gesture starts;
+    //   3. every fixture row is rendered (agents + 6 pad agents), so row
+    //      geometry used by the vertical scenarios is final.
+    // Each scenario starts from the original fixture (earlier drags move /
+    // reassign the activities; without the reset, drift accumulates until the
+    // bar sits on the week's last column and later scenarios measure nothing).
+    async function resetFixture() {
+      await prisma.projectActivity.update({ where: { id: activity1.id }, data: { startDate: monday, dueDate: wed, assignedUsers: { set: [{ id: agent1!.id }] } } });
+      await prisma.projectActivity.update({ where: { id: activity2.id }, data: { startDate: monday, dueDate: monday, assignedUsers: { set: [{ id: agent2!.id }] } } });
+    }
     async function gotoBoard() {
-      await page.goto(url);
-      await page.waitForLoadState("networkidle");
-      await page.getByText("Drag Test Activity 1", { exact: false }).first().waitFor({ state: "visible", timeout: 10000 });
+      await resetFixture();
+      await page.goto(url, { waitUntil: "domcontentloaded" });
+      await page.getByText("Drag Test Activity 1", { exact: false }).first().waitFor({ state: "visible", timeout: 60000 });
+      await page.locator("div.font-semibold.bg-primary\\/5").first().waitFor({ state: "attached", timeout: 60000 });
+      await page.waitForFunction(
+        (names: string[]) => names.every((n) => [...document.querySelectorAll("p.text-xs.font-medium.truncate")].some((el) => el.textContent === n)),
+        ["Agent One", "Agent Two", ...Array.from({ length: 6 }, (_, i) => `Pad Agent ${i}`)],
+        { timeout: 30000 }
+      );
     }
 
     // ---- helper: perform a real synthetic drag via page.mouse ----

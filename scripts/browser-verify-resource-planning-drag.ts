@@ -27,12 +27,12 @@ const REPEAT_COUNT = 20;
 
 let passed = 0;
 let failed = 0;
-function check(label: string, condition: boolean) {
+function check(label: string, condition: boolean, detail?: unknown) {
   if (condition) {
     console.log(`  ✓ ${label}`);
     passed++;
   } else {
-    console.error(`  ✗ ${label}`);
+    console.error(`  ✗ ${label}${detail !== undefined ? ` — ${JSON.stringify(detail)}` : ""}`);
     failed++;
   }
 }
@@ -117,7 +117,9 @@ async function main() {
       ],
     });
     project = await prisma.project.create({
-      data: { title: `RP Verify Project ${RUN_ID}`, ownerId: agent1.id, departmentId: dept.id, status: ProjectStatus.IN_PROGRESS },
+      // Agent Two participates (responsible person): Resource Planning rows are
+      // participation-based, and a cross-row reassignment needs a target row.
+      data: { title: `RP Verify Project ${RUN_ID}`, ownerId: agent1.id, departmentId: dept.id, status: ProjectStatus.IN_PROGRESS, responsiblePeople: { connect: [{ id: agent2.id }] } },
     });
 
     // Canonical date-only values (UTC midnight, lib/date-only.ts) — the
@@ -313,18 +315,34 @@ async function main() {
       page.on("response", onResponse);
       setTimeout(() => { page.off("response", onResponse); resolve(); }, 15000); // upper bound only — resolves as soon as both arrive
     });
+    const sameRowBar = page.getByText("SameRow", { exact: false }).first();
+    const leftBefore = await sameRowBar.evaluate((el) => el.getBoundingClientRect().left);
     await dragBar(page, page.getByText("SameRow", { exact: false }), { dxPx: 60, steps: 4, expect: "async" });
+    // The second gesture grabs the bar where it is DRAWN now — after the first
+    // drop's optimistic (local, synchronous-state) repaint, NOT after its
+    // PATCH. Reading the box before React commits that repaint would put the
+    // pointer on the bar's old position (empty grid) and start no gesture.
+    await page.waitForFunction(
+      ([el, left]) => !!el && (el as Element).isConnected && (el as Element).getBoundingClientRect().left !== left,
+      [await sameRowBar.elementHandle(), leftBefore] as const,
+      { polling: "raf", timeout: 5000 }
+    );
+    const firstPatchSettledBeforeSecondDrag = patchLog.length > before;
     await dragBar(page, page.getByText("SameRow", { exact: false }), { dxPx: 60, steps: 4, expect: "async" });
     await bothPatches;
+    console.log(`  (first PATCH ${firstPatchSettledBeforeSecondDrag ? "had" : "had NOT"} responded when the second gesture started)`);
     const rapidPatches = patchLog.slice(before);
-    check("Two rapid consecutive drags each fire their own PATCH (2 total)", rapidPatches.length === 2);
+    check("Two rapid consecutive drags each fire their own PATCH (2 total)", rapidPatches.length === 2, rapidPatches);
     check("Both rapid-drag PATCHes succeeded", rapidPatches.every((p) => p.status === 200));
     const finalActivity = await prisma.projectActivity.findUnique({ where: { id: sameRowActivity.id }, select: { startDate: true } });
-    const expectedFinalStart = new Date(monday);
-    // both drags moved it forward — final DB date must be AFTER the first drag's date alone, proving the second drag's result wasn't lost/overwritten
+    // Both drags moved it forward: the second PATCH starts strictly after the
+    // first (it compounded from the optimistic position), and the final DB
+    // value is the second drag's — not reverted to only the first drag's.
+    const rapidStarts = rapidPatches.map((p) => new Date(JSON.parse(p.body).startDate as string).getTime());
     check(
       "Final DB state reflects BOTH drags compounding (not reverted to only the first drag's result)",
-      !!finalActivity?.startDate && finalActivity.startDate.getTime() > expectedFinalStart.getTime() + 86400000
+      rapidStarts.length === 2 && rapidStarts[0] > monday.getTime() && rapidStarts[1] > rapidStarts[0] &&
+        finalActivity?.startDate?.getTime() === rapidStarts[1]
     );
 
     // ── 9. Failed PATCH rolls back fully (dates + assignee) ──

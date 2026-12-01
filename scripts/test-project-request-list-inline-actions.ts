@@ -115,9 +115,16 @@ async function main() {
   // 13. Double-click/concurrent-click guard — the SPECIFIC row's buttons disable while it's processing, not every row.
   check("13. Row Approve/Reject buttons are disabled via a PER-ROW busy flag (decisionTarget.row.id === r.id), never a single global disable that would freeze every row", /const rowBusy = submitting && decisionTarget\?\.row\.id === r\.id;/.test(tableSrc) && (tableSrc.match(/disabled=\{rowBusy\}/g) ?? []).length === 2);
 
-  // 16. No per-row/N+1 fetch — the table's only network call is the approval POST; Preview reads already-loaded props.
+  // 16. No per-row/N+1 fetch — the table's only network calls are the two
+  // stage decision POSTs (final /approval, intermediate
+  // /intermediate-approval); Preview reads already-loaded props.
   const fetchCalls = tableSrc.match(/fetch\(/g) ?? [];
-  check("16. The table makes exactly ONE kind of network call (the approval POST) — Preview never triggers a fetch of its own", fetchCalls.length === 1 && /fetch\(`\/api\/project-requests\/\$\{row\.id\}\/approval`/.test(tableSrc));
+  check(
+    "16. The table's only network calls are the decision POSTs (final /approval + intermediate /intermediate-approval) — Preview never triggers a fetch of its own",
+    fetchCalls.length === 2 &&
+      /fetch\(`\/api\/project-requests\/\$\{row\.id\}\/approval`/.test(tableSrc) &&
+      /fetch\(`\/api\/project-requests\/\$\{row\.id\}\/intermediate-approval`/.test(tableSrc)
+  );
   let previewRouteExists = true;
   try {
     await fs.access("app/api/project-requests/[id]/preview");

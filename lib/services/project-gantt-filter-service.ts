@@ -6,6 +6,7 @@ import { getActivityStatusDisplayConfigsForDepartments } from "@/lib/services/ac
 import { listProjectStatusDefinitions } from "@/lib/services/project-status-service";
 import { ACTIVITY_STATUS_KEYS } from "@/components/gantt/status-colors";
 import type { ActiveWorkspaceContext } from "@/types/department";
+import { resolveParticipants, participantActivityWhere, participantProjectWhere } from "@/lib/services/participation-service";
 
 /**
  * Project Gantt filters (Company / Department / Project / Project Status /
@@ -31,7 +32,7 @@ import type { ActiveWorkspaceContext } from "@/types/department";
  *      - a single authorized department: not offered; the value is ignored
  *        and the workspace default applies.
  *    The global workspace selector / active workspace are never touched.
- *  - Company / Project / Status / Assignee only ever NARROW the scoped set.
+ *  - Company / Project / Status / Participant only ever NARROW the scoped set.
  */
 
 export const GANTT_ALL_DEPARTMENTS = "all";
@@ -42,6 +43,9 @@ export interface ProjectGanttFilterParams {
   projectId?: string;
   projectStatusId?: string;
   activityStatus?: string;
+  /** Participant (Project owner / co-owner / responsible person, Activity owner / assigned user). */
+  participantId?: string;
+  /** Legacy alias of participantId (older links used ?assigneeId=). */
   assigneeId?: string;
 }
 
@@ -50,7 +54,7 @@ export interface ProjectGanttFilters {
   projectId?: string;
   projectStatusId?: string;
   activityStatus?: ActivityStatus;
-  assigneeId?: string;
+  participantId?: string;
 }
 
 export type ProjectGanttScope =
@@ -126,7 +130,7 @@ export function parseProjectGanttFilters(params: ProjectGanttFilterParams): Proj
     projectId: clean(params.projectId),
     projectStatusId: clean(params.projectStatusId),
     activityStatus: activityStatus && (Object.values(ActivityStatus) as string[]).includes(activityStatus) ? (activityStatus as ActivityStatus) : undefined,
-    assigneeId: clean(params.assigneeId),
+    participantId: clean(params.participantId) ?? clean(params.assigneeId),
   };
 }
 
@@ -138,10 +142,17 @@ function companyWhere(companyId?: string): Prisma.ProjectWhereInput | null {
 /**
  * Project + Activity where clauses. Hierarchy is preserved: Project-level
  * filters (company/project/status) select Projects and keep all of their
- * Activities; Activity-level filters (status/assignee) keep only matching
- * Activities AND only Projects that still contain at least one — a
- * matching Activity is never shown without its parent Project. None of
- * these depend on dates, so Actual and Expected modes filter identically.
+ * Activities; the Activity Status filter keeps only matching Activities AND
+ * only Projects that still contain at least one — a matching Activity is
+ * never shown without its parent Project.
+ *
+ * Participant filter (lib/services/participation-service.ts): a PROJECT-level
+ * participant (owner / co-owner / responsible person) keeps the whole
+ * Project with all of its Activities (even a Project with no Activities);
+ * an ACTIVITY-level participant (owner / assigned user) keeps only those
+ * Activities, under their parent Project. Combined with Activity Status,
+ * both apply per Activity. None of these depend on dates, so Actual and
+ * Expected modes filter identically.
  */
 export function buildProjectGanttWhere(
   scopeWhere: Record<string, unknown>,
@@ -155,11 +166,17 @@ export function buildProjectGanttWhere(
 
   const activityAnd: Prisma.ProjectActivityWhereInput[] = [];
   if (filters.activityStatus) activityAnd.push({ status: filters.activityStatus });
-  if (filters.assigneeId) activityAnd.push({ assignedUsers: { some: { id: filters.assigneeId } } });
+  if (filters.participantId) activityAnd.push(participantActivityWhere(filters.participantId));
   if (activityAnd.length === 0) return { projectWhere: { AND: and } };
 
   const activityWhere: Prisma.ProjectActivityWhereInput = { AND: activityAnd };
-  and.push({ activities: { some: activityWhere } });
+  if (filters.activityStatus) {
+    // An Activity Status is selected: a Project is shown only with at least one matching Activity.
+    and.push({ activities: { some: activityWhere } });
+  } else {
+    // Participant only: project-level participation (all Activities, even none) or an Activity they take part in.
+    and.push(participantProjectWhere(filters.participantId!));
+  }
   return { projectWhere: { AND: and }, activityWhere };
 }
 
@@ -169,7 +186,8 @@ export interface ProjectGanttFilterOptions {
   projects: { id: string; title: string }[];
   projectStatuses: { id: string; label: string; color: string; isActive: boolean }[];
   activityStatuses: { value: string; label: string }[];
-  assignees: { id: string; name: string }[];
+  /** Participants of the scoped Projects and their Activities (each user once) — lib/services/participation-service.ts. */
+  participants: { id: string; name: string }[];
 }
 
 /** Most frequent label wins (ties: first seen) — departments may name the same status differently. */
@@ -184,7 +202,7 @@ function pickLabel(labels: string[]): string {
 /**
  * Filter option lists, all derived from what the viewer may already see:
  * departments = their project.view departments; companies = those
- * departments' companies; projects / assignees = drawn from the scoped
+ * departments' companies; projects / participants = drawn from the scoped
  * (Department + Company) Project set only — never a global user/project
  * list. Option lists intentionally do NOT shrink as the other filters
  * change (same convention as the Projects list's Owner/Member options).
@@ -217,15 +235,12 @@ export async function getProjectGanttFilterOptions(
     ? [effectiveDepartmentId]
     : departments.filter((d) => !companyId || d.companyId === companyId).map((d) => d.id);
 
-  const [projects, projectStatuses, assignees, statusConfigs] = await Promise.all([
+  const [projects, projectStatuses, participants, statusConfigs] = await Promise.all([
     prisma.project.findMany({ where: scoped, select: { id: true, title: true }, orderBy: { title: "asc" }, take: 500 }),
     listProjectStatusDefinitions(),
-    prisma.user.findMany({
-      where: { activityAssignments: { some: { project: scoped } } },
-      select: { id: true, name: true, email: true },
-      orderBy: { name: "asc" },
-      take: 500,
-    }),
+    // Actual participation in the scoped dataset — never role / membership /
+    // assignability based (an uninvolved administrator is not offered).
+    resolveParticipants({ projectWhere: scoped, activityWhere: { project: scoped }, includeActivityParentProjects: false }),
     getActivityStatusDisplayConfigsForDepartments(statusDepartmentIds),
   ]);
 
@@ -249,6 +264,6 @@ export async function getProjectGanttFilterOptions(
     projects,
     projectStatuses: projectStatuses.map((s) => ({ id: s.id, label: s.label, color: s.color, isActive: s.isActive })),
     activityStatuses,
-    assignees: assignees.map((u) => ({ id: u.id, name: u.name ?? u.email })),
+    participants: participants.slice(0, 500).map((u) => ({ id: u.id, name: u.name ?? u.email })),
   };
 }

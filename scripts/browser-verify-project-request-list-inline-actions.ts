@@ -3,8 +3,9 @@
  * the Project Requests list — Preview from each tab, Approve from Awaiting,
  * Reject on a second fixture, Business Assessment validation in the shared
  * decision dialog, successful row movement to History, and confirmation
- * that the URL never changes (no full-page redirect, no navigation overlay)
- * through the whole flow.
+ * that Preview and Reject never change the URL (no full-page redirect, no
+ * navigation overlay). A successful Approve navigates to the request-origin
+ * Project setup page by design (current contract).
  *
  * Uses `playwright` directly against a live `npm run dev` server — not part
  * of the regular npm test flow (matches this repo's established
@@ -139,6 +140,14 @@ async function main() {
     await requesterPage.fill("#teamConcerned", "Engineering");
     await requesterPage.fill("#expectedBenefits", "Benefits text that is definitely long enough for validation.");
     check("Create form has NO Business Assessment field at all", (await requesterPage.locator("#businessAssessment").count()) === 0);
+    // This suite exercises the FINAL stage's inline actions. Under the
+    // current contract every requester may skip Intermediate Approval, and
+    // one whose SQLGeneral manager chain can't be verified MUST (the form
+    // blocks submission otherwise) — the seeded demo requester has no
+    // verified chain locally. Skipping sends the fixture straight to
+    // PENDING_APPROVAL ("Awaiting My Approval"), which is what this suite
+    // tests. (Intermediate quick actions: browser-verify-project-request-intermediate-quick-actions.ts.)
+    await requesterPage.check("#skipIntermediateApproval");
     const [approveTargetRes] = await Promise.all([
       requesterPage.waitForResponse((res) => res.url().endsWith("/api/project-requests") && res.request().method() === "POST", { timeout: 10000 }),
       requesterPage.getByRole("button", { name: "Submit Request" }).click(),
@@ -154,6 +163,7 @@ async function main() {
     await selectDepartmentIfNeeded(requesterPage);
     await requesterPage.fill("#teamConcerned", "Engineering");
     await requesterPage.fill("#expectedBenefits", "Benefits text that is definitely long enough for validation.");
+    await requesterPage.check("#skipIntermediateApproval");
     const [rejectTargetRes] = await Promise.all([
       requesterPage.waitForResponse((res) => res.url().endsWith("/api/project-requests") && res.request().method() === "POST", { timeout: 10000 }),
       requesterPage.getByRole("button", { name: "Submit Request" }).click(),
@@ -217,10 +227,21 @@ async function main() {
     check("Approve decision POST succeeds -> 200", decisionRes.status() === 200);
     await approverPage.waitForSelector('text=Approve Project Request', { state: "detached", timeout: 10000 });
     check("Decision dialog closed after success", !(await approverPage.getByText("Approve Project Request").isVisible().catch(() => false)));
-    check("URL is STILL the original 'awaiting' URL (no redirect, no URL change)", approverPage.url() === awaitingUrl);
-
-    await approverPage.waitForTimeout(500); // let router.refresh()'s RSC fetch settle
-    check("The approved row is GONE from 'Awaiting My Approval' after refresh (same URL, no manual reload)", (await approverPage.getByRole("row", { name: new RegExp(`BV List Approve Target ${RUN_ID}`) }).count()) === 0);
+    // Current contract (since 9ad7532, asserted by
+    // test-project-request-list-inline-actions "6/17"): a successful FINAL
+    // approve deliberately navigates to the request-origin Project setup page
+    // — Project setup is a dedicated page, never a modal on this list. (The
+    // old "URL unchanged + row refreshes away" expectation predates that.)
+    await approverPage.waitForURL(
+      (u) => u.pathname === "/projects/new" && u.searchParams.get("projectRequestId") === approveTarget.id,
+      { timeout: 60000 }
+    );
+    check("Successful Approve navigates to Project setup for THIS request (/projects/new?projectRequestId=…)", true);
+    const approvedRow = await prisma.projectRequest.findUnique({ where: { id: approveTarget.id }, select: { status: true, approverId: true, approvedAt: true } });
+    check("DB: request APPROVED with the deciding approver and approval time recorded", approvedRow?.status === "APPROVED" && !!approvedRow.approverId && !!approvedRow.approvedAt);
+    await approverPage.goto(awaitingUrl);
+    await approverPage.waitForLoadState("load");
+    check("The approved row is GONE from 'Awaiting My Approval'", (await approverPage.getByRole("row", { name: new RegExp(`BV List Approve Target ${RUN_ID}`) }).count()) === 0);
 
     console.log("\n=== Reject the second fixture directly from the row buttons (not via Preview) ===\n");
     await approverPage.goto(`${BASE_URL}/project-requests?tab=awaiting`);

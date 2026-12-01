@@ -18,6 +18,8 @@ interface ProjectRequestDecisionDialogProps {
   onConfirm: (data: { businessAssessment: string }) => void;
   /** false for the intermediate stage (confirmed with the user: no written justification there, decision only) — hides the Business Assessment field entirely, since it's never collected for that stage at all. Defaults to true (the FINAL stage, where it is shown but OPTIONAL for both approve and reject). */
   showAssessment?: boolean;
+  /** Dialog subtitle naming the approval stage. Defaults to the pre-existing "Department approval" (final stage). */
+  stageLabel?: string;
 }
 
 /**
@@ -36,6 +38,7 @@ export function ProjectRequestDecisionDialog({
   onCancel,
   onConfirm,
   showAssessment = true,
+  stageLabel = "Department approval",
 }: ProjectRequestDecisionDialogProps) {
   const [value, setValue] = useState("");
 
@@ -58,7 +61,7 @@ export function ProjectRequestDecisionDialog({
       <DialogContent>
         <DialogHeader>
           <DialogTitle>{decision === "approve" ? "Approve Project Request" : "Reject Project Request"}</DialogTitle>
-          <DialogDescription>Department approval</DialogDescription>
+          <DialogDescription>{stageLabel}</DialogDescription>
         </DialogHeader>
 
         {showAssessment && (

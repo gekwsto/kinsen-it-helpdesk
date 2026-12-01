@@ -11,6 +11,7 @@ import {
 } from "@/components/ui/select";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import {
   Dialog,
   DialogContent,
@@ -60,6 +61,8 @@ interface ResourcePlanningFiltersProps {
   resources: ResourcePlanningResource[];
   /** Passed through to the embedded UnscheduledPanel (mode-specific copy only). */
   timelineMode?: TimelineMode;
+  /** "Show eligible users" view option (?eligible=1). Not a data filter, so Reset filters leaves it alone. */
+  showEligible?: boolean;
 }
 
 /**
@@ -92,6 +95,7 @@ export function ResourcePlanningFilters({
   unscheduled,
   resources,
   timelineMode,
+  showEligible = false,
 }: ResourcePlanningFiltersProps) {
   const router = useRouter();
   const pathname = usePathname();
@@ -181,6 +185,22 @@ export function ResourcePlanningFilters({
             ))}
           </SelectContent>
         </Select>
+      </div>
+
+      <div className="flex items-start justify-between gap-3 border-t pt-3">
+        <div className="min-w-0">
+          <Label htmlFor="rp-show-eligible" className="text-xs font-medium">Show eligible users</Label>
+          <p className="text-[11px] text-muted-foreground leading-snug">
+            Also list people who can be assigned here but don&apos;t take part in this work yet.
+          </p>
+        </div>
+        <Switch
+          id="rp-show-eligible"
+          data-testid="rp-show-eligible"
+          checked={showEligible}
+          onCheckedChange={(checked) => push({ eligible: checked ? "1" : null })}
+          aria-label="Show eligible users"
+        />
       </div>
 
       {hasActiveFilters && (
