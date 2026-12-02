@@ -34,6 +34,8 @@
  *
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-department-aware-people-filter-options.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
 (globalThis as any).React = React;
@@ -126,8 +128,9 @@ async function main() {
   check("Activities: same — only `page` is ever unconditionally dropped", /params\.delete\("page"\)/.test(activityPushBody) && !/params\.delete\("sortBy"\)/.test(activityPushBody) && !/params\.delete\("view"\)/.test(activityPushBody) && !/params\.delete\("pageSize"\)/.test(activityPushBody));
 
   console.log("\n=== 19. No new filter control was added ===\n");
-  check("ProjectFilters still has exactly the pre-existing set of quick/advanced controls — Owner/Member/Department/Status/Priority/Sub-Department/date ranges (11 labeled fields), nothing new added", (projectFiltersSrc.match(/<Label className="text-xs text-muted-foreground">/g) ?? []).length === 11);
-  check("ActivityFilters still has exactly the pre-existing set of controls (9 labeled fields), nothing new added", (activityFiltersSrc.match(/<Label className="text-xs text-muted-foreground">/g) ?? []).length === 9);
+  // Multi-Workspace (approved): the single Department filter became two independent filters — "Department" (Belongs to) and "Workspace" (Implemented by) — so each list gains exactly ONE labeled control.
+  check("ProjectFilters has exactly the expected controls — Owner/Member/Department (Belongs to)/Workspace/Status/Priority/Workspace Sub-Department/date ranges (12 labeled fields)", (projectFiltersSrc.match(/<Label className="text-xs text-muted-foreground"/g) ?? []).length === 12);
+  check("ActivityFilters has exactly the expected controls (10 labeled fields: + Workspace beside Department)", (activityFiltersSrc.match(/<Label className="text-xs text-muted-foreground"/g) ?? []).length === 10);
 
   // ══════════════════════ SECTION B — real pages, real DB ══════════════════════
   console.log("\n=== SECTION B — real /projects and /activities pages against a real database ===\n");
@@ -219,15 +222,21 @@ async function main() {
     userIds.push(ownerX.id, memberY.id, assigneeW.id, inactiveOwner.id, unrelatedUser.id, deptBOnlyOwner.id);
 
     // Two Dept A projects, both owned/membered by the SAME ownerX/memberY — dedup proof (item 7/15).
-    const projectA1 = await prisma.project.create({ data: { title: `DAPF Project A1 ${RUN_ID}`, departmentId: deptA.id, ownerId: ownerX.id, members: { connect: [{ id: memberY.id }] } } });
-    const projectA2 = await prisma.project.create({ data: { title: `DAPF Project A2 ${RUN_ID}`, departmentId: deptA.id, ownerId: ownerX.id, members: { connect: [{ id: memberY.id }] } } });
-    const projectA3 = await prisma.project.create({ data: { title: `DAPF Project A3 (inactive owner) ${RUN_ID}`, departmentId: deptA.id, ownerId: inactiveOwner.id } });
-    const projectB1 = await prisma.project.create({ data: { title: `DAPF Project B1 ${RUN_ID}`, departmentId: deptB.id, ownerId: deptBOnlyOwner.id } });
+    const projectA1 = await fixtureCreateProject(prisma, { data: { title: `DAPF Project A1 ${RUN_ID}`, departmentId: deptA.id, ownerId: ownerX.id, members: { connect: [{ id: memberY.id }] } } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [projectA1.id] });
+    const projectA2 = await fixtureCreateProject(prisma, { data: { title: `DAPF Project A2 ${RUN_ID}`, departmentId: deptA.id, ownerId: ownerX.id, members: { connect: [{ id: memberY.id }] } } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [projectA2.id] });
+    const projectA3 = await fixtureCreateProject(prisma, { data: { title: `DAPF Project A3 (inactive owner) ${RUN_ID}`, departmentId: deptA.id, ownerId: inactiveOwner.id } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [projectA3.id] });
+    const projectB1 = await fixtureCreateProject(prisma, { data: { title: `DAPF Project B1 ${RUN_ID}`, departmentId: deptB.id, ownerId: deptBOnlyOwner.id } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [projectB1.id] });
     projectIds.push(projectA1.id, projectA2.id, projectA3.id, projectB1.id);
 
     // Two Dept A activities both assigned to the SAME assigneeW — dedup proof.
-    const activityA1 = await prisma.projectActivity.create({ data: { title: `DAPF Activity A1 ${RUN_ID}`, departmentId: deptA.id, status: "TODO", assignedUsers: { connect: [{ id: assigneeW.id }] } } });
-    const activityA2 = await prisma.projectActivity.create({ data: { title: `DAPF Activity A2 ${RUN_ID}`, departmentId: deptA.id, status: "TODO", assignedUsers: { connect: [{ id: assigneeW.id }] } } });
+    const activityA1 = await fixtureCreateActivity(prisma, { data: { title: `DAPF Activity A1 ${RUN_ID}`, departmentId: deptA.id, status: "TODO", assignedUsers: { connect: [{ id: assigneeW.id }] } } });
+    await attachOwnDepartmentWorkspaces({ activityIds: [activityA1.id] });
+    const activityA2 = await fixtureCreateActivity(prisma, { data: { title: `DAPF Activity A2 ${RUN_ID}`, departmentId: deptA.id, status: "TODO", assignedUsers: { connect: [{ id: assigneeW.id }] } } });
+    await attachOwnDepartmentWorkspaces({ activityIds: [activityA2.id] });
     activityIds.push(activityA1.id, activityA2.id);
 
     console.log("\n-- 1. OLD (role-based) query reproduces the reported admin-only bug --\n");

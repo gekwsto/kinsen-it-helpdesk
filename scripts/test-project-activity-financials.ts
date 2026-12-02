@@ -20,6 +20,9 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-project-activity-financials.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
+import { withImplementedBy } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import { prisma } from "@/lib/prisma";
@@ -83,7 +86,7 @@ async function main() {
   const jsonReq = (body?: unknown, method = "POST") =>
     new NextRequest("http://localhost/x", { method, headers: { "content-type": "application/json" }, body: body !== undefined ? JSON.stringify(body) : undefined });
 
-  const activitiesPOST = (await import("@/app/api/activities/route")).POST;
+  const activitiesPOST = withImplementedBy("activity", (await import("@/app/api/activities/route")).POST);
   const activitiesPATCH = (await import("@/app/api/activities/[id]/route")).PATCH;
   const activitiesGET = (await import("@/app/api/activities/[id]/route")).GET;
   const activitiesDELETE = (await import("@/app/api/activities/[id]/route")).DELETE;
@@ -92,7 +95,7 @@ async function main() {
   const requestsPOST = (await import("@/app/api/project-requests/route")).POST;
   const intermediateApprovalPOST = (await import("@/app/api/project-requests/[id]/intermediate-approval/route")).POST;
   const approvalPOST = (await import("@/app/api/project-requests/[id]/approval/route")).POST;
-  const setupPOST = (await import("@/app/api/project-requests/[id]/project/route")).POST;
+  const setupPOST = withImplementedBy("setup", (await import("@/app/api/project-requests/[id]/project/route")).POST);
   const taskTypesAdminPOST = (await import("@/app/api/admin/task-sub-types/route")).POST;
   const { computeProjectFinancials } = await import("@/lib/services/project-financials-service");
 
@@ -171,7 +174,8 @@ async function main() {
     const project = await setupRes.json();
     projectIds.push(project.id);
 
-    const manualProject = await prisma.project.create({ data: { title: `${TAG} manual project`, departmentId: dept.id, ownerId: adminUser.id } });
+    const manualProject = await fixtureCreateProject(prisma, { data: { title: `${TAG} manual project`, departmentId: dept.id, ownerId: adminUser.id } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [manualProject.id] });
     projectIds.push(manualProject.id);
 
     const taskTypeA_Res = await taskTypesAdminPOST(jsonReq({ name: `${TAG} TypeA`, cost: 150 }));
@@ -265,9 +269,10 @@ async function main() {
     projGet = await (await projectsGET(jsonReq(undefined, "GET"), { params: Promise.resolve({ id: project.id }) })).json();
     check("...Project estimatedCost === '2150'", projGet.estimatedCost === "2150");
 
-    const legacyActivity = await prisma.projectActivity.create({
+    const legacyActivity = await fixtureCreateActivity(prisma, {
       data: { title: `${TAG} Legacy`, projectId: project.id, departmentId: dept.id, createdById: worker1.id },
     });
+    await attachOwnDepartmentWorkspaces({ activityIds: [legacyActivity.id] });
     activityIds.push(legacyActivity.id);
     const legacyGetRes = await activitiesGET(jsonReq(undefined, "GET"), { params: Promise.resolve({ id: legacyActivity.id }) });
     const legacyGetBody = await legacyGetRes.json();
@@ -453,9 +458,11 @@ async function main() {
     check("38. The unrelated manual Project's totals remain '0'/'0' — completely isolated from this Project's Activities", manualProjectGet2.estimatedCost === "0" && manualProjectGet2.actualCost === "0");
 
     // 39/40: null-safety — a taskSubTypeCost with no expectedDays, and vice versa.
-    const onlyCostRow = await prisma.projectActivity.create({ data: { title: `${TAG} OnlyCost`, projectId: project.id, departmentId: dept.id, createdById: worker1.id, taskSubTypeId: taskTypeA.id, taskSubTypeCost: 9999 } });
+    const onlyCostRow = await fixtureCreateActivity(prisma, { data: { title: `${TAG} OnlyCost`, projectId: project.id, departmentId: dept.id, createdById: worker1.id, taskSubTypeId: taskTypeA.id, taskSubTypeCost: 9999 } });
+    await attachOwnDepartmentWorkspaces({ activityIds: [onlyCostRow.id] });
     activityIds.push(onlyCostRow.id);
-    const onlyDaysRow = await prisma.projectActivity.create({ data: { title: `${TAG} OnlyDays`, projectId: project.id, departmentId: dept.id, createdById: worker1.id, expectedDays: 50 } });
+    const onlyDaysRow = await fixtureCreateActivity(prisma, { data: { title: `${TAG} OnlyDays`, projectId: project.id, departmentId: dept.id, createdById: worker1.id, expectedDays: 50 } });
+    await attachOwnDepartmentWorkspaces({ activityIds: [onlyDaysRow.id] });
     activityIds.push(onlyDaysRow.id);
     projGet = await (await projectsGET(jsonReq(undefined, "GET"), { params: Promise.resolve({ id: project.id }) })).json();
     check("39. An Activity with taskSubTypeCost but no expectedDays contributes exactly 0 (never NaN, never cost×0 by coincidence)", projGet.estimatedCost === "1950");
@@ -484,12 +491,14 @@ async function main() {
 
     // ══════════════════════ 45-49. LEGACY ══════════════════════
     console.log("\n=== 45-49. Legacy Projects/Activities with null fields remain fully readable ===\n");
-    const legacyManualProject = await prisma.project.create({ data: { title: `${TAG} legacy manual`, departmentId: dept.id, ownerId: adminUser.id } });
+    const legacyManualProject = await fixtureCreateProject(prisma, { data: { title: `${TAG} legacy manual`, departmentId: dept.id, ownerId: adminUser.id } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [legacyManualProject.id] });
     projectIds.push(legacyManualProject.id);
     const legacyManualGet = await (await projectsGET(jsonReq(undefined, "GET"), { params: Promise.resolve({ id: legacyManualProject.id }) })).json();
     check("45. A legacy manual Project with zero Activities reads fine, totals '0'/'0'", legacyManualGet.estimatedCost === "0" && legacyManualGet.actualCost === "0");
 
-    const legacyBareActivity = await prisma.projectActivity.create({ data: { title: `${TAG} bare legacy`, projectId: legacyManualProject.id, departmentId: dept.id, createdById: worker1.id } });
+    const legacyBareActivity = await fixtureCreateActivity(prisma, { data: { title: `${TAG} bare legacy`, projectId: legacyManualProject.id, departmentId: dept.id, createdById: worker1.id } });
+    await attachOwnDepartmentWorkspaces({ activityIds: [legacyBareActivity.id] });
     activityIds.push(legacyBareActivity.id);
     const legacyBareGetRes = await activitiesGET(jsonReq(undefined, "GET"), { params: Promise.resolve({ id: legacyBareActivity.id }) });
     check("46. GET on a legacy Activity with every cost-related field null -> 200, never a crash", legacyBareGetRes.status === 200);

@@ -13,6 +13,8 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-project-workspace-transfer.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { chromium, type Page } from "playwright";
 import { prisma } from "@/lib/prisma";
@@ -56,17 +58,21 @@ async function main() {
     const sourceOnly = await mkUser("sourceonly");
     await membership(sourceOnly.id, deptA.id, editOnlyRole.id, true);
 
-    const project = await prisma.project.create({ data: { title: `BV Transfer Manual ${RUN_ID}`, departmentId: deptA.id, subDepartmentId: subA.id, ownerId: editor.id, owners: { connect: [{ id: editor.id }] }, status: ProjectStatus.IN_PROGRESS, startDate: D("2027-01-04"), endDate: D("2027-01-29") } });
+    const project = await fixtureCreateProject(prisma, { data: { title: `BV Transfer Manual ${RUN_ID}`, departmentId: deptA.id, subDepartmentId: subA.id, ownerId: editor.id, owners: { connect: [{ id: editor.id }] }, status: ProjectStatus.IN_PROGRESS, startDate: D("2027-01-04"), endDate: D("2027-01-29") } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [project.id] });
     ids.projects.push(project.id);
-    const a1 = await prisma.projectActivity.create({ data: { title: `BV Transfer Act1 ${RUN_ID}`, projectId: project.id, departmentId: deptA.id, subDepartmentId: subA.id, status: ActivityStatus.COMPLETED, isCompleted: true, completedAt: D("2027-01-10"), priority: ActivityPriority.MEDIUM, startDate: D("2027-01-04"), dueDate: D("2027-01-08") } });
-    const a2 = await prisma.projectActivity.create({ data: { title: `BV Transfer Act2 ${RUN_ID}`, projectId: project.id, departmentId: deptA.id, status: ActivityStatus.IN_PROGRESS, priority: ActivityPriority.HIGH, startDate: D("2027-01-11"), dueDate: D("2027-01-15") } });
+    const a1 = await fixtureCreateActivity(prisma, { data: { title: `BV Transfer Act1 ${RUN_ID}`, projectId: project.id, departmentId: deptA.id, subDepartmentId: subA.id, status: ActivityStatus.COMPLETED, isCompleted: true, completedAt: D("2027-01-10"), priority: ActivityPriority.MEDIUM, startDate: D("2027-01-04"), dueDate: D("2027-01-08") } });
+    await attachOwnDepartmentWorkspaces({ activityIds: [a1.id] });
+    const a2 = await fixtureCreateActivity(prisma, { data: { title: `BV Transfer Act2 ${RUN_ID}`, projectId: project.id, departmentId: deptA.id, status: ActivityStatus.IN_PROGRESS, priority: ActivityPriority.HIGH, startDate: D("2027-01-11"), dueDate: D("2027-01-15") } });
+    await attachOwnDepartmentWorkspaces({ activityIds: [a2.id] });
     ids.activities.push(a1.id, a2.id);
     const status = await prisma.ticketStatus.findFirstOrThrow({ where: { departmentId: deptA.id } });
     const ticket = await prisma.ticket.create({ data: { title: `BV Transfer Ticket ${RUN_ID}`, description: "linked", source: TicketSource.WEB, requesterId: editor.id, departmentId: deptA.id, statusId: status.id, projectId: project.id } });
     ids.tickets.push(ticket.id);
     const pr = await prisma.projectRequest.create({ data: { title: `BV Transfer Request ${RUN_ID}`, departmentId: deptA.id, requesterId: editor.id, approverId: editor.id, approvedAt: D("2026-11-01"), status: "APPROVED", source: "STANDARD" } });
     ids.requests.push(pr.id);
-    const ro = await prisma.project.create({ data: { title: `BV Transfer RO ${RUN_ID}`, departmentId: deptA.id, ownerId: editor.id, owners: { connect: [{ id: editor.id }] }, projectRequestId: pr.id, expectedStartDate: D("2027-02-01"), expectedFinishDate: D("2027-02-12"), expectedTotalInitialDays: 9 } });
+    const ro = await fixtureCreateProject(prisma, { data: { title: `BV Transfer RO ${RUN_ID}`, departmentId: deptA.id, ownerId: editor.id, owners: { connect: [{ id: editor.id }] }, projectRequestId: pr.id, expectedStartDate: D("2027-02-01"), expectedFinishDate: D("2027-02-12"), expectedTotalInitialDays: 9 } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [ro.id] });
     ids.projects.push(ro.id);
 
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
@@ -94,17 +100,18 @@ async function main() {
     const field = page.getByTestId("project-workspace-field");
     await field.waitFor({ timeout: 60000 });
     const combo = field.getByRole("combobox");
-    check("Workspace field shown in the general section, preselected to the persisted Workspace (A)", (await combo.innerText()).includes(deptA.name));
+    check("'Department Belongs to' shown in the general section, preselected to the persisted Department (A)", (await combo.innerText()).includes(deptA.name));
     await combo.click();
     await page.getByRole("option", { name: new RegExp(deptB.name) }).click();
-    check("After choosing B, the helper explains the transfer (2 Activities)", (await field.innerText()).includes("2 Activities will be transferred"));
+    check("After choosing B, the helper explains the change (implementing departments are not changed)", (await field.innerText()).includes("implementing departments are not changed"));
     let patchSent = false;
     page.on("request", (r) => { if (r.url().endsWith(`/api/projects/${project.id}`) && r.method() === "PATCH") patchSent = true; });
     await page.getByRole("button", { name: "Save Changes" }).click();
     const dialog = page.getByTestId("workspace-transfer-dialog");
     await dialog.waitFor({ state: "visible", timeout: 10000 });
-    check("Confirmation dialog: source A, destination B, 2 Activities, 1 linked Ticket staying put",
-      (await dialog.getByTestId("transfer-source").innerText()) === deptA.name && (await dialog.getByTestId("transfer-destination").innerText()) === deptB.name && (await dialog.getByTestId("transfer-activity-count").innerText()) === "2" && (await dialog.getByTestId("transfer-ticket-count").innerText()).startsWith("1"));
+    check("Confirmation dialog: from A, to B, 2 Activities follow, 0 kept, 1 linked Ticket staying put; both Activities listed",
+      (await dialog.getByTestId("transfer-source").innerText()) === deptA.name && (await dialog.getByTestId("transfer-destination").innerText()) === deptB.name && (await dialog.getByTestId("transfer-activity-count").innerText()) === "2" && (await dialog.getByTestId("transfer-kept-count").innerText()) === "0" && (await dialog.getByTestId("transfer-ticket-count").innerText()).startsWith("1") &&
+      (await dialog.getByTestId("business-change-activities").innerText()).includes(a1.title) && (await dialog.getByTestId("business-change-activities").innerText()).includes(a2.title));
     await dialog.getByRole("button", { name: "Cancel" }).click();
     await dialog.waitFor({ state: "hidden" });
     check("Cancel: nothing sent, Project still in A", !patchSent && (await prisma.project.findUniqueOrThrow({ where: { id: project.id } })).departmentId === deptA.id);
@@ -113,26 +120,32 @@ async function main() {
     await dialog.waitFor({ state: "visible" });
     const [patch] = await Promise.all([
       page.waitForResponse((r) => r.url().endsWith(`/api/projects/${project.id}`) && r.request().method() === "PATCH", { timeout: 30000 }),
-      dialog.getByRole("button", { name: "Transfer and save" }).click(),
+      dialog.getByRole("button", { name: "Change and save" }).click(),
     ]);
     const body = patch.request().postDataJSON();
     check("Confirm: PATCH carries departmentId B and a cleared sub-department → 200", patch.ok() && body.departmentId === deptB.id && body.subDepartmentId === null, `${patch.status()} ${JSON.stringify({ d: body.departmentId, s: body.subDepartmentId })}`);
     const p = await prisma.project.findUniqueOrThrow({ where: { id: project.id } });
     const acts = await prisma.projectActivity.findMany({ where: { projectId: project.id } });
     const t = await prisma.ticket.findUniqueOrThrow({ where: { id: ticket.id } });
-    check("Project and BOTH Activities (completed included) now in B; invalid sub-departments cleared", p.departmentId === deptB.id && p.subDepartmentId === null && acts.length === 2 && acts.every((a) => a.departmentId === deptB.id && a.subDepartmentId === null));
+    check("Project and BOTH inheriting Activities (completed included) now belong to B; A-only sub-departments cleared", p.departmentId === deptB.id && p.subDepartmentId === null && acts.length === 2 && acts.every((a) => a.departmentId === deptB.id && a.subDepartmentId === null));
+    const wsAfter = await prisma.projectImplementationWorkspace.findMany({ where: { projectId: project.id } });
+    check("Implementation Workspaces unchanged (Project still implemented by A)", wsAfter.length === 1 && wsAfter[0].departmentId === deptA.id);
     check("Linked Ticket stays in A with its link intact", t.departmentId === deptA.id && t.projectId === project.id);
 
-    await projectsA.getByText(project.title).first().waitFor({ state: "detached", timeout: 30000 }).catch(() => undefined);
-    check("Source Project list (A) refreshed live: the Project is gone without a reload", (await projectsA.getByText(project.title).count()) === 0);
-    await activitiesA.getByText(a2.title).first().waitFor({ state: "detached", timeout: 30000 }).catch(() => undefined);
-    check("Source Activity list (A) refreshed live: the transferred Activities are gone without a reload", (await activitiesA.getByText(a2.title).count()) === 0 && (await activitiesA.getByText(a1.title).count()) === 0);
+    // Workspace lists mean "implemented by": A still implements the Project, so it STAYS in A's lists (now showing Department = B, live).
+    const rowA = projectsA.locator("tr, [data-testid]").filter({ hasText: project.title }).first();
+    await projectsA.waitForFunction(([t, b]) => Array.from(document.querySelectorAll("tr")).some((tr) => tr.textContent?.includes(t) && tr.textContent?.includes(b)) || document.body.innerText.includes(b), [project.title, deptB.name] as const, { timeout: 30000 }).catch(() => undefined);
+    check("Workspace A Project list still lists the Project (A still implements it), refreshed live", (await projectsA.getByText(project.title).count()) > 0 && (await rowA.count()) > 0);
+    check("Workspace A Activity list still lists both Activities", (await activitiesA.getByText(a2.title).count()) > 0 && (await activitiesA.getByText(a1.title).count()) > 0);
     const projectsB = await context.newPage();
     await projectsB.goto(`${BASE_URL}/projects?departmentId=${deptB.id}`);
-    check("Destination Project list (B) shows it", await projectsB.getByText(project.title).first().isVisible({ timeout: 60000 }).catch(() => false));
-    await projectsB.goto(`${BASE_URL}/projects/gantt?departmentId=${deptB.id}`);
+    await projectsB.locator("main").waitFor();
+    check("Workspace B Project list does NOT list it (B only owns it; it does not implement it)", !(await projectsB.getByText(project.title).first().isVisible({ timeout: 5000 }).catch(() => false)));
+    await projectsB.goto(`${BASE_URL}/projects?belongsToDepartmentId=${deptB.id}&departmentId=${deptA.id}`);
+    check("Department (Belongs to) = B filter within Workspace A lists it", await projectsB.getByText(project.title).first().isVisible({ timeout: 60000 }).catch(() => false));
+    await projectsB.goto(`${BASE_URL}/projects/gantt?departmentId=${deptA.id}`);
     await projectsB.getByTestId("timeline-mode-toggle").waitFor({ timeout: 60000 });
-    check("Project Gantt (B) shows the Project and both Activities", (await projectsB.getByRole("link", { name: project.title, exact: true }).count()) > 0 && (await projectsB.getByRole("link", { name: a1.title, exact: true }).count()) > 0 && (await projectsB.getByRole("link", { name: a2.title, exact: true }).count()) > 0);
+    check("Project Gantt (A, implementation) shows the Project and both Activities", (await projectsB.getByRole("link", { name: project.title, exact: true }).count()) > 0 && (await projectsB.getByRole("link", { name: a1.title, exact: true }).count()) > 0 && (await projectsB.getByRole("link", { name: a2.title, exact: true }).count()) > 0);
     const cookie = (await context.cookies(BASE_URL)).find((c) => c.name === "active_department_id");
     check("The user's active Workspace was NOT changed (still A)", cookie?.value === deptA.id);
     // Each tab holds long-lived SSE streams (notifications + list refresh);
@@ -142,7 +155,7 @@ async function main() {
 
     await page.goto(`${BASE_URL}/projects/${project.id}/edit`);
     await field.waitFor({ timeout: 60000 });
-    check("After reload the Edit page shows the persisted Workspace (B)", (await field.getByRole("combobox").innerText()).includes(deptB.name));
+    check("After reload the Edit page shows the persisted Department Belongs to (B)", (await field.getByRole("combobox").innerText()).includes(deptB.name));
     await page.fill("#title", `${project.title} renamed`);
     let dialogShown = false;
     const [plain] = await Promise.all([
@@ -160,22 +173,23 @@ async function main() {
     await dialog.waitFor({ state: "visible" });
     const [roPatch] = await Promise.all([
       page.waitForResponse((r) => r.url().endsWith(`/api/projects/${ro.id}`) && r.request().method() === "PATCH", { timeout: 30000 }),
-      dialog.getByRole("button", { name: "Transfer and save" }).click(),
+      dialog.getByRole("button", { name: "Change and save" }).click(),
     ]);
     const roAfter = await prisma.project.findUniqueOrThrow({ where: { id: ro.id } });
     const prAfter = await prisma.projectRequest.findUniqueOrThrow({ where: { id: pr.id } });
-    check("Request-origin Project transferred to B; Expected Total Initial Days unchanged; Project Request still in A", roPatch.ok() && roAfter.departmentId === deptB.id && roAfter.expectedTotalInitialDays === 9 && prAfter.departmentId === deptA.id && prAfter.status === "APPROVED");
+    check("Request-origin Project now belongs to B; Expected Total Initial Days unchanged; Project Request still in A", roPatch.ok() && roAfter.departmentId === deptB.id && roAfter.expectedTotalInitialDays === 9 && prAfter.departmentId === deptA.id && prAfter.status === "APPROVED");
 
     console.log("\n=== No destination rights ===\n");
     const otherContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const sp = await otherContext.newPage();
-    const extra = await prisma.project.create({ data: { title: `BV Transfer SourceOnly ${RUN_ID}`, departmentId: deptA.id, ownerId: sourceOnly.id, owners: { connect: [{ id: sourceOnly.id }] } } });
+    const extra = await fixtureCreateProject(prisma, { data: { title: `BV Transfer SourceOnly ${RUN_ID}`, departmentId: deptA.id, ownerId: sourceOnly.id, owners: { connect: [{ id: sourceOnly.id }] } } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [extra.id] });
     ids.projects.push(extra.id);
     await login(sp, sourceOnly.email);
     await sp.goto(`${BASE_URL}/projects/${extra.id}/edit`);
     const spField = sp.getByTestId("project-workspace-field");
     await spField.waitFor({ timeout: 60000 });
-    check("A user with project.edit but no project.create anywhere else sees the Workspace but cannot change it (selector disabled)", await spField.getByRole("combobox").isDisabled());
+    check("A user with project.edit but no project.create anywhere else sees 'Department Belongs to' but cannot change it (selector disabled)", await spField.getByRole("combobox").isDisabled());
     await otherContext.close();
   } finally {
     await browser.close();

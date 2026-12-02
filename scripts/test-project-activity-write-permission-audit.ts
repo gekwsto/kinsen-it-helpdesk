@@ -35,6 +35,7 @@
  * Must run with --experimental-test-module-mocks (Node 24).
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-project-activity-write-permission-audit.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
@@ -190,12 +191,12 @@ async function main() {
 
     // ── fixtures factory: a FRESH entity per call so destructive actions can be repeated ──
     const freshProject = async (departmentId: string) => {
-      const p = await prisma.project.create({ data: { title: `WP project ${RUN_ID}-${projectIds.length}`, departmentId, ownerId: owner.id } });
+      const p = await fixtureCreateProject(prisma, { data: { title: `WP project ${RUN_ID}-${projectIds.length}`, departmentId, ownerId: owner.id } });
       projectIds.push(p.id);
       return p;
     };
     const freshActivity = async (departmentId: string) => {
-      const a = await prisma.projectActivity.create({ data: { title: `WP activity ${RUN_ID}-${activityIds.length}`, departmentId } });
+      const a = await fixtureCreateActivity(prisma, { data: { title: `WP activity ${RUN_ID}-${activityIds.length}`, departmentId } });
       activityIds.push(a.id);
       return a;
     };
@@ -326,7 +327,15 @@ async function main() {
       fs.readFile("app/api/dependencies/route.ts", "utf8"),
       fs.readFile("lib/services/department-scope-service.ts", "utf8"),
     ])).map(strip);
-    check("R1. project/activity CREATE still go through resolveDepartmentForCreate (membership standing)", /resolveDepartmentForCreate\([^)]*"project\.create"/.test(projectsCreate) && /resolveDepartmentForCreate\([^)]*"activity\.create"/.test(activitiesCreate));
+    // Multi-Workspace (approved matrix): create requires *.create in EVERY
+    // selected implementation Workspace (canCreate*InWorkspaces → permAt =
+    // hasEffectiveEntityPermission); a standalone Activity's business
+    // Department still resolves through resolveDepartmentForCreate.
+    const authzSrcR = strip(await fs.readFile("lib/services/workspace-authorization-service.ts", "utf8"));
+    check("R1. project/activity CREATE are gated per selected Workspace (*.create in every one); standalone Activity business Department via resolveDepartmentForCreate",
+      /canCreateProjectInWorkspaces\(/.test(projectsCreate) && /canCreateActivityInWorkspaces\(/.test(activitiesCreate) &&
+      /resolveDepartmentForCreate\([^)]*"activity\.create"/.test(activitiesCreate) &&
+      /canCreateProjectInWorkspaces[\s\S]*?permAt\(a, d, "project\.create"\)/.test(authzSrcR) && /canCreateActivityInWorkspaces[\s\S]*?permAt\(a, d, "activity\.create"\)/.test(authzSrcR));
     // R2: the Project move target check now lives in the canonical
     // Workspace transfer service but keeps the PREVIOUS semantics exactly:
     // ADMIN exception, otherwise hasDepartmentPermission on the target
@@ -335,7 +344,8 @@ async function main() {
     const transferSrc = strip(await fs.readFile("lib/services/project-workspace-transfer-service.ts", "utf8"));
     const transferCheckBody = transferSrc.slice(transferSrc.indexOf("export async function canTransferProjectToDepartment("), transferSrc.indexOf("export async function getProjectWorkspaceOptions("));
     check("R2. department-move target checks still use hasDepartmentPermission(target membership, *.create) (Project via canTransferProjectToDepartment, ADMIN-only exception)",
-      /canTransferProjectToDepartment\(session\.user\.id, session\.user\.role, data\.departmentId\)/.test(projectSrc) &&
+      /canChangeProjectBusinessDepartment\(actorRef, projectRef, data\.departmentId!\)/.test(projectSrc) &&
+      /canTransferProjectToDepartment\(a\.userId, a\.role, newDepartmentId\)/.test(authzSrcR) &&
       /role === Role\.ADMIN/.test(transferCheckBody) &&
       /hasDepartmentPermission\(targetMembership\.role, "project\.create"/.test(transferCheckBody) &&
       !/getAccessibleDepartmentSummaries|canViewAllDepartments|Role\.DIRECTOR/.test(transferCheckBody) &&

@@ -6,6 +6,8 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-standalone-activity-quick-status.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { chromium, type Page } from "playwright";
 import bcrypt from "bcryptjs";
@@ -65,9 +67,10 @@ async function main() {
 
     // ══════════════════════ FLOW 1 — Standalone Activity, regular transition ══════════════════════
     console.log("\n=== FLOW 1: Standalone Activity quick status ===\n");
-    const standalone = await prisma.projectActivity.create({
+    const standalone = await fixtureCreateActivity(prisma, {
       data: { title: `${TAG} Standalone Activity`, departmentId: dept.id, status: ActivityStatus.TODO, projectId: null },
     });
+    await attachOwnDepartmentWorkspaces({ activityIds: [standalone.id] });
     activityIds.push(standalone.id);
 
     await page.goto(`${BASE_URL}/activities/${standalone.id}`);
@@ -123,11 +126,13 @@ async function main() {
     // ══════════════════════ FLOW 4 — Linked Activity still rolls up ══════════════════════
     console.log("\n=== FLOW 4: Project-linked Activity quick status still rolls up ===\n");
     const admin = await prisma.user.findFirstOrThrow({ where: { role: Role.ADMIN }, select: { id: true } });
-    const linkedProject = await prisma.project.create({ data: { title: `${TAG} Linked Project`, departmentId: dept.id, ownerId: admin.id } });
+    const linkedProject = await fixtureCreateProject(prisma, { data: { title: `${TAG} Linked Project`, departmentId: dept.id, ownerId: admin.id } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [linkedProject.id] });
     projectIds.push(linkedProject.id);
-    const linkedActivity = await prisma.projectActivity.create({
+    const linkedActivity = await fixtureCreateActivity(prisma, {
       data: { title: `${TAG} Linked Activity`, departmentId: dept.id, projectId: linkedProject.id, status: ActivityStatus.TODO },
     });
+    await attachOwnDepartmentWorkspaces({ activityIds: [linkedActivity.id] });
     activityIds.push(linkedActivity.id);
 
     await page.goto(`${BASE_URL}/activities/${linkedActivity.id}`);

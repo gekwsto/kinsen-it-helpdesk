@@ -28,6 +28,8 @@
  * Must run with --experimental-test-module-mocks (Node 24).
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-projects-activities-view-and-sort.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
@@ -234,11 +236,13 @@ async function main() {
     // a real proof that an explicit sortBy genuinely re-orders the result.
     const titles = ["Charlie", "Alpha", "Echo", "Bravo", "Delta"];
     for (const title of titles) {
-      const p = await prisma.project.create({ data: { title: `${title} ${RUN_ID}`, departmentId: deptA.id, ownerId: admin.id, priority: 1 } });
+      const p = await fixtureCreateProject(prisma, { data: { title: `${title} ${RUN_ID}`, departmentId: deptA.id, ownerId: admin.id, priority: 1 } });
+      await attachOwnDepartmentWorkspaces({ projectIds: [p.id] });
       projectIds.push(p.id);
     }
     // A Dept B project — for the scope-preservation check below.
-    const deptBProject = await prisma.project.create({ data: { title: `Zulu ${RUN_ID}`, departmentId: deptB.id, ownerId: admin.id } });
+    const deptBProject = await fixtureCreateProject(prisma, { data: { title: `Zulu ${RUN_ID}`, departmentId: deptB.id, ownerId: admin.id } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [deptBProject.id] });
     projectIds.push(deptBProject.id);
 
     console.log("\n-- 14/16. Projects: ascending/descending title sort, correct BEFORE pagination --\n");
@@ -253,7 +257,8 @@ async function main() {
     // the default), so a genuine 2-page slice needs > 20 fixture rows.
     const fillerCount = 17; // 5 lettered + 17 filler = 22 -> a real 20/2 split
     for (let i = 0; i < fillerCount; i++) {
-      const p = await prisma.project.create({ data: { title: `Filler-${String(i).padStart(2, "0")} ${RUN_ID}`, departmentId: deptA.id, ownerId: admin.id } });
+      const p = await fixtureCreateProject(prisma, { data: { title: `Filler-${String(i).padStart(2, "0")} ${RUN_ID}`, departmentId: deptA.id, ownerId: admin.id } });
+      await attachOwnDepartmentWorkspaces({ projectIds: [p.id] });
       projectIds.push(p.id);
     }
     const fullAscAll = await callProjects({ departmentId: deptA.id, pageSize: "50", sortBy: "title", sortOrder: "asc" });
@@ -300,7 +305,8 @@ async function main() {
       { title: "Xray", status: ActivityStatus.COMPLETED, priority: ActivityPriority.MEDIUM, dueDate: new Date("2027-01-01") },
     ];
     for (const def of activityDefs) {
-      const a = await prisma.projectActivity.create({ data: { title: `${def.title} ${RUN_ID}`, departmentId: deptA.id, status: def.status, priority: def.priority, dueDate: def.dueDate } });
+      const a = await fixtureCreateActivity(prisma, { data: { title: `${def.title} ${RUN_ID}`, departmentId: deptA.id, status: def.status, priority: def.priority, dueDate: def.dueDate } });
+      await attachOwnDepartmentWorkspaces({ activityIds: [a.id] });
       activityIds.push(a.id);
     }
     const byDueAsc = await callActivities({ departmentId: deptA.id, pageSize: "20", sortBy: "dueDate", sortOrder: "asc" });

@@ -59,6 +59,7 @@
  * Must run with --experimental-test-module-mocks.
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-ticket-link-department-scoped-permission.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
@@ -196,7 +197,11 @@ async function main() {
       data: { key: `${TAG}-dept-admin`, name: "Department Admin", isBuiltIn: false, scope: RoleScope.DEPARTMENT, isActive: true },
     });
     customRoleKeys.push(deptAdminRole.key);
-    const grantKeys = ["ticket.view", "ticket.changeStatus", "ticket.linkProjectActivity"];
+    // Multi-Workspace Decision 1: linking additionally requires VIEW access to
+    // the linked Project/Activity (department match never bypasses record
+    // visibility) — so the role also holds project.view/activity.view. The
+    // link-only case is asserted separately (4z) below.
+    const grantKeys = ["ticket.view", "ticket.changeStatus", "ticket.linkProjectActivity", "project.view", "activity.view"];
     for (const key of grantKeys) {
       const perm = await prisma.permission.findUniqueOrThrow({ where: { key } });
       await prisma.rolePermission.create({ data: { roleKey: deptAdminRole.key, permissionId: perm.id } });
@@ -222,13 +227,13 @@ async function main() {
     // 5. Eligible Project and Activity under the existing linking rules —
     // one pair in Department A, one in Department B (for the cross-
     // department rejection checks).
-    const projectA = await prisma.project.create({ data: { title: `${TAG} Project A`, status: ProjectStatus.IN_PROGRESS, departmentId: deptA.id, ownerId: admin.id } });
+    const projectA = await fixtureCreateProject(prisma, { data: { title: `${TAG} Project A`, status: ProjectStatus.IN_PROGRESS, departmentId: deptA.id, ownerId: admin.id } });
     projectIds.push(projectA.id);
-    const activityA = await prisma.projectActivity.create({
+    const activityA = await fixtureCreateActivity(prisma, {
       data: { title: `${TAG} Activity A`, status: ActivityStatus.TODO, priority: ActivityPriority.MEDIUM, departmentId: deptA.id },
     });
     activityIds.push(activityA.id);
-    const projectB = await prisma.project.create({ data: { title: `${TAG} Project B`, status: ProjectStatus.IN_PROGRESS, departmentId: deptB.id, ownerId: admin.id } });
+    const projectB = await fixtureCreateProject(prisma, { data: { title: `${TAG} Project B`, status: ProjectStatus.IN_PROGRESS, departmentId: deptB.id, ownerId: admin.id } });
     projectIds.push(projectB.id);
 
     // ── 1. Global Simple User without the grant cannot link by global role alone ──
@@ -251,6 +256,24 @@ async function main() {
     check("3a. Ticket detail page renders (canViewTicket now passes via ticket.view)", !("redirectTo" in detailA));
     if (!("redirectTo" in detailA)) {
       check("3b. canLinkProjectActivity resolves TRUE for this Department A ticket", detailA.canLinkProjectActivity === true);
+    }
+
+    // ── 4z. Link permission WITHOUT view access to the target is refused ──
+    {
+      const linkOnlyRole = await prisma.customRole.create({ data: { key: `${TAG}-link-only`, name: "Link only", isBuiltIn: false, scope: RoleScope.DEPARTMENT, isActive: true } });
+      customRoleKeys.push(linkOnlyRole.key);
+      for (const key of ["ticket.view", "ticket.changeStatus", "ticket.linkProjectActivity"]) {
+        const perm = await prisma.permission.findUniqueOrThrow({ where: { key } });
+        await prisma.rolePermission.create({ data: { roleKey: linkOnlyRole.key, permissionId: perm.id } });
+      }
+      const linkOnlyUser = await prisma.user.create({ data: { email: `${TAG}-link-only@kinsen.gr`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true } });
+      userIds.push(linkOnlyUser.id);
+      await membershipFixture.create({ data: { userId: linkOnlyUser.id, departmentId: deptA.id, role: DepartmentRole.VIEWER, customRoleId: linkOnlyRole.id, source: MembershipSource.MANUAL, isActive: true } });
+      const prevSession = currentSession;
+      currentSession = { user: { id: linkOnlyUser.id, role: Role.USER, customRoleId: null } } as any;
+      const denied = await ticketPATCH(jsonReq(`http://localhost/api/tickets/${ticketA.id}`, { projectId: projectA.id }, "PATCH"), { params: Promise.resolve({ id: ticketA.id }) });
+      currentSession = prevSession;
+      check("4z. Link permission but NO project.view on the target → 403 forbidden_link_target (Decision 1)", denied.status === 403 && (await denied.json()).code === "forbidden_link_target");
     }
 
     // ── 4. Direct backend linking succeeds ──

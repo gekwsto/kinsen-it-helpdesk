@@ -1,6 +1,13 @@
 /**
- * Project Workspace transfer (PATCH /api/projects/[id] with a new
- * departmentId → lib/services/project-workspace-transfer-service.ts).
+ * Project business-Department change ("Department Belongs to") — PATCH
+ * /api/projects/[id] with a new departmentId → changeProjectBusinessDepartment
+ * (lib/services/workspace-assignment-service.ts).
+ *
+ * Multi-Workspace update (approved rules H): only INHERITING Activities
+ * (business Department = the old one) follow; implementation Workspaces are
+ * NEVER changed by a business-Department change — so visibility, assignee
+ * eligibility, Gantt and Resource Planning stay with the (unchanged)
+ * implementing Department A. Original sections:
  *
  *  1. Authorization: project.edit in the source + project.create in the
  *     destination (ADMIN/DIRECTOR rule as in Project creation); unknown /
@@ -23,6 +30,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-project-workspace-transfer.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
@@ -60,17 +68,18 @@ const D = (s: string) => new Date(`${s}T00:00:00.000Z`);
 async function main() {
   // Failure injection for the rollback check: wraps the REAL transfer so it
   // runs (activities updated inside the transaction) and then throws.
-  const realTransfer = await import("@/lib/services/project-workspace-transfer-service");
-  mock.module("@/lib/services/project-workspace-transfer-service", {
+  const realChange = await import("@/lib/services/workspace-assignment-service");
+  mock.module("@/lib/services/workspace-assignment-service", {
     namedExports: {
-      ...realTransfer,
-      transferProjectActivitiesInTransaction: async (...args: Parameters<typeof realTransfer.transferProjectActivitiesInTransaction>) => {
-        const result = await realTransfer.transferProjectActivitiesInTransaction(...args);
+      ...realChange,
+      changeProjectBusinessDepartment: async (...args: Parameters<typeof realChange.changeProjectBusinessDepartment>) => {
+        const result = await realChange.changeProjectBusinessDepartment(...args);
         if (injectTransferFailure) throw new Error("injected transfer failure");
         return result;
       },
     },
   });
+  const { attachProjectWorkspaces, attachActivityWorkspaces } = await import("./workspace-test-fixture");
 
   const { prisma } = await import("@/lib/prisma");
   const { NextRequest } = await import("next/server");
@@ -146,7 +155,7 @@ async function main() {
     // previous transfer rule has no DIRECTOR / view-all bypass.
     const director = await user("director", Role.DIRECTOR); await member(director.id, deptA.id, editRole.id);
 
-    const project = await prisma.project.create({
+    const project = await fixtureCreateProject(prisma, {
       data: {
         title: `PWT Manual ${RUN_ID}`, departmentId: deptA.id, subDepartmentId: subA.id, ownerId: owner.id, status: ProjectStatus.IN_PROGRESS,
         startDate: D("2027-01-04"), endDate: D("2027-02-26"),
@@ -156,13 +165,17 @@ async function main() {
     });
     ids.projects.push(project.id);
     const mkAct = async (title: string, data: Record<string, unknown>) => {
-      const a = await prisma.projectActivity.create({ data: { title: `${title} ${RUN_ID}`, projectId: project.id, departmentId: deptA.id, status: ActivityStatus.IN_PROGRESS, priority: ActivityPriority.MEDIUM, ...data } });
+      const a = await fixtureCreateActivity(prisma, { data: { title: `${title} ${RUN_ID}`, projectId: project.id, departmentId: deptA.id, status: ActivityStatus.IN_PROGRESS, priority: ActivityPriority.MEDIUM, ...data } });
       ids.activities.push(a.id);
       return a;
     };
     const act1 = await mkAct("A1 completed", { status: ActivityStatus.COMPLETED, isCompleted: true, completedAt: D("2027-01-20"), subDepartmentId: subA.id, assignedUsers: { connect: [{ id: assigneeA.id }] }, startDate: D("2027-01-04"), dueDate: D("2027-01-15"), expectedStartDate: D("2027-01-04"), expectedFinishDate: D("2027-01-14"), expectedDays: 8, actualDays: 11, taskSubTypeCost: "120.00" });
-    const act2 = await mkAct("A2 legacy null dept", { departmentId: null, startDate: D("2027-01-18"), dueDate: D("2027-01-22"), expectedDays: 3, taskSubTypeCost: "100.00" });
+    // (Post-migration: legacy NULL rows were resolved to a real Department; there are none at runtime.)
+    const act2 = await mkAct("A2 legacy null dept", { startDate: D("2027-01-18"), dueDate: D("2027-01-22"), expectedDays: 3, taskSubTypeCost: "100.00" });
     const act3 = await mkAct("A3 dest subdept", { ownerId: assigneeA.id, subDepartmentId: subB.id, assignedUsers: { connect: [{ id: assigneeA.id }] }, startDate: D("2027-02-01"), dueDate: D("2027-02-05") });
+    // Implemented by A (explicit; never derived at runtime).
+    await attachProjectWorkspaces(project.id, [deptA.id]);
+    for (const a of [act1, act2, act3]) await attachActivityWorkspaces(a.id, [deptA.id]);
     await prisma.activityDependency.create({ data: { predecessorId: act1.id, successorId: act2.id, type: "FINISH_TO_START" } });
     await prisma.projectNote.create({ data: { projectId: project.id, authorId: owner.id, body: "Project note" } });
     await prisma.activityNote.create({ data: { activityId: act1.id, authorId: owner.id, body: "Activity note" } });
@@ -215,18 +228,20 @@ async function main() {
     const waitP = waitForNotification(projectListener, 5000);
     const waitA = waitForNotification(activityListener, 5000);
     // Full-snapshot edit-form-style save with the preserved (non-B-assignable) member memberA + a new B-assignable member.
-    r = await patchProject(project.id, { departmentId: deptB.id, title: project.title, memberIds: [memberA.id, memberB.id], audienceIds: [audienceUser.id], audienceDepartmentIds: [audienceDept.id], audienceBusinessUnitIds: [bu.id], responsiblePeopleIds: [responsible.id], subDepartmentId: null });
+    r = await patchProject(project.id, { departmentId: deptB.id, title: project.title, memberIds: [memberA.id], audienceIds: [audienceUser.id], audienceDepartmentIds: [audienceDept.id], audienceBusinessUnitIds: [bu.id], responsiblePeopleIds: [responsible.id], subDepartmentId: null });
     check("Authorized transfer A → B → 200", r.status === 200, String(r.status));
     check("Realtime: Project-list invalidation published", (await waitP) !== null);
     check("Realtime: Activity-list invalidation published (Activities moved)", (await waitA) !== null);
     const after = await projectState(project.id);
     const actsAfter = await activityState(project.id);
     check("Project now in B; its source sub-department cleared", after.departmentId === deptB.id && after.subDepartmentId === null);
-    check("ALL Activities moved to B (completed and legacy null-department included)", actsAfter.length === 3 && actsAfter.every((a) => a.departmentId === deptB.id));
+    check("ALL inheriting Activities (business Department A, completed included) followed to B", actsAfter.length === 3 && actsAfter.every((a) => a.departmentId === deptB.id));
+    check("Implementation Workspaces UNCHANGED (Project and every Activity still implemented by A only)", JSON.stringify((await prisma.projectImplementationWorkspace.findMany({ where: { projectId: project.id } })).map((w) => w.departmentId)) === JSON.stringify([deptA.id]) && (await prisma.activityImplementationWorkspace.count({ where: { activityId: { in: [act1.id, act2.id, act3.id] }, departmentId: deptA.id } })) === 3 && (await prisma.activityImplementationWorkspace.count({ where: { activityId: { in: [act1.id, act2.id, act3.id] } } })) === 3);
+    check("BUSINESS_DEPARTMENT_CHANGED audited (Project + 3 following Activities)", (await prisma.workspaceAssignmentAuditEvent.count({ where: { entityId: { in: [project.id, act1.id, act2.id, act3.id] }, action: "BUSINESS_DEPARTMENT_CHANGED" } })) === 4);
     const a1 = actsAfter.find((a) => a.id === act1.id)!, a3 = actsAfter.find((a) => a.id === act3.id)!;
     check("Only INVALID sub-departments cleared (A1's A sub-dept cleared; A3's B sub-dept kept)", a1.subDepartmentId === null && a3.subDepartmentId === subB.id);
     check("Owners, Responsible People, Audience users/departments/business units preserved", sortedIds(after.owners) === sortedIds(before.owners) && sortedIds(after.responsiblePeople) === sortedIds(before.responsiblePeople) && sortedIds(after.audience) === sortedIds(before.audience) && sortedIds(after.audienceDepartments) === sortedIds(before.audienceDepartments) && sortedIds(after.audienceBusinessUnits) === sortedIds(before.audienceBusinessUnits));
-    check("Existing member (not assignable in B) preserved; new B-assignable member added", sortedIds(after.members) === [memberA.id, memberB.id].sort().join(","));
+    check("Existing member preserved", sortedIds(after.members) === memberA.id);
     check("Activity assignees preserved (assignee not assignable in B kept on A1 and A3)", a1.assignedUsers.some((u) => u.id === assigneeA.id) && a3.assignedUsers.some((u) => u.id === assigneeA.id));
     check("Statuses, dates, Expected/Actual Days and cost snapshots unchanged", actsAfter.every((a) => { const b = actsBefore.find((x) => x.id === a.id)!; return a.status === b.status && a.isCompleted === b.isCompleted && +(a.startDate ?? 0) === +(b.startDate ?? 0) && +(a.dueDate ?? 0) === +(b.dueDate ?? 0) && +(a.expectedStartDate ?? 0) === +(b.expectedStartDate ?? 0) && a.expectedDays === b.expectedDays && a.actualDays === b.actualDays && String(a.taskSubTypeCost) === String(b.taskSubTypeCost) && +(a.completedAt ?? 0) === +(b.completedAt ?? 0); }));
     check("Project dates unchanged", +after.startDate! === +before.startDate! && +after.endDate! === +before.endDate!);
@@ -242,7 +257,7 @@ async function main() {
 
     console.log("\n=== 5. No escalation / exposure ===\n");
     const proj = await prisma.project.findUniqueOrThrow({ where: { id: project.id } });
-    check("A source-only viewer can no longer view the transferred Project", !(await hasProjectViewAccess(viewerA.id, Role.USER, null, proj)));
+    check("A viewer in A KEEPS view access — A is still an implementation Workspace (Workspaces never change with the business Department)", await hasProjectViewAccess(viewerA.id, Role.USER, null, proj));
     check("The preserved member (no standing in B) gains no access to it", !(await hasProjectViewAccess(memberA.id, Role.USER, null, proj)));
     check("No Workspace membership was granted to preserved users", (await prisma.departmentMembership.count({ where: { userId: { in: [memberA.id, assigneeA.id, owner.id, responsible.id, audienceUser.id] }, departmentId: deptB.id } })) === 0);
     check("Audience user keeps exactly their existing Audience access", await hasProjectViewAccess(audienceUser.id, Role.USER, null, proj));
@@ -256,9 +271,9 @@ async function main() {
 
     console.log("\n=== 6b. Resource Planning keeps retained assignees without offering them as targets ===\n");
     as(admin, Role.ADMIN);
-    const rpData = await getResourcePlanningData({ userId: admin.id, role: Role.ADMIN }, { departmentId: deptB.id, rangeStart: D("2027-01-01"), rangeEnd: D("2027-02-28") });
+    const rpData = await getResourcePlanningData({ userId: admin.id, role: Role.ADMIN }, { departmentId: deptA.id, rangeStart: D("2027-01-01"), rangeEnd: D("2027-02-28") });
     const retainedRow = !rpData.denied ? rpData.resources.find((x) => x.id === assigneeA.id) : undefined;
-    check("RP (B): the retained assignee (not eligible in B) still has a row with their moved Activities, tagged as NOT a valid new-assignment target", !!retainedRow && retainedRow.assignableFor.length === 0 && !rpData.denied && rpData.events.some((e) => e.id === act3.id && e.assignedUserIds.includes(assigneeA.id)), JSON.stringify(retainedRow));
+    check("RP (A, the implementation board): the assignee keeps a row with the Activities and stays a valid target (still eligible in A)", !!retainedRow && retainedRow.assignableFor.length > 0 && !rpData.denied && rpData.events.some((e) => e.id === act3.id && e.assignedUserIds.includes(assigneeA.id)), JSON.stringify(retainedRow));
     // Compared with `outsider` (same built-in USER role, no memberships, no
     // relationship to this Project): retention must add nothing. (The
     // built-in global USER role itself grants activity.view org-wide — a
@@ -270,47 +285,51 @@ async function main() {
     as(editor);
     const removeAssignee = await activityRoute.PATCH(req("PATCH", { assignedUserIds: [] }), { params: Promise.resolve({ id: act1.id }) });
     const readdAssignee = await activityRoute.PATCH(req("PATCH", { assignedUserIds: [assigneeA.id] }), { params: Promise.resolve({ id: act1.id }) });
-    check("Activity: removing the retained ineligible assignee → 200; re-adding them → 400 assignee_not_assignable (stays removed)", removeAssignee.status === 200 && readdAssignee.status === 400 && (await readdAssignee.json()).code === "assignee_not_assignable" && (await prisma.projectActivity.findUniqueOrThrow({ where: { id: act1.id }, include: { assignedUsers: true } })).assignedUsers.length === 0);
-    const removeMember = await patchProject(project.id, { memberIds: [memberB.id] });
-    const readdMember = await patchProject(project.id, { memberIds: [memberA.id, memberB.id] });
+    check("Activity: removing the assignee → 200; re-adding them → 200 (still assignable in the implementing Workspace A)", removeAssignee.status === 200 && readdAssignee.status === 200 && (await prisma.projectActivity.findUniqueOrThrow({ where: { id: act1.id }, include: { assignedUsers: true } })).assignedUsers.some((u) => u.id === assigneeA.id));
+    const addBOnly = await patchProject(project.id, { memberIds: [memberA.id, memberB.id] });
+    check("Project: adding a member assignable ONLY in the business Department B (not an implementation Workspace) → 400 assignee_not_assignable", addBOnly.status === 400 && (await addBOnly.json()).code === "assignee_not_assignable");
+    const removeMember = await patchProject(project.id, { memberIds: [] });
+    const readdMember = await patchProject(project.id, { memberIds: [memberA.id] });
     const membersNow = (await projectState(project.id)).members.map((m) => m.id);
-    check("Project: removing the retained ineligible member → 200; re-adding them → 400 assignee_not_assignable (stays removed)", removeMember.status === 200 && readdMember.status === 400 && (await readdMember.json()).code === "assignee_not_assignable" && membersNow.length === 1 && membersNow[0] === memberB.id);
+    check("Project: removing the A-assignable member → 200; re-adding → 200 (eligibility follows implementation Workspaces)", removeMember.status === 200 && readdMember.status === 200 && membersNow.length === 1 && membersNow[0] === memberA.id);
     // Activity Owner: same retention rule — the existing Owner (eligible in A
     // only) is kept across the transfer; only a CHANGE to a new Owner is checked.
     const keepOwner = await activityRoute.PATCH(req("PATCH", { title: `A3 dest subdept ${RUN_ID}`, ownerId: assigneeA.id }), { params: Promise.resolve({ id: act3.id }) });
-    check("Activity Owner retained after transfer: a save re-sending the unchanged (now ineligible) Owner → 200", keepOwner.status === 200 && (await prisma.projectActivity.findUniqueOrThrow({ where: { id: act3.id } })).ownerId === assigneeA.id, String(keepOwner.status));
+    check("Activity Owner retained after the business-Department change: a save re-sending the unchanged Owner → 200", keepOwner.status === 200 && (await prisma.projectActivity.findUniqueOrThrow({ where: { id: act3.id } })).ownerId === assigneeA.id, String(keepOwner.status));
     const changeOwner = await activityRoute.PATCH(req("PATCH", { ownerId: outsider.id }), { params: Promise.resolve({ id: act3.id }) });
-    check("...changing the Owner to a user not eligible in B → 400 invalid_owner (Owner unchanged)", changeOwner.status === 400 && (await changeOwner.json()).code === "invalid_owner" && (await prisma.projectActivity.findUniqueOrThrow({ where: { id: act3.id } })).ownerId === assigneeA.id);
+    check("...changing the Owner to a user not eligible in any implementation Workspace → 400 invalid_owner (Owner unchanged)", changeOwner.status === 400 && (await changeOwner.json()).code === "invalid_owner" && (await prisma.projectActivity.findUniqueOrThrow({ where: { id: act3.id } })).ownerId === assigneeA.id);
     const clearOwner = await activityRoute.PATCH(req("PATCH", { ownerId: null }), { params: Promise.resolve({ id: act3.id }) });
     const resetOwner = await activityRoute.PATCH(req("PATCH", { ownerId: assigneeA.id }), { params: Promise.resolve({ id: act3.id }) });
-    check("...clearing the Owner → 200; setting the ineligible user back → 400 invalid_owner (stays cleared)", clearOwner.status === 200 && resetOwner.status === 400 && (await resetOwner.json()).code === "invalid_owner" && (await prisma.projectActivity.findUniqueOrThrow({ where: { id: act3.id } })).ownerId === null);
-    // Restore the member snapshot the later "unchanged save" check sends.
-    await prisma.project.update({ where: { id: project.id }, data: { members: { connect: [{ id: memberA.id }] } } });
+    check("...clearing the Owner → 200; setting the A-eligible user back → 200", clearOwner.status === 200 && resetOwner.status === 200 && (await prisma.projectActivity.findUniqueOrThrow({ where: { id: act3.id } })).ownerId === assigneeA.id);
+
 
     console.log("\n=== 7. Gantt / Resource Planning ===\n");
     as(admin, Role.ADMIN);
     const ganttGroups = async (deptId: string) => findAll(await ProjectGanttPage({ searchParams: Promise.resolve({ departmentId: deptId }) }), (n) => Array.isArray(n.props?.groups))[0]?.props.groups ?? [];
     const gB = (await ganttGroups(deptB.id)).find((x: any) => x.id === project.id);
-    check("Project Gantt (B) shows the Project with all 3 Activities; Gantt (A) no longer shows it", !!gB && gB.children.length === 3 && !(await ganttGroups(deptA.id)).some((x: any) => x.id === project.id));
+    const gA = (await ganttGroups(deptA.id)).find((x: any) => x.id === project.id);
+    check("Project Gantt is implementation-only: Gantt (A) still shows the Project with all 3 Activities; Gantt (B, business only) does not", !!gA && gA.children.length === 3 && !gB);
     const rpB = await getResourcePlanningEvents({ departmentId: deptB.id, rangeStart: D("2027-01-01"), rangeEnd: D("2027-02-28") });
     const rpA = await getResourcePlanningEvents({ departmentId: deptA.id, rangeStart: D("2027-01-01"), rangeEnd: D("2027-02-28") });
     const inRp = (r: any, id: string) => [...r.events, ...r.unscheduled].some((e: any) => e.id === id);
-    check("Resource Planning (B) has the moved Activities; Resource Planning (A) no longer does", [act1.id, act3.id].every((id) => inRp(rpB, id)) && ![act1.id, act3.id].some((id) => inRp(rpA, id)));
+    check("Resource Planning (A, implementation) keeps the Activities; Resource Planning (B, business only) does not show them", [act1.id, act3.id].every((id) => inRp(rpA, id)) && ![act1.id, act3.id].some((id) => inRp(rpB, id)));
 
     console.log("\n=== 8. Unchanged save + Request-origin Project ===\n");
     as(editor);
     const noopWaitA = waitForNotification(activityListener, 1500);
-    const plain = await patchProject(project.id, { title: `${project.title} renamed`, memberIds: [memberA.id, memberB.id] });
+    const plain = await patchProject(project.id, { title: `${project.title} renamed`, memberIds: [memberA.id] });
     const plainState = await prisma.project.findUniqueOrThrow({ where: { id: project.id } });
     check("Save WITHOUT a Workspace change: 200, department unchanged, Activities untouched", plain.status === 200 && plainState.departmentId === deptB.id && (await activityState(project.id)).every((a) => a.departmentId === deptB.id));
     check("...only the title-rename Activity invalidation fires (existing behaviour)", (await noopWaitA) !== null);
 
     const pr = await prisma.projectRequest.create({ data: { title: `PWT Request ${RUN_ID}`, departmentId: deptA.id, requesterId: owner.id, approverId: admin.id, approvedAt: D("2026-11-01"), status: "APPROVED", source: "STANDARD" } });
     ids.requests.push(pr.id);
-    const ro = await prisma.project.create({ data: { title: `PWT RO ${RUN_ID}`, departmentId: deptA.id, ownerId: owner.id, owners: { connect: [{ id: owner.id }] }, projectRequestId: pr.id, expectedStartDate: D("2027-03-01"), expectedFinishDate: D("2027-03-12"), expectedTotalInitialDays: 9 } });
+    const ro = await fixtureCreateProject(prisma, { data: { title: `PWT RO ${RUN_ID}`, departmentId: deptA.id, ownerId: owner.id, owners: { connect: [{ id: owner.id }] }, projectRequestId: pr.id, expectedStartDate: D("2027-03-01"), expectedFinishDate: D("2027-03-12"), expectedTotalInitialDays: 9 } });
     ids.projects.push(ro.id);
-    const roAct = await prisma.projectActivity.create({ data: { title: `PWT RO Act ${RUN_ID}`, projectId: ro.id, departmentId: deptA.id, status: ActivityStatus.TODO, priority: ActivityPriority.MEDIUM, expectedStartDate: D("2027-03-01"), expectedFinishDate: D("2027-03-05"), expectedDays: 6, taskSubTypeCost: "200.00" } });
+    const roAct = await fixtureCreateActivity(prisma, { data: { title: `PWT RO Act ${RUN_ID}`, projectId: ro.id, departmentId: deptA.id, status: ActivityStatus.TODO, priority: ActivityPriority.MEDIUM, expectedStartDate: D("2027-03-01"), expectedFinishDate: D("2027-03-05"), expectedDays: 6, taskSubTypeCost: "200.00" } });
     ids.activities.push(roAct.id);
+    await attachProjectWorkspaces(ro.id, [deptA.id]);
+    await attachActivityWorkspaces(roAct.id, [deptA.id]);
     const prBefore = await prisma.projectRequest.findUniqueOrThrow({ where: { id: pr.id } });
     as(editor);
     r = await patchProject(ro.id, { departmentId: deptB.id, subDepartmentId: subB.id });
@@ -319,8 +338,9 @@ async function main() {
     check("Request-origin Project transfer → 200; Project (with a valid destination sub-department) and Activity in B", r.status === 200 && roAfter.departmentId === deptB.id && roAfter.subDepartmentId === subB.id && roActAfter.departmentId === deptB.id);
     check("...Expected Days (6), Expected Total Initial Days (9) and cost snapshot unchanged", roActAfter.expectedDays === 6 && roAfter.expectedTotalInitialDays === 9 && String(roActAfter.taskSubTypeCost) === "200");
     check("...the original Project Request and its approval data are unchanged", JSON.stringify(await prisma.projectRequest.findUniqueOrThrow({ where: { id: pr.id } })) === JSON.stringify(prBefore));
-    const adminProject = await prisma.project.create({ data: { title: `PWT Admin ${RUN_ID}`, departmentId: deptA.id, ownerId: owner.id, owners: { connect: [{ id: owner.id }] } } });
+    const adminProject = await fixtureCreateProject(prisma, { data: { title: `PWT Admin ${RUN_ID}`, departmentId: deptA.id, ownerId: owner.id, owners: { connect: [{ id: owner.id }] } } });
     ids.projects.push(adminProject.id);
+    await attachProjectWorkspaces(adminProject.id, [deptA.id]);
     as(admin, Role.ADMIN);
     r = await patchProject(adminProject.id, { departmentId: deptC.id });
     check("ADMIN exception preserved: ADMIN (no memberships) transfers to C → 200", r.status === 200 && (await prisma.project.findUniqueOrThrow({ where: { id: adminProject.id } })).departmentId === deptC.id);
@@ -330,6 +350,7 @@ async function main() {
       ["deps", () => prisma.activityDependency.deleteMany({ where: { OR: [{ predecessorId: { in: ids.activities } }, { successorId: { in: ids.activities } }] } })],
       ["activities", () => prisma.projectActivity.deleteMany({ where: { id: { in: ids.activities } } })],
       ["projects", () => prisma.project.deleteMany({ where: { id: { in: ids.projects } } })],
+      ["workspace audit", () => prisma.workspaceAssignmentAuditEvent.deleteMany({ where: { entityId: { in: [...ids.projects, ...ids.activities] } } })],
       ["requests", () => prisma.projectRequest.deleteMany({ where: { id: { in: ids.requests } } })],
       ["sub depts", () => prisma.subDepartment.deleteMany({ where: { id: { in: ids.subDepts } } })],
       ["bus", () => prisma.businessUnit.deleteMany({ where: { id: { in: ids.bus } } })],

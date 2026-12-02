@@ -35,6 +35,7 @@ import { StatusBadge } from "@/components/shared/activity-status-badge";
 import { MemberPreview } from "@/components/shared/member-preview";
 import { PriorityBadge } from "@/components/shared/priority-badge";
 import { PreviewField } from "@/components/shared/preview-field";
+import { WorkspaceBadges, type WorkspaceBadgeItem } from "@/components/shared/workspace-badges";
 
 export interface SerializedActivity {
   id: string;
@@ -56,6 +57,8 @@ export interface SerializedActivity {
   overdue: boolean;
   project: { id: string; title: string } | null;
   department?: { id: string; name: string } | null;
+  /** "Workspace" — the Activity's implementation Workspaces (its own associations). */
+  implementationWorkspaces?: WorkspaceBadgeItem[];
   assignedUsers: {
     id: string;
     name: string | null;
@@ -147,6 +150,7 @@ export function ActivityList({ activities: initialActivities, defaultView = "gri
               <SortableTableHead sortKey="title">Title</SortableTableHead>
               <SortableTableHead sortKey="project">Project</SortableTableHead>
               <SortableTableHead sortKey="department">Department</SortableTableHead>
+              <TableHead>Workspace</TableHead>
               <SortableTableHead sortKey="status">Status</SortableTableHead>
               <SortableTableHead sortKey="priority">Priority</SortableTableHead>
               <TableHead>Assigned</TableHead>
@@ -176,6 +180,9 @@ export function ActivityList({ activities: initialActivities, defaultView = "gri
                 </TableCell>
                 <TableCell className="text-sm text-muted-foreground">
                   {activity.department?.name ?? "—"}
+                </TableCell>
+                <TableCell className="text-sm">
+                  <WorkspaceBadges workspaces={activity.implementationWorkspaces ?? []} />
                 </TableCell>
                 <TableCell>
                   <StatusBadge label={activity.statusLabel} color={activity.statusColor} />

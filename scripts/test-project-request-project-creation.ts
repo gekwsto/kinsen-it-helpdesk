@@ -33,6 +33,8 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-project-request-project-creation.ts
  */
+import { fixtureCreateProject } from "./workspace-test-fixture";
+import { withImplementedBy } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
@@ -239,8 +241,8 @@ async function main() {
   const requestsPOST = (await import("@/app/api/project-requests/route")).POST;
   const approvalPOST = (await import("@/app/api/project-requests/[id]/approval/route")).POST;
   const intermediateApprovalPOST = (await import("@/app/api/project-requests/[id]/intermediate-approval/route")).POST;
-  const setupPOST = (await import("@/app/api/project-requests/[id]/project/route")).POST;
-  const projectsPOST = (await import("@/app/api/projects/route")).POST;
+  const setupPOST = withImplementedBy("setup", (await import("@/app/api/project-requests/[id]/project/route")).POST);
+  const projectsPOST = withImplementedBy("project", (await import("@/app/api/projects/route")).POST);
   const projectsGET = (await import("@/app/api/projects/[id]/route")).GET;
   const projectsPATCH = (await import("@/app/api/projects/[id]/route")).PATCH;
   const { default: NewProjectPage } = await import("@/app/(main)/projects/new/page");
@@ -308,19 +310,22 @@ async function main() {
     await captureSqlGeneralUsername(requester.id, `pr-creation-req-${requester.id}`);
     registerSqlGeneralUser(`pr-creation-req-${requester.id}`, INTERMEDIATE_MANAGER_USERNAME);
 
-    // Holds ONLY projectRequest.approve — deliberately NOT project.create,
-    // NOT project.assignable. The core regression this feature must avoid:
-    // this exact user must still be able to complete Project setup for the
-    // ONE request they approve, without ever being granted (or needing)
-    // generic Project-creation rights.
-    const finalApproverRole = await makeRole("FINALAPPROVER", "DEPARTMENT", ["projectRequest.approve"]);
+    // Multi-Workspace Decision 2 (approved): Project Request approval
+    // authority NEVER grants implementation authority — completing setup
+    // ALSO requires project.create in every implementing Department. The
+    // approvers below therefore hold both; an approve-ONLY user is asserted
+    // to be refused (see "7a" below). NOT project.assignable.
+    const finalApproverRole = await makeRole("FINALAPPROVER", "DEPARTMENT", ["projectRequest.approve", "project.create"]);
+    const approveOnlyRole = await makeRole("APPROVEONLY", "DEPARTMENT", ["projectRequest.approve"]);
+    const approveOnlyUser = await makeUser(`pr-creation-approveonly-${RUN_ID}@kinsen.gr`);
+    await addMembership(approveOnlyUser.id, dept.id, approveOnlyRole.id);
     const finalApprover = await makeUser(`pr-creation-finalapprover-${RUN_ID}@kinsen.gr`);
     await addMembership(finalApprover.id, dept.id, finalApproverRole.id);
 
     // A SECOND user who also holds projectRequest.approve in the SAME
     // department — eligible to decide OTHER requests, but never the
     // recorded approver of the ones finalApprover decides.
-    const unrelatedApproverRole = await makeRole("UNRELATEDAPPROVER", "DEPARTMENT", ["projectRequest.approve"]);
+    const unrelatedApproverRole = await makeRole("UNRELATEDAPPROVER", "DEPARTMENT", ["projectRequest.approve", "project.create"]);
     const unrelatedApprover = await makeUser(`pr-creation-unrelated-${RUN_ID}@kinsen.gr`);
     await addMembership(unrelatedApprover.id, dept.id, unrelatedApproverRole.id);
 
@@ -431,6 +436,11 @@ async function main() {
     check("10. The REQUESTER (who holds no approve permission at all) attempting setup -> 403", requesterSetupRes.status === 403);
     check("...zero Project rows created by the requester's forbidden attempt", (await prisma.project.count({ where: { projectRequestId: authRequest.id } })) === 0);
 
+    currentSession = { user: { id: approveOnlyUser.id, role: Role.USER, customRoleId: null } };
+    const approveOnlyRes = await setupPOST(jsonReq(validSetupPayload()), { params: Promise.resolve({ id: authRequest.id }) });
+    check("7a. A user with projectRequest.approve but NO project.create in the implementing Department -> 403 forbidden_workspace (Decision 2)", approveOnlyRes.status === 403 && (await approveOnlyRes.json()).code === "forbidden_workspace");
+    check("...nothing created by the approve-only attempt", (await prisma.project.count({ where: { projectRequestId: authRequest.id } })) === 0);
+
     currentSession = { user: { id: unrelatedApprover.id, role: Role.USER, customRoleId: null } };
     const unrelatedSetupRes = await setupPOST(jsonReq(validSetupPayload()), { params: Promise.resolve({ id: authRequest.id }) });
     check(
@@ -453,9 +463,12 @@ async function main() {
 
     check("9. Exactly ONE Project row exists for this request no matter how many eligible approvers (plus the requester's forbidden attempt) acted on it", (await prisma.project.count({ where: { projectRequestId: authRequest.id } })) === 1);
 
-    currentSession = { user: { id: unrelatedApprover.id, role: Role.USER, customRoleId: null } };
+    // Decision 2: setup now itself requires project.create, so the
+    // "approval never grants generic creation" guarantee is asserted on the
+    // approve-ONLY user.
+    currentSession = { user: { id: approveOnlyUser.id, role: Role.USER, customRoleId: null } };
     const manualCreateRes = await projectsPOST(jsonReq({ title: `PR Creation Manual Attempt ${RUN_ID}`, departmentId: dept.id }));
-    check("...that SAME unrelatedApprover (who actually completed this request's setup) still CANNOT manually create an arbitrary Project in this department (POST /api/projects) — completing ONE request's setup never granted generic creation rights", manualCreateRes.status !== 201);
+    check("...a user holding ONLY projectRequest.approve CANNOT manually create an arbitrary Project in this department (POST /api/projects) — approval authority never grants generic creation rights", manualCreateRes.status !== 201);
 
     // ══════════════════════ 11/12. Status gating ══════════════════════
     console.log("\n=== 11/12. Setup is only reachable from a genuinely APPROVED request ===\n");
@@ -736,7 +749,7 @@ async function main() {
     // 28: a legacy request-origin Project with every new field left null can
     // still have an unrelated field edited successfully, without being
     // forced to backfill the Project Request Setup fields first.
-    const legacySetupProject = await prisma.project.create({
+    const legacySetupProject = await fixtureCreateProject(prisma, {
       data: { title: `PR Creation Legacy Setup Null ${RUN_ID}`, departmentId: dept.id, ownerId: ownerUser.id, projectRequestId: null },
     });
     projectIds.push(legacySetupProject.id);
@@ -791,7 +804,7 @@ async function main() {
 
     // ══════════════════════ 41/42/43. Legacy safety ══════════════════════
     console.log("\n=== 41/42/43. Legacy Projects (manual, and pre-this-feature auto-created) remain fully readable/editable ===\n");
-    const legacyAutoCreatedProject = await prisma.project.create({
+    const legacyAutoCreatedProject = await fixtureCreateProject(prisma, {
       data: {
         title: `PR Creation Legacy AutoCreated ${RUN_ID}`,
         departmentId: dept.id,
@@ -916,7 +929,7 @@ async function main() {
     console.log("\n-- DUR12. Working-day transition: stored historical (calendar-day) automatic values are never silently rewritten --\n");
     // Simulate a pre-transition row: automatic Actual Total Days stored in
     // CALENDAR days (2026-03-02 Mon -> 2026-03-16 Mon = 14 calendar / 10 working).
-    const legacyCalendar = await prisma.project.create({
+    const legacyCalendar = await fixtureCreateProject(prisma, {
       data: { title: `PR Creation Legacy Calendar ${RUN_ID}`, departmentId: dept.id, ownerId: adminUser.id, startDate: new Date("2026-03-02"), endDate: new Date("2026-03-16"), actualTotalDays: 14, actualTotalDaysOverridden: false },
     });
     projectIds.push(legacyCalendar.id);
@@ -925,7 +938,7 @@ async function main() {
     check("DUR12. Full-snapshot save (same dates re-sent, override null) leaves the stored historical value untouched (14) and automatic", legacyFullSnapshot.actualTotalDays === 14 && legacyFullSnapshot.actualTotalDaysOverridden === false);
     const legacyDateChange = await (await projectsPATCH(jsonReq({ endDate: "2026-03-17" }, "PATCH"), { params: Promise.resolve({ id: legacyCalendar.id }) })).json();
     check("DUR12. A REAL date change recalculates in working days (Mon 03-02 -> Tue 03-17 = 11) and stays automatic (never misclassified as manual)", legacyDateChange.actualTotalDays === 11 && legacyDateChange.actualTotalDaysOverridden === false);
-    const manualKeep = await prisma.project.create({
+    const manualKeep = await fixtureCreateProject(prisma, {
       data: { title: `PR Creation Legacy Manual ${RUN_ID}`, departmentId: dept.id, ownerId: adminUser.id, startDate: new Date("2026-03-02"), endDate: new Date("2026-03-16"), actualTotalDays: 14, actualTotalDaysOverridden: true },
     });
     projectIds.push(manualKeep.id);

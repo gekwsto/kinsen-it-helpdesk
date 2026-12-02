@@ -51,6 +51,7 @@
  * Must run with --experimental-test-module-mocks.
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-new-ticket-department-scoped-link-permission.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
@@ -185,7 +186,7 @@ async function main() {
     });
     membershipIds.push(membershipA.id);
 
-    const projectA = await prisma.project.create({ data: { title: `${TAG} Project A`, status: ProjectStatus.IN_PROGRESS, departmentId: deptA.id, ownerId: simpleUser.id } });
+    const projectA = await fixtureCreateProject(prisma, { data: { title: `${TAG} Project A`, status: ProjectStatus.IN_PROGRESS, departmentId: deptA.id, ownerId: simpleUser.id } });
     projectIds.push(projectA.id);
 
     // ── 1/2/3. Server-side: linkPermissionDepartmentIds is scoped to exactly Department A ──
@@ -314,7 +315,7 @@ async function main() {
     // ═══════════════════════════════════════════════════════════════════
     console.log("\nDI — Draft-integrity audit: incompatible staged Project/Activity clears even when linking itself remains authorized ===\n");
     {
-      const activityA = await prisma.projectActivity.create({
+      const activityA = await fixtureCreateActivity(prisma, {
         data: { title: `${TAG} Activity A`, status: ActivityStatus.TODO, priority: ActivityPriority.MEDIUM, departmentId: deptA.id, projectId: projectA.id },
       });
       activityIds.push(activityA.id);

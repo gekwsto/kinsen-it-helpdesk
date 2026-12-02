@@ -8,7 +8,6 @@ import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { ArrowLeft, GanttChartSquare, ShieldOff } from "lucide-react";
 import { GanttChart, GanttGroup, GanttDependency } from "@/components/gantt/gantt-chart";
-import { getProgressConfigsForDepartments, resolveProgressPercentOrNull } from "@/lib/activities/activity-progress";
 import { getProjectTerminalConfigsForDepartments, getActivityTerminalConfigsForDepartments, resolveProjectTerminal, resolveActivityTerminal } from "@/lib/status-terminal";
 import { getActivityStatusDisplayConfigsForDepartments, resolveActivityStatusDisplay } from "@/lib/services/activity-status-config";
 import { isProjectOverdue, isActivityOverdue } from "@/lib/overdue";
@@ -128,7 +127,7 @@ export default async function ProjectGanttPage({
   // Company / Project / Project Status / Activity Status / Participant —
   // narrowing only, hierarchy-preserving (see buildProjectGanttWhere).
   const filters = parseProjectGanttFilters(params);
-  const { projectWhere, activityWhere } = buildProjectGanttWhere(scope.scopeWhere, filters);
+  const { projectWhere, activityWhere } = buildProjectGanttWhere(scope.scopeWhere, filters, scope.activityScopeWhere);
 
   const andConditions: any[] = [projectWhere];
   if (params.status) andConditions.push({ status: params.status });
@@ -148,7 +147,7 @@ export default async function ProjectGanttPage({
   // Filter options (RBAC-scoped, independent of the narrowing filters) load
   // in parallel with the Gantt data itself.
   const [filterOptions, projects] = await Promise.all([
-    getProjectGanttFilterOptions(session.user.id, session.user.role, scope.scopeWhere, effectiveDepartmentId, filters.companyId),
+    getProjectGanttFilterOptions(session.user.id, session.user.role, scope.scopeWhere, effectiveDepartmentId, filters.companyId, scope.activityScopeWhere),
     prisma.project.findMany({
       where,
       orderBy: { [projectFields.start]: "asc" },
@@ -191,7 +190,6 @@ export default async function ProjectGanttPage({
   // one entry per Activity (thousands on a multi-department view) was waste.
   const activityDepartmentIds = [...new Set(projects.flatMap((p) => p.activities.map((a) => a.departmentId).filter((id): id is string => !!id)))];
   const projectDepartmentIds = [...new Set(projects.map((p) => p.departmentId).filter((id): id is string => !!id))];
-  const progressConfigs = await getProgressConfigsForDepartments(activityDepartmentIds);
   const statusDisplayConfigs = await getActivityStatusDisplayConfigsForDepartments(activityDepartmentIds);
 
   // Overdue (Part 2) — derived here once, from each entity's own department's
@@ -282,7 +280,7 @@ export default async function ProjectGanttPage({
         // Expected milestone: its stored Expected Start (if any) moves with
         // the Expected Finish on drag — never created when missing.
         ...(timelineMode === "expected" && a.isMilestone ? { expectedMilestoneStartDate: a.expectedStartDate?.toISOString() ?? null } : {}),
-        progress: resolveProgressPercentOrNull(progressConfigs, a.departmentId, a.status),
+        progress: a.progress /* stored historical snapshot — see lib/services/global-lifecycle-config.ts */,
         href: `/activities/${a.id}`,
         updatedAt: a.updatedAt.toISOString(),
         priority: a.priority,

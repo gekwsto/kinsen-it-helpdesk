@@ -17,6 +17,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-project-parents.ts
  */
+import { fixtureCreateProject } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
@@ -103,7 +104,7 @@ async function main() {
     const mkRequest = async (deptId: string, t: string) => { const r = await prisma.projectRequest.create({ data: { title: `${TAG} ${t}`, description: "x", importance: 2, teamConcerned: "IT", expectedBenefits: "x", requesterId: admin.id, departmentId: deptId, status: ProjectRequestStatus.APPROVED } }); requestIds.push(r.id); return r; };
     const mkProject = async (deptId: string, t: string, fromRequest: boolean) => {
       const pr = fromRequest ? await mkRequest(deptId, t) : null;
-      const p = await prisma.project.create({ data: { title: `${TAG} ${t}`, ownerId: admin.id, departmentId: deptId, status: ProjectStatus.IN_PROGRESS, projectRequestId: pr?.id ?? null } });
+      const p = await fixtureCreateProject(prisma, { data: { title: `${TAG} ${t}`, ownerId: admin.id, departmentId: deptId, status: ProjectStatus.IN_PROGRESS, projectRequestId: pr?.id ?? null } });
       projectIds.push(p.id);
       return p;
     };

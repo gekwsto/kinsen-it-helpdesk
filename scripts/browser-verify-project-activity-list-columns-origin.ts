@@ -16,6 +16,8 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-project-activity-list-columns-origin.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { chromium, type Page } from "playwright";
 import { prisma } from "@/lib/prisma";
@@ -89,7 +91,7 @@ async function main() {
     });
     requestIds.push(projReq.id);
 
-    const roProject = await prisma.project.create({
+    const roProject = await fixtureCreateProject(prisma, {
       data: {
         title: `${TAG} request-origin project`,
         departmentId: dept.id,
@@ -98,9 +100,10 @@ async function main() {
         projectRequestId: projReq.id,
       },
     });
+    await attachOwnDepartmentWorkspaces({ projectIds: [roProject.id] });
     projectIds.push(roProject.id);
 
-    const manualProject = await prisma.project.create({
+    const manualProject = await fixtureCreateProject(prisma, {
       data: {
         title: `${TAG} manual project`,
         departmentId: dept.id,
@@ -108,16 +111,19 @@ async function main() {
         owners: { connect: [{ id: admin.id }] },
       },
     });
+    await attachOwnDepartmentWorkspaces({ projectIds: [manualProject.id] });
     projectIds.push(manualProject.id);
 
     // ── Activities fixtures ──
-    const roActivity = await prisma.projectActivity.create({
+    const roActivity = await fixtureCreateActivity(prisma, {
       data: { title: `${TAG} request-origin activity`, projectId: roProject.id, departmentId: dept.id, createdById: admin.id },
     });
+    await attachOwnDepartmentWorkspaces({ activityIds: [roActivity.id] });
     activityIds.push(roActivity.id);
-    const standaloneActivity = await prisma.projectActivity.create({
+    const standaloneActivity = await fixtureCreateActivity(prisma, {
       data: { title: `${TAG} standalone activity`, departmentId: dept.id, createdById: admin.id },
     });
+    await attachOwnDepartmentWorkspaces({ activityIds: [standaloneActivity.id] });
     activityIds.push(standaloneActivity.id);
 
     const context = await browser.newContext({ viewport: { width: 1600, height: 1000 } });

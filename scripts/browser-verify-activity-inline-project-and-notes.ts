@@ -11,6 +11,8 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-activity-inline-project-and-notes.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { chromium, type Page } from "playwright";
 import bcrypt from "bcryptjs";
@@ -91,6 +93,12 @@ async function main() {
     const projectDialog = page.getByRole("dialog", { name: "New Project" });
     await projectDialog.waitFor({ state: "visible" });
     await projectDialog.locator("#title").fill(`${TAG} Flow1 Project`);
+    // Multi-Workspace: "Implemented by" is required in the inline dialog too (options = project.create Departments).
+    await projectDialog.locator('[data-testid="project-implemented-by-multiselect"][data-hydrated="true"]').waitFor({ timeout: 30000 });
+    await projectDialog.locator("#project-implemented-by").click();
+    await page.getByTestId("workspace-option").first().waitFor({ timeout: 30000 });
+    await page.getByTestId("workspace-option").first().click();
+    await projectDialog.locator("#title").click();
     await projectDialog.getByRole("button", { name: "Create Project" }).click();
     await projectDialog.waitFor({ state: "hidden", timeout: 10000 });
     check("Project dialog closes automatically after creation", true);
@@ -122,9 +130,10 @@ async function main() {
 
     // ══════════════════════ FLOW 2 — Edit Activity ══════════════════════
     console.log("\n=== FLOW 2: Edit Activity — inline Project creation ===\n");
-    const flow2Activity = await prisma.projectActivity.create({
+    const flow2Activity = await fixtureCreateActivity(prisma, {
       data: { title: `${TAG} Flow2 Activity`, departmentId: dept.id, createdById: undefined },
     });
+    await attachOwnDepartmentWorkspaces({ activityIds: [flow2Activity.id] });
     activityIds.push(flow2Activity.id);
 
     await page.goto(`${BASE_URL}/activities/${flow2Activity.id}/edit`);
@@ -160,9 +169,10 @@ async function main() {
 
     // ══════════════════════ FLOW 3 — Project Notes ══════════════════════
     console.log("\n=== FLOW 3: Project Notes ===\n");
-    const notesProject = await prisma.project.create({
+    const notesProject = await fixtureCreateProject(prisma, {
       data: { title: `${TAG} Notes Project`, departmentId: dept.id, ownerId: (await prisma.user.findFirstOrThrow({ where: { role: Role.ADMIN }, select: { id: true } })).id },
     });
+    await attachOwnDepartmentWorkspaces({ projectIds: [notesProject.id] });
     projectIds.push(notesProject.id);
 
     await page.goto(`${BASE_URL}/projects/${notesProject.id}`);
@@ -194,7 +204,8 @@ async function main() {
 
     // ══════════════════════ FLOW 4 — Activity Notes ══════════════════════
     console.log("\n=== FLOW 4: Activity Notes ===\n");
-    const notesActivity = await prisma.projectActivity.create({ data: { title: `${TAG} Notes Activity`, departmentId: dept.id } });
+    const notesActivity = await fixtureCreateActivity(prisma, { data: { title: `${TAG} Notes Activity`, departmentId: dept.id } });
+    await attachOwnDepartmentWorkspaces({ activityIds: [notesActivity.id] });
     activityIds.push(notesActivity.id);
 
     await page.goto(`${BASE_URL}/activities/${notesActivity.id}`);

@@ -44,6 +44,8 @@ export async function POST(req: NextRequest) {
       replacementDescription: data.replacementDescription ?? null,
       externalSourceId: data.externalSourceId,
       departmentId: data.departmentId,
+      implementationDepartmentIds: data.implementationDepartmentIds,
+      importedById: session.user.id,
       requesterId: data.requesterId ?? null,
       requesterDepartmentId: data.requesterDepartmentId ?? null,
       submittedAt: data.submittedAt ? new Date(data.submittedAt) : null,
@@ -68,6 +70,7 @@ export async function POST(req: NextRequest) {
     if (!result.ok) {
       const fieldByCode: Record<string, string> = {
         invalid_department: "departmentId",
+        invalid_workspace: "implementationDepartmentIds",
         invalid_project_owner: "ownerIds",
         invalid_audience: "audienceIds",
         invalid_audience_department: "audienceDepartmentIds",
@@ -80,6 +83,7 @@ export async function POST(req: NextRequest) {
       };
       const messageByCode: Record<string, string> = {
         invalid_department: "The selected Department does not exist or is not active.",
+        invalid_workspace: "One or more implementing departments do not exist or are not active.",
         invalid_project_owner: "Select at least one real, active user to own this Project.",
         invalid_audience: "One or more selected Audience users are not real, active users.",
         invalid_audience_department: "One or more selected Audience Departments do not exist or are not active.",

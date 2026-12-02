@@ -12,6 +12,8 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-project-statuses.ts
  */
+import { fixtureCreateProject } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { chromium, type Browser, type Page } from "playwright";
 import { prisma } from "@/lib/prisma";
 import { createDepartment } from "@/lib/services/department-service";
@@ -48,7 +50,8 @@ async function main() {
     ids.users.push(admin.id);
     const dept = await createDepartment({ name: `${TAG} Dept`, slug: `bv-pstatus-${RUN_ID}` });
     ids.depts.push(dept.id);
-    const project = await prisma.project.create({ data: { title: `${TAG} Project`, departmentId: dept.id, ownerId: admin.id, owners: { connect: [{ id: admin.id }] }, status: ProjectStatus.PLANNING, startDate: new Date("2026-11-02"), endDate: new Date("2026-11-27") } });
+    const project = await fixtureCreateProject(prisma, { data: { title: `${TAG} Project`, departmentId: dept.id, ownerId: admin.id, owners: { connect: [{ id: admin.id }] }, status: ProjectStatus.PLANNING, startDate: new Date("2026-11-02"), endDate: new Date("2026-11-27") } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [project.id] });
     ids.projects.push(project.id);
 
     console.log("\n=== 1. Administration -> Project Statuses ===\n");

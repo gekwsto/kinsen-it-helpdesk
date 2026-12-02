@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { activityAccess } from "@/lib/services/workspace-authorization-service";
 import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/permissions";
 import { hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
@@ -40,7 +41,7 @@ export async function GET(
     // hasEffectiveEntityPermission (global grant OR this entity's own department
     // grant) — bare canActOnEntity ignored a global role/custom-role activity.view.
     // Department is the real row's, never the workspace or the client.
-    const canView = await hasEffectiveEntityPermission(session.user.id, session.user.role, session.user.customRoleId, activity.departmentId, "activity.view");
+    const canView = await activityAccess({ userId: session.user.id, role: session.user.role, customRoleId: session.user.customRoleId }, activity, "activity.view");
     if (!canView) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
     const notes = await prisma.activityNote.findMany({
@@ -72,7 +73,7 @@ export async function POST(
     // Write access follows activity.edit — deliberately a stricter gate
     // than read (activity.view). Never Admin-only, never inferred from the
     // UI.
-    const canAddNote = await hasEffectiveEntityPermission(session.user.id, session.user.role, session.user.customRoleId, activity.departmentId, "activity.edit");
+    const canAddNote = await activityAccess({ userId: session.user.id, role: session.user.role, customRoleId: session.user.customRoleId }, activity, "activity.edit");
     if (!canAddNote) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
     const body = await req.json();
@@ -100,6 +101,7 @@ export async function POST(
     const reminderUserIds = await filterReminderEligibleUserIds({
       entityType: "activity",
       entityDepartmentId: activity.departmentId,
+      entityId: activity.id,
       authorId: session.user.id,
       mentionedUserIds: eligibleMentions.map((m) => m.id),
     });

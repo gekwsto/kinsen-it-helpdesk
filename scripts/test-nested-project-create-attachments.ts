@@ -23,6 +23,7 @@
  *
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-nested-project-create-attachments.ts
  */
+import { withImplementedBy } from "./workspace-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
 (globalThis as any).React = React;
@@ -115,7 +116,7 @@ async function main() {
     mods = {
       NewActivityPage: (await import("@/app/(main)/activities/new/page")).default,
       ActivityNewForm: (await import("@/components/activities/activity-new-form")).ActivityNewForm,
-      projectsPOST: (await import("@/app/api/projects/route")).POST,
+      projectsPOST: withImplementedBy("project", (await import("@/app/api/projects/route")).POST),
       projectAttachPOST: (await import("@/app/api/projects/[id]/attachments/route")).POST,
       projectAttachGET: (await import("@/app/api/projects/[id]/attachments/route")).GET,
     };

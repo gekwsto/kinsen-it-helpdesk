@@ -23,6 +23,8 @@
  *
  * Usage: BASE_URL=http://localhost:3000 [SHOT_DIR=…] npx tsx scripts/browser-verify-timeline-mode.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { chromium, type Browser, type Locator, type Page, type Response } from "playwright";
 import fs from "fs/promises";
@@ -166,10 +168,12 @@ async function main() {
     const ymd = (d: Date) => d.toISOString().slice(0, 10);
     const pr = await prisma.projectRequest.create({ data: { title: `TLBV Request ${RUN_ID}`, departmentId: dept.id, requesterId: admin.id, status: "APPROVED", source: "STANDARD" } });
     ids.requests.push(pr.id);
-    const p1 = await prisma.project.create({ data: { title: `TLBV P1 ${RUN_ID}`, ownerId: admin.id, owners: { connect: [{ id: admin.id }] }, projectRequestId: pr.id, departmentId: dept.id, status: ProjectStatus.IN_PROGRESS, startDate: day(-3), endDate: day(8), expectedStartDate: D("2027-01-04"), expectedFinishDate: D("2027-01-15") } });
+    const p1 = await fixtureCreateProject(prisma, { data: { title: `TLBV P1 ${RUN_ID}`, ownerId: admin.id, owners: { connect: [{ id: admin.id }] }, projectRequestId: pr.id, departmentId: dept.id, status: ProjectStatus.IN_PROGRESS, startDate: day(-3), endDate: day(8), expectedStartDate: D("2027-01-04"), expectedFinishDate: D("2027-01-15") } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [p1.id] });
     ids.projects.push(p1.id);
     const mk = async (t: string, data: Record<string, unknown>) => {
-      const a = await prisma.projectActivity.create({ data: { title: `${t} ${RUN_ID}`, projectId: p1.id, departmentId: dept.id, status: ActivityStatus.IN_PROGRESS, priority: ActivityPriority.MEDIUM, assignedUsers: { connect: [{ id: agent.id }] }, ...data } });
+      const a = await fixtureCreateActivity(prisma, { data: { title: `${t} ${RUN_ID}`, projectId: p1.id, departmentId: dept.id, status: ActivityStatus.IN_PROGRESS, priority: ActivityPriority.MEDIUM, assignedUsers: { connect: [{ id: agent.id }] }, ...data } });
+      await attachOwnDepartmentWorkspaces({ activityIds: [a.id] });
       ids.activities.push(a.id);
       return a;
     };

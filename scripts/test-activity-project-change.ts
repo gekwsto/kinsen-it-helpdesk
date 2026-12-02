@@ -30,6 +30,8 @@
  * Usage: npx tsx scripts/test-activity-project-change.ts
  * Requires a reachable DATABASE_URL — reports clearly and exits if unreachable.
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { Role, AuthProvider, ProjectStatus, ActivityStatus, ActivityPriority } from "@prisma/client";
 import { buildProjectListWhere } from "@/lib/services/department-scope-service";
@@ -103,15 +105,18 @@ async function main() {
       data: { email: `pc-owner-${RUN_ID}@kinsen.gr`, role: Role.ADMIN, authProvider: AuthProvider.CREDENTIALS, isActive: true },
     });
 
-    projectInA = await prisma.project.create({
+    projectInA = await fixtureCreateProject(prisma, {
       data: { title: `PC Project A1 ${RUN_ID}`, ownerId: ownerUser.id, departmentId: deptA.id, status: ProjectStatus.IN_PROGRESS },
     });
-    anotherProjectInA = await prisma.project.create({
+    await attachOwnDepartmentWorkspaces({ projectIds: [projectInA.id] });
+    anotherProjectInA = await fixtureCreateProject(prisma, {
       data: { title: `PC Project A2 ${RUN_ID}`, ownerId: ownerUser.id, departmentId: deptA.id, status: ProjectStatus.IN_PROGRESS },
     });
-    projectInB = await prisma.project.create({
+    await attachOwnDepartmentWorkspaces({ projectIds: [anotherProjectInA.id] });
+    projectInB = await fixtureCreateProject(prisma, {
       data: { title: `PC Project B1 ${RUN_ID}`, ownerId: ownerUser.id, departmentId: deptB.id, status: ProjectStatus.IN_PROGRESS },
     });
+    await attachOwnDepartmentWorkspaces({ projectIds: [projectInB.id] });
 
     console.log("\nTesting the project dropdown's data source is department-scoped...\n");
     const scopeA = await buildProjectListWhere(ownerUser.id, Role.ADMIN, deptA.id);
@@ -137,7 +142,7 @@ async function main() {
     check("Clearing to Standalone (null) is always allowed", clearMove.ok === true);
 
     console.log("\nTesting Resource Planning's existing projectId filter handles Standalone/moved activities correctly...\n");
-    const standaloneActivity = await prisma.projectActivity.create({
+    const standaloneActivity = await fixtureCreateActivity(prisma, {
       data: {
         title: `PC Standalone Activity ${RUN_ID}`,
         projectId: null,
@@ -149,6 +154,7 @@ async function main() {
         assignedUsers: { connect: [{ id: ownerUser.id }] },
       },
     });
+    await attachOwnDepartmentWorkspaces({ activityIds: [standaloneActivity.id] });
     activityIds.push(standaloneActivity.id);
 
     const rangeStart = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);

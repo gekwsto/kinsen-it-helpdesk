@@ -18,6 +18,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-project-request-optional-approval-stages.ts
  */
+import { withImplementedBy } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
@@ -70,7 +71,7 @@ async function main() {
   const requestsPOST = (await import("@/app/api/project-requests/route")).POST;
   const intermediatePOST = (await import("@/app/api/project-requests/[id]/intermediate-approval/route")).POST;
   const approvalPOST = (await import("@/app/api/project-requests/[id]/approval/route")).POST;
-  const setupPOST = (await import("@/app/api/project-requests/[id]/project/route")).POST;
+  const setupPOST = withImplementedBy("setup", (await import("@/app/api/project-requests/[id]/project/route")).POST);
   const { default: NewProjectRequestPage } = await import("@/app/(main)/project-requests/new/page");
   const { default: ProjectRequestDetailPage } = await import("@/app/(main)/project-requests/[id]/page");
   const { ProjectRequestForm } = await import("@/components/project-requests/project-request-form");
@@ -122,7 +123,10 @@ async function main() {
     const deptA = await createDepartment({ name: `PR Opt A ${RUN_ID}`, slug: `pr-opt-a-${RUN_ID}` });
     const deptB = await createDepartment({ name: `PR Opt B ${RUN_ID}`, slug: `pr-opt-b-${RUN_ID}` });
     ids.depts.push(deptA.id, deptB.id);
-    const approverRole = await role("FINAL", "DEPARTMENT", ["projectRequest.approve"]);
+    // Multi-Workspace Decision 2: completing setup ALSO needs project.create in
+    // every implementing Department (approval authority alone never grants
+    // implementation authority) — the final approvers here hold both.
+    const approverRole = await role("FINAL", "DEPARTMENT", ["projectRequest.approve", "project.create"]);
     const finalA = await makeUser("finalA"); await member(finalA.id, deptA.id, approverRole.id);
     const finalB = await makeUser("finalB"); await member(finalB.id, deptB.id, approverRole.id);
     const manager = await makeUser("manager");
@@ -243,7 +247,7 @@ async function main() {
     const okSetup = await setupPOST(jsonReq({ title: `SS project ${RUN_ID}`, ownerIds: [deptUser.id], expectedStartDate: "2026-10-05", expectedFinishDate: "2026-10-09", expenseTypeId: et.id }), { params: Promise.resolve({ id: ss.body.id }) });
     const okSetupBody = await okSetup.json();
     if (okSetupBody.id) ids.projects.push(okSetupBody.id);
-    check("(d) A user with projectRequest.approve can create the Project once the configured workflow completed -> 201", okSetup.status === 201);
+    check("(d) A user with projectRequest.approve (and project.create in the implementing Department) can create the Project once the configured workflow completed -> 201", okSetup.status === 201);
 
     // Rejection still works on every enabled stage
     as(deptUser);

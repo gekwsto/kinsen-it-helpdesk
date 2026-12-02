@@ -19,6 +19,7 @@
  * Must run with --experimental-test-module-mocks (Node 24).
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-related-links.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
@@ -152,12 +153,12 @@ async function main() {
     userIds.push(admin.id);
 
     const mkProject = async (departmentId: string, tag: string) => {
-      const p = await prisma.project.create({ data: { title: `RL Project ${tag} ${RUN_ID}`, departmentId, ownerId: editorA.id } });
+      const p = await fixtureCreateProject(prisma, { data: { title: `RL Project ${tag} ${RUN_ID}`, departmentId, ownerId: editorA.id } });
       projectIds.push(p.id);
       return p;
     };
     const mkActivity = async (departmentId: string, tag: string) => {
-      const a = await prisma.projectActivity.create({ data: { title: `RL Activity ${tag} ${RUN_ID}`, departmentId } });
+      const a = await fixtureCreateActivity(prisma, { data: { title: `RL Activity ${tag} ${RUN_ID}`, departmentId } });
       activityIds.push(a.id);
       return a;
     };

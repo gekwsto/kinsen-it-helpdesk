@@ -41,6 +41,7 @@
  * Must run with --experimental-test-module-mocks.
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-activity-inline-project-creation.ts
  */
+import { withImplementedBy } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import { NextRequest } from "next/server";
@@ -91,8 +92,8 @@ async function main() {
   const realNextServer = await import("next/server");
   mock.module("next/server", { namedExports: { ...realNextServer, after: (_cb: () => unknown) => {} } });
 
-  const { POST: createProjectPOST } = await import("@/app/api/projects/route");
-  const { POST: createActivityPOST } = await import("@/app/api/activities/route");
+  const createProjectPOST = withImplementedBy("project", (await import("@/app/api/projects/route")).POST);
+  const createActivityPOST = withImplementedBy("activity", (await import("@/app/api/activities/route")).POST);
   const { GET: getActivityGET, PATCH: patchActivity } = await import("@/app/api/activities/[id]/route");
 
   const jsonReq = (url: string, body: unknown, method = "POST") =>

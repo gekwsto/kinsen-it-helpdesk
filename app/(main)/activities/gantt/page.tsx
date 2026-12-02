@@ -1,6 +1,6 @@
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { buildActivityListWhere, getNavVisibilityFlags, hasEffectiveModulePermission } from "@/lib/services/department-scope-service";
+import { buildImplementationScopeWhere, getNavVisibilityFlags, hasEffectiveModulePermission } from "@/lib/services/department-scope-service";
 import { getActiveWorkspace } from "@/lib/services/workspace-service";
 import { NoWorkspaceState, ChooseWorkspaceState } from "@/components/workspace/workspace-gate";
 import { redirect } from "next/navigation";
@@ -8,7 +8,6 @@ import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { ArrowLeft, GanttChartSquare, ShieldOff } from "lucide-react";
 import { GanttChart, GanttGroup, GanttDependency } from "@/components/gantt/gantt-chart";
-import { getProgressConfigsForDepartments, resolveProgressPercentOrNull } from "@/lib/activities/activity-progress";
 import { getActivityStatusDisplayConfigsForDepartments, resolveActivityStatusDisplay } from "@/lib/services/activity-status-config";
 import { getFacilitiesServicesDepartmentId, formatFacilitiesQuarterLabel } from "@/lib/services/project-facilities-service";
 import { participantActivityWhere } from "@/lib/services/participation-service";
@@ -69,7 +68,9 @@ export default async function ActivityGanttPage({
   // Department scoping is validated server-side here, not trusted from the
   // URL — an out-of-scope ?departmentId= renders an access-denied message
   // below rather than leaking that department's activities.
-  const scope = await buildActivityListWhere(session.user.id, session.user.role, effectiveDepartmentId);
+  // Multi-Workspace: the Activity Gantt is implementation-based — Activities
+  // whose OWN implementation Workspaces intersect the scope.
+  const scope = await buildImplementationScopeWhere(session.user.id, session.user.role, "activity.view", effectiveDepartmentId);
   if ("denied" in scope) {
     return (
       <div className="flex flex-col items-center justify-center min-h-[60vh] text-center gap-4">
@@ -156,7 +157,6 @@ export default async function ActivityGanttPage({
   // see lib/activities/activity-progress.ts), resolved fresh here rather
   // than trusting the possibly-stale stored column.
   const activityDepartmentIds = activities.map((a) => a.departmentId).filter((id): id is string => !!id);
-  const progressConfigs = await getProgressConfigsForDepartments(activityDepartmentIds);
   const statusDisplayConfigs = await getActivityStatusDisplayConfigsForDepartments(activityDepartmentIds);
   // Facilities Services-only — id comparison, never a display-name match;
   // same rule as app/(main)/projects/gantt/page.tsx's own identical check.
@@ -173,7 +173,7 @@ export default async function ActivityGanttPage({
         ? (a.dueDate?.toISOString() ?? null)
         : (a.startDate?.toISOString() ?? null),
       endDate: a.dueDate?.toISOString() ?? null,
-      progress: resolveProgressPercentOrNull(progressConfigs, a.departmentId, a.status),
+      progress: a.progress /* stored historical snapshot — see lib/services/global-lifecycle-config.ts */,
       href: `/activities/${a.id}`,
       priority: a.priority,
       assigneeName: a.assignedUsers[0]?.name ?? null,

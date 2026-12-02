@@ -30,6 +30,7 @@
  *
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-member-preview.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
 (globalThis as any).React = React;
@@ -182,9 +183,9 @@ async function main() {
     userIds.push(memberX.id, memberY.id, memberZ.id);
 
     console.log("\n-- 12/14/15. Project List: correct, per-project, isolated member sets, including zero and many --\n");
-    const projectWithTwoMembers = await prisma.project.create({ data: { title: `MP Two Members ${RUN_ID}`, departmentId: deptA.id, ownerId: admin.id, members: { connect: [{ id: memberX.id }, { id: memberY.id }] } } });
-    const projectWithNoMembers = await prisma.project.create({ data: { title: `MP Zero Members ${RUN_ID}`, departmentId: deptA.id, ownerId: admin.id } });
-    const projectInOtherDept = await prisma.project.create({ data: { title: `MP Other Dept ${RUN_ID}`, departmentId: deptB.id, ownerId: admin.id, members: { connect: [{ id: memberZ.id }] } } });
+    const projectWithTwoMembers = await fixtureCreateProject(prisma, { data: { title: `MP Two Members ${RUN_ID}`, departmentId: deptA.id, ownerId: admin.id, members: { connect: [{ id: memberX.id }, { id: memberY.id }] } } });
+    const projectWithNoMembers = await fixtureCreateProject(prisma, { data: { title: `MP Zero Members ${RUN_ID}`, departmentId: deptA.id, ownerId: admin.id } });
+    const projectInOtherDept = await fixtureCreateProject(prisma, { data: { title: `MP Other Dept ${RUN_ID}`, departmentId: deptB.id, ownerId: admin.id, members: { connect: [{ id: memberZ.id }] } } });
     projectIds.push(projectWithTwoMembers.id, projectWithNoMembers.id, projectInOtherDept.id);
 
     // ADMIN sees ALL departments by default when no ?departmentId= is given
@@ -221,16 +222,16 @@ async function main() {
       manyMembers.push(u);
     }
     userIds.push(...manyMembers.map((u) => u.id));
-    const projectWithManyMembers = await prisma.project.create({ data: { title: `MP Many Members ${RUN_ID}`, departmentId: deptA.id, ownerId: admin.id, members: { connect: manyMembers.map((u) => ({ id: u.id })) } } });
+    const projectWithManyMembers = await fixtureCreateProject(prisma, { data: { title: `MP Many Members ${RUN_ID}`, departmentId: deptA.id, ownerId: admin.id, members: { connect: manyMembers.map((u) => ({ id: u.id })) } } });
     projectIds.push(projectWithManyMembers.id);
     const projectListProps2 = await renderProjects({ view: "list", departmentId: deptA.id });
     const manyRow = (projectListProps2?.projects as any[])?.find((p) => p.id === projectWithManyMembers.id);
     check("All 8 members are present in the row's own data (the compact-scroll UI, checked structurally in Section A, has everything it needs)", manyRow?.members?.length === 8);
 
     console.log("\n-- 13/14. Activity List: correct, per-activity, isolated assignee sets --\n");
-    const activityWithAssignees = await prisma.projectActivity.create({ data: { title: `MP Activity Assigned ${RUN_ID}`, departmentId: deptA.id, status: "TODO", assignedUsers: { connect: [{ id: memberX.id }] } } });
-    const activityUnassigned = await prisma.projectActivity.create({ data: { title: `MP Activity Unassigned ${RUN_ID}`, departmentId: deptA.id, status: "TODO" } });
-    const activityOtherDept = await prisma.projectActivity.create({ data: { title: `MP Activity Other Dept ${RUN_ID}`, departmentId: deptB.id, status: "TODO", assignedUsers: { connect: [{ id: memberZ.id }] } } });
+    const activityWithAssignees = await fixtureCreateActivity(prisma, { data: { title: `MP Activity Assigned ${RUN_ID}`, departmentId: deptA.id, status: "TODO", assignedUsers: { connect: [{ id: memberX.id }] } } });
+    const activityUnassigned = await fixtureCreateActivity(prisma, { data: { title: `MP Activity Unassigned ${RUN_ID}`, departmentId: deptA.id, status: "TODO" } });
+    const activityOtherDept = await fixtureCreateActivity(prisma, { data: { title: `MP Activity Other Dept ${RUN_ID}`, departmentId: deptB.id, status: "TODO", assignedUsers: { connect: [{ id: memberZ.id }] } } });
     activityIds.push(activityWithAssignees.id, activityUnassigned.id, activityOtherDept.id);
 
     const activityListProps = await renderActivities({ view: "list", departmentId: deptA.id });

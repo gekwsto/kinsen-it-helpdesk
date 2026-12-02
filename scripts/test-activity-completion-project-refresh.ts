@@ -25,6 +25,7 @@
  * Must run with --experimental-test-module-mocks (Node 24).
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-activity-completion-project-refresh.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
 (globalThis as any).React = React;
@@ -112,12 +113,12 @@ async function main() {
     currentSession = { user: { id: admin.id, role: admin.role, customRoleId: null } };
 
     console.log("\n=== 1/2. Toggling Done from inside the Project: authoritative state + progress/count refresh together, no race ===\n");
-    const project = await prisma.project.create({ data: { title: `Refresh Project ${RUN_ID}`, departmentId: dept.id, ownerId: admin.id, progress: 0 } });
+    const project = await fixtureCreateProject(prisma, { data: { title: `Refresh Project ${RUN_ID}`, departmentId: dept.id, ownerId: admin.id, progress: 0 } });
     projectIds.push(project.id);
     // A1 already done (100%), A2 still TODO (0%) — completing A2 changes the
     // average from 50% to something higher, a real, checkable delta.
-    const a1 = await prisma.projectActivity.create({ data: { title: "A1", projectId: project.id, departmentId: dept.id, status: "COMPLETED", isCompleted: true, progress: 100 } });
-    const a2 = await prisma.projectActivity.create({ data: { title: "A2", projectId: project.id, departmentId: dept.id, status: "TODO", isCompleted: false, progress: 0 } });
+    const a1 = await fixtureCreateActivity(prisma, { data: { title: "A1", projectId: project.id, departmentId: dept.id, status: "COMPLETED", isCompleted: true, progress: 100 } });
+    const a2 = await fixtureCreateActivity(prisma, { data: { title: "A2", projectId: project.id, departmentId: dept.id, status: "TODO", isCompleted: false, progress: 0 } });
     activityIds.push(a1.id, a2.id);
     await prisma.project.update({ where: { id: project.id }, data: { progress: 50 } }); // seed a real, stale-if-unfixed rollup value
 
@@ -150,7 +151,7 @@ async function main() {
     check("Project.progress is committed in the DB by the time the PATCH response resolves (the actual race fix)", projectRowAfter.progress === 100, `got ${projectRowAfter.progress}`);
 
     console.log("\n=== 3. A failed Activity mutation leaves no false Done state ===\n");
-    const a3 = await prisma.projectActivity.create({ data: { title: "A3", projectId: project.id, departmentId: dept.id, status: "TODO", isCompleted: false, progress: 0 } });
+    const a3 = await fixtureCreateActivity(prisma, { data: { title: "A3", projectId: project.id, departmentId: dept.id, status: "TODO", isCompleted: false, progress: 0 } });
     activityIds.push(a3.id);
     const projectProgressBeforeFail = (await prisma.project.findUniqueOrThrow({ where: { id: project.id }, select: { progress: true } })).progress;
 

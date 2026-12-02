@@ -14,6 +14,8 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-activity-filters-live-update.ts
  */
+import { fixtureCreateActivity } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { chromium, type Page, type ConsoleMessage } from "playwright";
 import { prisma } from "@/lib/prisma";
 import { ActivityStatus, ActivityPriority } from "@prisma/client";
@@ -75,17 +77,20 @@ async function main() {
 
     // Non-terminal, past due -> genuinely overdue per the app's own
     // definition (lib/overdue.ts): past due date AND not terminal.
-    const overdueActivity = await prisma.projectActivity.create({
+    const overdueActivity = await fixtureCreateActivity(prisma, {
       data: { title: `Browser Overdue Activity ${RUN_ID}`, status: ActivityStatus.IN_PROGRESS, priority: ActivityPriority.HIGH, departmentId: dept.id, dueDate: past },
     });
+    await attachOwnDepartmentWorkspaces({ activityIds: [overdueActivity.id] });
     // Not overdue (future due date), not completed.
-    const notOverdueActivity = await prisma.projectActivity.create({
+    const notOverdueActivity = await fixtureCreateActivity(prisma, {
       data: { title: `Browser Not Overdue Activity ${RUN_ID}`, status: ActivityStatus.TODO, priority: ActivityPriority.LOW, departmentId: dept.id, dueDate: future },
     });
+    await attachOwnDepartmentWorkspaces({ activityIds: [notOverdueActivity.id] });
     // Terminal/completed — never counted as overdue regardless of due date.
-    const completedActivity = await prisma.projectActivity.create({
+    const completedActivity = await fixtureCreateActivity(prisma, {
       data: { title: `Browser Completed Activity ${RUN_ID}`, status: ActivityStatus.COMPLETED, priority: ActivityPriority.MEDIUM, departmentId: dept.id, dueDate: past },
     });
+    await attachOwnDepartmentWorkspaces({ activityIds: [completedActivity.id] });
     activityIds.push(overdueActivity.id, notOverdueActivity.id, completedActivity.id);
 
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });

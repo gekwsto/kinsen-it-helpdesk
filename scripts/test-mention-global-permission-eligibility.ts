@@ -55,6 +55,7 @@
  * Must run with --experimental-test-module-mocks (Node 24).
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-mention-global-permission-eligibility.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import { NextRequest } from "next/server";
@@ -252,13 +253,13 @@ async function main() {
     userIds.push(uniqueNamedUser.id);
     notificationUserIds.push(uniqueNamedUser.id);
 
-    const projectA = await prisma.project.create({ data: { title: `MentionGlobal Project A ${RUN_ID}`, departmentId: deptA.id, ownerId: author.id } });
+    const projectA = await fixtureCreateProject(prisma, { data: { title: `MentionGlobal Project A ${RUN_ID}`, departmentId: deptA.id, ownerId: author.id } });
     projectIds.push(projectA.id);
-    const projectB = await prisma.project.create({ data: { title: `MentionGlobal Project B ${RUN_ID}`, departmentId: deptB.id, ownerId: author.id } });
+    const projectB = await fixtureCreateProject(prisma, { data: { title: `MentionGlobal Project B ${RUN_ID}`, departmentId: deptB.id, ownerId: author.id } });
     projectIds.push(projectB.id);
-    const activityA = await prisma.projectActivity.create({ data: { title: `MentionGlobal Activity A ${RUN_ID}`, departmentId: deptA.id } });
+    const activityA = await fixtureCreateActivity(prisma, { data: { title: `MentionGlobal Activity A ${RUN_ID}`, departmentId: deptA.id } });
     activityIds.push(activityA.id);
-    const activityB = await prisma.projectActivity.create({ data: { title: `MentionGlobal Activity B ${RUN_ID}`, departmentId: deptB.id } });
+    const activityB = await fixtureCreateActivity(prisma, { data: { title: `MentionGlobal Activity B ${RUN_ID}`, departmentId: deptB.id } });
     activityIds.push(activityB.id);
     const defaultStatus = await prisma.ticketStatus.findFirstOrThrow({ where: { isDefault: true } });
     const ticket = await prisma.ticket.create({

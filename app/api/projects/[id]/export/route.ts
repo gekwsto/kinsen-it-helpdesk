@@ -29,6 +29,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
       owners: { select: { id: true, name: true } },
       audience: { select: { id: true, name: true } },
       department: { select: { id: true, name: true } },
+      implementationWorkspaces: { select: { departmentId: true, department: { select: { name: true } } }, orderBy: { department: { name: "asc" } } },
       businessUnit: { select: { id: true, name: true } },
       members: { select: { id: true, name: true } },
       projectRequest: { select: { id: true, title: true } },
@@ -60,7 +61,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   }
 
   const facilitiesServicesDepartmentId = await getFacilitiesServicesDepartmentId();
-  const isFacilitiesServicesWorkspaceForExport = !!facilitiesServicesDepartmentId && project.departmentId === facilitiesServicesDepartmentId;
+  const isFacilitiesServicesWorkspaceForExport = !!facilitiesServicesDepartmentId && project.implementationWorkspaces.some((w) => w.departmentId === facilitiesServicesDepartmentId);
   const facilitiesScorePercentForExport = isFacilitiesServicesWorkspaceForExport
     ? computeFacilitiesScorePercent(project.facilitiesProjectImportanceOverall, project.facilitiesProjectScore, await getFacilitiesImportanceGroupCounts())
     : null;
@@ -74,6 +75,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     origin: project.projectRequestId ? "From Request" : "Manual",
     projectRequestTitle: project.projectRequest?.title ?? null,
     departmentName: project.department?.name ?? null,
+    workspaceNames: project.implementationWorkspaces.map((w) => w.department.name),
     businessUnitName: project.businessUnit?.name ?? null,
     owners: Array.from(ownerNames),
     audience: project.audience.map((a) => a.name).filter((n): n is string => !!n),

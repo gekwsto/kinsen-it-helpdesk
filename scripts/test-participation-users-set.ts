@@ -7,6 +7,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --import tsx scripts/test-participation-users-set.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { Role, AuthProvider } from "@prisma/client";
 import { createDepartment } from "@/lib/services/department-service";
@@ -33,16 +34,16 @@ async function main() {
     const owner = await mk("Owner"), coOwner = await mk("CoOwner"), responsible = await mk("Responsible");
     const actOwner = await mk("ActOwner"), assignee = await mk("Assignee"), inactive = await mk("Inactive", false);
     const legacy = await mk("LegacyOnly"), outsider = await mk("Outsider"), bOwner = await mk("BOwner");
-    const p1 = await prisma.project.create({
+    const p1 = await fixtureCreateProject(prisma, {
       data: { title: `PUS P1 ${RUN}`, departmentId: deptA.id, ownerId: owner.id, owners: { connect: [{ id: owner.id }, { id: coOwner.id }] }, responsiblePeople: { connect: [{ id: responsible.id }] } },
     });
-    const p2 = await prisma.project.create({ data: { title: `PUS P2 ${RUN}`, departmentId: deptB.id, ownerId: bOwner.id } });
+    const p2 = await fixtureCreateProject(prisma, { data: { title: `PUS P2 ${RUN}`, departmentId: deptB.id, ownerId: bOwner.id } });
     projectIds.push(p1.id, p2.id);
-    await prisma.projectActivity.create({
+    await fixtureCreateActivity(prisma, {
       data: { title: `PUS A1 ${RUN}`, projectId: p1.id, departmentId: deptA.id, ownerId: actOwner.id, assignedUserId: legacy.id, assignedUsers: { connect: [{ id: assignee.id }, { id: inactive.id }] } },
     });
     // An activity in department B under department A's project (cross-department activity).
-    await prisma.projectActivity.create({ data: { title: `PUS A2 ${RUN}`, projectId: p2.id, departmentId: deptB.id, assignedUsers: { connect: [{ id: assignee.id }] } } });
+    await fixtureCreateActivity(prisma, { data: { title: `PUS A2 ${RUN}`, projectId: p2.id, departmentId: deptB.id, assignedUsers: { connect: [{ id: assignee.id }] } } });
     void outsider;
 
     const scopes: [string, Parameters<typeof listParticipantUsers>[0]][] = [

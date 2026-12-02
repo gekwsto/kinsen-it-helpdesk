@@ -41,7 +41,7 @@
  */
 import { prisma } from "@/lib/prisma";
 import { Role } from "@prisma/client";
-import { hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
+import { canViewProjectByDepartment, getProjectWorkspaceIds } from "@/lib/services/workspace-authorization-service";
 import { buildProjectAudienceWhere } from "@/lib/services/project-audience-service";
 
 export async function hasProjectViewAccess(
@@ -50,7 +50,12 @@ export async function hasProjectViewAccess(
   customRoleId: string | null | undefined,
   project: { id: string; departmentId: string | null; projectRequestId: string | null }
 ): Promise<boolean> {
-  const departmental = await hasEffectiveEntityPermission(userId, role, customRoleId, project.departmentId, "project.view");
+  // Multi-Workspace: project.view in the business Department OR in any of
+  // the Project's implementation Workspaces (workspace-authorization-service).
+  const departmental = await canViewProjectByDepartment(
+    { userId, role, customRoleId },
+    { id: project.id, departmentId: project.departmentId, workspaceIds: await getProjectWorkspaceIds(project.id) }
+  );
   if (departmental) return true;
 
   // Audience (individual Users, Departments, Business Units) — the SAME

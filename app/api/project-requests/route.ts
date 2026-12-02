@@ -77,10 +77,12 @@ export async function POST(req: NextRequest) {
     if (!intermediateResolution.ok) {
       const message =
         intermediateResolution.reason === "no_approvers_selected"
-          ? "Select your manager as the intermediate approver."
+          ? "Select at least one intermediate approver, or tick Skip Intermediate Approval."
           : intermediateResolution.reason === "unresolved_manager"
-            ? (intermediateResolution.detail ?? "Could not verify your manager right now. Please try again, or contact an administrator.")
-            : "The selected intermediate approver is not your verified manager. Please re-select.";
+            ? `${intermediateResolution.detail ?? "Could not verify your manager right now."} Select an intermediate approver yourself, or tick Skip Intermediate Approval.`
+            : intermediateResolution.reason === "self_approver"
+              ? "You can't be an intermediate approver of your own request."
+              : (intermediateResolution.detail ?? "One or more selected intermediate approvers is not an active user. Please re-select.");
       return NextResponse.json(apiError("invalid_intermediate_approvers", message, { field: "intermediateApproverIds" }), { status: 400 });
     }
 

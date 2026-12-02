@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { activityAccess, projectViewByDepartment } from "@/lib/services/workspace-authorization-service";
 import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/permissions";
 import { canViewTicket, hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
@@ -85,12 +86,12 @@ async function callerCanViewEntity(
   // role/custom role would be wrongly 403'd here before ever reaching the
   // candidate search.
   if (entityType === "project") {
-    const project = await prisma.project.findUnique({ where: { id: entityId }, select: { departmentId: true } });
+    const project = await prisma.project.findUnique({ where: { id: entityId }, select: { id: true, departmentId: true } });
     if (!project) return false;
-    return hasEffectiveEntityPermission(userId, role, customRoleId, project.departmentId, "project.view");
+    return projectViewByDepartment({ userId, role, customRoleId }, project);
   }
 
-  const activity = await prisma.projectActivity.findUnique({ where: { id: entityId }, select: { departmentId: true } });
+  const activity = await prisma.projectActivity.findUnique({ where: { id: entityId }, select: { id: true, departmentId: true } });
   if (!activity) return false;
-  return hasEffectiveEntityPermission(userId, role, customRoleId, activity.departmentId, "activity.view");
+  return activityAccess({ userId, role, customRoleId }, activity, "activity.view");
 }

@@ -47,6 +47,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-action-permission-view-create-separation.ts
  */
+import { withImplementedBy } from "./workspace-test-fixture";
 import { mock } from "node:test";
 import { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
@@ -180,8 +181,8 @@ async function main() {
 
     // ══════════════ Section 6 — direct API POST tests (real route handlers, mocked session) ══════════════
     console.log("\n=== 6/13. Direct handcrafted POST with only *.view — must 403, zero rows created ===\n");
-    const { POST: activitiesPOST } = await import("@/app/api/activities/route");
-    const { POST: projectsPOST } = await import("@/app/api/projects/route");
+    const activitiesPOST = withImplementedBy("activity", (await import("@/app/api/activities/route")).POST);
+    const projectsPOST = withImplementedBy("project", (await import("@/app/api/projects/route")).POST);
     const { POST: ticketsPOST } = await import("@/app/api/tickets/route");
 
     const jsonReq = (url: string, body: unknown) =>

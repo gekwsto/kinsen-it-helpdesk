@@ -15,6 +15,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-project-feedback-obligations.ts
  */
+import { fixtureCreateProject } from "./workspace-test-fixture";
 import { mock } from "node:test";
 import { prisma } from "@/lib/prisma";
 import { Role, AuthProvider, ProjectStatus } from "@prisma/client";
@@ -67,7 +68,7 @@ async function main() {
         ids.requests.push(pr.id);
         projectRequestId = pr.id;
       }
-      const p = await prisma.project.create({
+      const p = await fixtureCreateProject(prisma, {
         data: {
           title: `${TAG} ${tag}`, departmentId: dept.id, ownerId: opts.owner.id, owners: { connect: [{ id: opts.owner.id }] },
           projectRequestId, status: opts.status ?? ProjectStatus.IN_PROGRESS,

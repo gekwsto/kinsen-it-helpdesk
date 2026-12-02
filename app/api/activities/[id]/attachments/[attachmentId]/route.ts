@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { activityAccess } from "@/lib/services/workspace-authorization-service";
 import path from "path";
 import fs from "fs/promises";
 import { prisma } from "@/lib/prisma";
@@ -29,14 +30,14 @@ export async function GET(
 
     const activity = await prisma.projectActivity.findUnique({
       where: { id: activityId },
-      select: { departmentId: true },
+      select: { id: true, departmentId: true },
     });
     if (!activity) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
     // hasEffectiveEntityPermission (global grant OR this entity's own department
     // grant) — bare canActOnEntity ignored a global role/custom-role activity.view.
     // Department is the real row's, never the workspace or the client.
-    const canView = await hasEffectiveEntityPermission(session.user.id, session.user.role, session.user.customRoleId, activity.departmentId, "activity.view");
+    const canView = await activityAccess({ userId: session.user.id, role: session.user.role, customRoleId: session.user.customRoleId }, activity, "activity.view");
     if (!canView) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
     const attachment = await prisma.activityAttachment.findUnique({ where: { id: attachmentId } });
@@ -116,11 +117,11 @@ export async function DELETE(
 
     const activity = await prisma.projectActivity.findUnique({
       where: { id: activityId },
-      select: { departmentId: true },
+      select: { id: true, departmentId: true },
     });
     if (!activity) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
-    const canDelete = await hasEffectiveEntityPermission(session.user.id, session.user.role, session.user.customRoleId, activity.departmentId, "activity.edit");
+    const canDelete = await activityAccess({ userId: session.user.id, role: session.user.role, customRoleId: session.user.customRoleId }, activity, "activity.edit");
     if (!canDelete) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
     const attachment = await prisma.activityAttachment.findUnique({ where: { id: attachmentId } });

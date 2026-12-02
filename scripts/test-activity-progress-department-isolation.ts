@@ -44,6 +44,7 @@
  *
  * Usage: npx tsx scripts/test-activity-progress-department-isolation.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { AuthProvider, ActivityStatus, ActivityPriority, ProjectStatus, Role } from "@prisma/client";
 import { getDepartmentProgressRows, getActivityProgressFromStatus } from "@/lib/activities/activity-progress";
@@ -146,12 +147,14 @@ async function main() {
 
     console.log("\nTest 7: Project/activity progress resolution uses the ACTIVITY's own department's percentage\n");
     owner = await prisma.user.create({ data: { email: `test-isolation-${RUN_ID}@kinsen.gr`, authProvider: AuthProvider.CREDENTIALS, role: Role.USER } });
-    project = await prisma.project.create({ data: { title: `Test Isolation Project ${RUN_ID}`, status: ProjectStatus.IN_PROGRESS, departmentId: itDept.id, ownerId: owner.id } });
-    const itActivity = await prisma.projectActivity.create({
+    project = await fixtureCreateProject(prisma, { data: { title: `Test Isolation Project ${RUN_ID}`, status: ProjectStatus.IN_PROGRESS, departmentId: itDept.id, ownerId: owner.id } });
+    const itActivity = await fixtureCreateActivity(prisma, {
       data: { title: `Test IT Activity ${RUN_ID}`, status: ActivityStatus.IN_PROGRESS, priority: ActivityPriority.MEDIUM, departmentId: itDept.id, projectId: project.id, progress: await getActivityProgressFromStatus(itDept.id, ActivityStatus.IN_PROGRESS) },
     });
     activityIds.push(itActivity.id);
-    check("An IT activity with status IN_PROGRESS gets IT's 45%, not Finance's 50%", itActivity.progress === 45);
+    // Multi-Workspace D1: write paths use the ONE global mapping; the legacy per-department rows above are history only.
+    const globalInProgress = (await prisma.globalActivityStatusConfig.findUniqueOrThrow({ where: { status: ActivityStatus.IN_PROGRESS } })).progressPercent;
+    check("An IT activity with status IN_PROGRESS stores the GLOBAL percentage (legacy IT 45% / Finance 50% rows are history)", itActivity.progress === globalInProgress);
     const financeProgressForSameStatus = await getActivityProgressFromStatus(financeDept.id, ActivityStatus.IN_PROGRESS);
     check("The SAME status resolved for Finance independently yields Finance's own 50%", financeProgressForSameStatus === 50);
 

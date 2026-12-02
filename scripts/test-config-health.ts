@@ -33,6 +33,7 @@
  *
  * Usage: npx tsx scripts/test-config-health.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { AuthProvider, ActivityStatus, ActivityPriority, ProjectStatus, Role } from "@prisma/client";
 import { checkDepartmentConfigHealth, checkAllDepartmentsConfigHealth } from "@/lib/services/config-health";
@@ -84,10 +85,10 @@ async function main() {
     console.log("\nBuilding a deliberately 'dirty' department to prove each issue type is actually detected\n");
     dirtyDept = await prisma.department.create({ data: { name: `Test Health Dirty Dept ${RUN_ID}`, slug: `test-health-dirty-dept-${RUN_ID}` } });
     owner = await prisma.user.create({ data: { email: `test-health-${RUN_ID}@kinsen.gr`, authProvider: AuthProvider.CREDENTIALS, role: Role.USER } });
-    project = await prisma.project.create({ data: { title: `Test Health Project ${RUN_ID}`, status: ProjectStatus.IN_PROGRESS, departmentId: dirtyDept.id, ownerId: owner.id } });
+    project = await fixtureCreateProject(prisma, { data: { title: `Test Health Project ${RUN_ID}`, status: ProjectStatus.IN_PROGRESS, departmentId: dirtyDept.id, ownerId: owner.id } });
 
     // Issue 1: an activity with a status that has NO config row at all.
-    const missingStatusActivity = await prisma.projectActivity.create({
+    const missingStatusActivity = await fixtureCreateActivity(prisma, {
       data: { title: `Test Missing Status ${RUN_ID}`, status: ActivityStatus.TODO, priority: ActivityPriority.MEDIUM, departmentId: dirtyDept.id, projectId: project.id, progress: 0 },
     });
     activityIds.push(missingStatusActivity.id);
@@ -98,7 +99,7 @@ async function main() {
 
     // Issue 2: a DISABLED config row for a status an activity uses.
     await prisma.activityProgressConfig.create({ data: { departmentId: dirtyDept.id, status: ActivityStatus.IN_PROGRESS, progressPercent: 50, isEnabled: false, sortOrder: 0 } });
-    const inProgressActivity = await prisma.projectActivity.create({
+    const inProgressActivity = await fixtureCreateActivity(prisma, {
       data: { title: `Test Disabled-While-Used ${RUN_ID}`, status: ActivityStatus.IN_PROGRESS, priority: ActivityPriority.MEDIUM, departmentId: dirtyDept.id, projectId: project.id, progress: 0 },
     });
     activityIds.push(inProgressActivity.id);

@@ -1,4 +1,7 @@
+import { canEditActivity } from "@/lib/services/workspace-authorization-service";
 import { auth } from "@/lib/auth";
+import { buildActivityListWhere } from "@/lib/services/department-scope-service";
+import type { Prisma } from "@prisma/client";
 import { SkippedIntermediateStage, SkippedFinalStage, intermediateRowStatusLabel } from "@/components/project-requests/skipped-stage";
 import { prisma } from "@/lib/prisma";
 import { hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
@@ -46,6 +49,11 @@ export default async function ProjectDetailPage({
     where: { id },
     include: {
       owner: { select: { id: true, name: true, email: true, image: true } },
+      // "Implemented by" — the Project's implementation Workspaces.
+      implementationWorkspaces: {
+        select: { departmentId: true, department: { select: { name: true, isActive: true, company: { select: { name: true } } } }, subDepartment: { select: { name: true } } },
+        orderBy: { department: { name: "asc" } },
+      },
       statusDefinition: { select: { id: true, label: true, color: true, isActive: true } },
       // Project Parent: name only — never the Parent's other Projects.
       parent: { select: { id: true, name: true } },
@@ -103,7 +111,6 @@ export default async function ProjectDetailPage({
           // never the request's target department (`project.department`
           // above, unrelated). Read from the relation, never re-derived
           // from the requester's current membership.
-          requesterDepartment: { select: { id: true, name: true } },
           intermediateApprovers: {
             select: {
               id: true,
@@ -168,6 +175,20 @@ export default async function ProjectDetailPage({
   // render; PATCH /api/projects/[id]/activities/order independently
   // re-checks this exact permission and is the real authority.
   const canEditActivities = await hasEffectiveEntityPermission(session.user.id, session.user.role, session.user.customRoleId, project.departmentId, "activity.edit");
+  // Reorder hint mirrors the server rule (reorderProjectActivities): the
+  // caller must be able to edit every Activity a reorder could move —
+  // canEditActivity (Department Belongs to OR the Activity's own Workspaces).
+  let canReorderActivities = true;
+  {
+    const actor = { userId: session.user.id, role: session.user.role, customRoleId: session.user.customRoleId };
+    const all = await prisma.projectActivity.findMany({ where: { projectId: project.id }, select: { id: true, departmentId: true, implementationWorkspaces: { select: { departmentId: true } } } });
+    for (const a of all) {
+      if (!(await canEditActivity(actor, { id: a.id, departmentId: a.departmentId, workspaceIds: a.implementationWorkspaces.map((w) => w.departmentId) }))) {
+        canReorderActivities = false;
+        break;
+      }
+    }
+  }
   // ticket.linkProjectActivity for this Project's own department — the
   // SAME permission PATCH /api/tickets/[id] itself requires to set a
   // Ticket's projectId (see components/tickets/ticket-actions.tsx's own
@@ -254,7 +275,17 @@ export default async function ProjectDetailPage({
   // Pre-resolved server-side (statusLabel/statusColor) so the client card
   // below never needs to ship/re-implement the department-scoped status
   // resolution logic — same values the old server-rendered row used.
-  const activityRows = project.activities.map((activity) => {
+  // Multi-Workspace: Project visibility never grants Activity visibility —
+  // only Activities this viewer may view (activity.view in their business
+  // Department or any of their own implementation Workspaces) are LISTED.
+  // Project-level totals above stay computed over ALL Activities (Project
+  // information, no per-Activity detail).
+  const activityScope = await buildActivityListWhere(session.user.id, session.user.role);
+  const viewableActivityIds = "denied" in activityScope
+    ? new Set<string>()
+    : new Set((await prisma.projectActivity.findMany({ where: { AND: [{ projectId: project.id }, activityScope as Prisma.ProjectActivityWhereInput] }, select: { id: true } })).map((a) => a.id));
+  const visibleActivities = project.activities.filter((a) => viewableActivityIds.has(a.id));
+  const activityRows = visibleActivities.map((activity) => {
     const statusDisplay = resolveActivityStatusDisplay(activityStatusDisplayConfigs, activity.departmentId, activity.status);
     return {
       id: activity.id,
@@ -334,7 +365,7 @@ export default async function ProjectDetailPage({
     : null;
 
   const activitySequenceRows = project.projectRequest
-    ? [...project.activities]
+    ? [...visibleActivities]
         .sort((a, b) => {
           const aSeq = a.sequence ?? Number.MAX_SAFE_INTEGER;
           const bSeq = b.sequence ?? Number.MAX_SAFE_INTEGER;
@@ -439,11 +470,21 @@ export default async function ProjectDetailPage({
                     row, single column on mobile, as before. */}
                 <div className="grid gap-3 sm:grid-cols-2">
                   {project.department && (
-                    <div>
-                      <p className="text-xs text-muted-foreground mb-1">Department</p>
+                    <div data-testid="project-belongs-to">
+                      <p className="text-xs text-muted-foreground mb-1">Department Belongs to</p>
                       <p className="font-medium">{project.department.name}</p>
                     </div>
                   )}
+                  <div data-testid="project-implemented-by">
+                    <p className="text-xs text-muted-foreground mb-1">Implemented by</p>
+                    <div className="flex flex-wrap gap-1">
+                      {project.implementationWorkspaces.map((w) => (
+                        <span key={w.departmentId} className="inline-flex max-w-full items-center rounded-full border bg-muted/40 px-2 py-0.5 text-xs font-medium" title={[w.department.name, w.department.company?.name, w.subDepartment?.name].filter(Boolean).join(" · ")}>
+                          <span className="truncate">{w.department.name}{w.subDepartment ? ` · ${w.subDepartment.name}` : ""}{w.department.isActive ? "" : " (inactive)"}</span>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
                   <div data-testid="project-parent-field">
                     <p className="text-xs text-muted-foreground mb-1">Project Parent</p>
                     {project.parent ? (
@@ -503,10 +544,9 @@ export default async function ProjectDetailPage({
                       no primary department at submission time, or a
                       Historical Import request whose source data didn't
                       record one. */}
-                  <div>
-                    <p className="text-xs text-muted-foreground mb-1">Requester Department</p>
-                    <p className="font-medium">{project.projectRequest.requesterDepartment?.name ?? "Not recorded"}</p>
-                  </div>
+                  {/* Requester Department is no longer shown on Projects (Multi-Workspace:
+                      "Department Belongs to" above is the business ownership). The value
+                      itself stays stored on the Project Request and in its history. */}
                   <div>
                     <p className="text-xs text-muted-foreground mb-1">Submitted</p>
                     <p className="font-medium">{project.projectRequest.submittedAt ? formatDateTime(project.projectRequest.submittedAt) : "Not recorded"}</p>
@@ -1079,7 +1119,7 @@ export default async function ProjectDetailPage({
           initialActivities={activitySequenceRows}
           initialProgress={project.progress}
           progressIsCalculated={progressIsCalculated}
-          canReorder={canEditActivities}
+          canReorder={canReorderActivities}
           departmentId={project.departmentId}
           canLinkActivities={canEditActivities}
         />

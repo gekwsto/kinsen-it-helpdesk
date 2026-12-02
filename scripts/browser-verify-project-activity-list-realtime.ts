@@ -17,6 +17,8 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-project-activity-list-realtime.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { chromium, type Page, type ConsoleMessage } from "playwright";
 import { prisma } from "@/lib/prisma";
 import { createDepartment } from "@/lib/services/department-service";
@@ -89,9 +91,10 @@ async function main() {
     // ══════════════════════ 1. Project list: a change in tab 2 updates tab 1 ══════════════════════
     console.log("\n=== 1. /projects list: editing a Project from a second tab updates the first tab's row, without a manual reload ===\n");
 
-    const project = await prisma.project.create({
+    const project = await fixtureCreateProject(prisma, {
       data: { title: `BV Project Realtime ${RUN_ID}`, departmentId: dept.id, ownerId: admin.id, status: "PLANNING", priority: 2 },
     });
+    await attachOwnDepartmentWorkspaces({ projectIds: [project.id] });
     projectIds.push(project.id);
 
     const contextProjList = await browser.newContext({ viewport: { width: 1440, height: 900 } });
@@ -159,9 +162,10 @@ async function main() {
     // ══════════════════════ 3. Activity list: a change in tab 2 updates tab 1 ══════════════════════
     console.log("\n=== 3. /activities list: editing an Activity from a second tab updates the first tab's row, without a manual reload ===\n");
 
-    const activity = await prisma.projectActivity.create({
+    const activity = await fixtureCreateActivity(prisma, {
       data: { title: `BV Activity Realtime ${RUN_ID}`, departmentId: dept.id, status: "TODO", priority: "MEDIUM", createdById: admin.id },
     });
+    await attachOwnDepartmentWorkspaces({ activityIds: [activity.id] });
     activityIds.push(activity.id);
 
     const contextActList = await browser.newContext({ viewport: { width: 1440, height: 900 } });
@@ -203,9 +207,10 @@ async function main() {
     // ══════════════════════ 4. Sorted Activity list: status change moves the row ══════════════════════
     console.log("\n=== 4. Sorted /activities?sortBy=priority list: a priority change moves the row without a manual reload ===\n");
 
-    const lowActivity = await prisma.projectActivity.create({
+    const lowActivity = await fixtureCreateActivity(prisma, {
       data: { title: `BV Activity Low ${RUN_ID}`, departmentId: dept.id, status: "TODO", priority: "LOW", createdById: admin.id },
     });
+    await attachOwnDepartmentWorkspaces({ activityIds: [lowActivity.id] });
     activityIds.push(lowActivity.id);
 
     await pageActList.goto(`${BASE_URL}/activities?departmentId=${dept.id}&view=list&sortBy=priority&sortOrder=asc`);

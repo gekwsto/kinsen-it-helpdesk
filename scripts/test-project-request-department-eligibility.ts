@@ -283,7 +283,11 @@ async function main() {
     check("Forged inactive departmentId -> rejected (400)", inactiveDeptRes.status === 400);
     check("...zero rows created", (await prisma.projectRequest.count({ where: { title: `PR Elig Inactive Dept ${RUN_ID}` } })) === 0);
 
-    console.log("\n=== 9. Forged out-of-scope departmentId is rejected and creates no request or notification ===\n");
+    // Approved rules: the destination may be ANY active Department (not only
+    // the requester's own — see check 6) and ANY active user may be an
+    // Intermediate Approver. This submission was previously rejected only
+    // because `admin` was not the requester's verified manager.
+    console.log("\n=== 9. A request to another ACTIVE Department (not the requester's own) is accepted ===\n");
     currentSession = { user: { id: singleDeptUser.id, role: Role.USER, customRoleId: null } };
     const notifCountBefore = await prisma.notification.count({ where: { userId: manager.id } });
     const forgedRes = await requestsPOST(
@@ -299,10 +303,12 @@ async function main() {
         intermediateApproverIds: [admin.id],
       })
     );
-    check("A single-department user forging deptB (not their own) -> rejected (400)", forgedRes.status === 400);
-    check("...zero ProjectRequest rows created", (await prisma.projectRequest.count({ where: { title: `PR Elig Forged ${RUN_ID}` } })) === 0);
+    const forgedJson = await forgedRes.json();
+    if (forgedJson.id) requestIds.push(forgedJson.id);
+    check("A single-department user sending a request to deptB (another active Department) -> 201", forgedRes.status === 201);
+    check("...exactly one ProjectRequest row, for deptB", (await prisma.projectRequest.count({ where: { title: `PR Elig Forged ${RUN_ID}`, departmentId: deptB.id } })) === 1);
     const notifCountAfter = await prisma.notification.count({ where: { userId: manager.id } });
-    check("...and NO notification was created either", notifCountBefore === notifCountAfter);
+    check("...the requester's own-department manager (not selected) is NOT notified", notifCountBefore === notifCountAfter);
 
     // ══════════════════════ 10. Genuinely empty accessible set -> the existing empty state ══════════════════════
     console.log("\n=== 10. A user with a genuinely EMPTY accessible-departments set still sees the existing empty state ===\n");

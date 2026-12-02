@@ -1,3 +1,4 @@
+import { prisma } from "@/lib/prisma";
 import { auth } from "@/lib/auth";
 import { redirect } from "next/navigation";
 import { getActiveWorkspace } from "@/lib/services/workspace-service";
@@ -58,6 +59,14 @@ export default async function NewProjectRequestPage() {
   // normal path; an unresolved chain no longer blocks the page — the
   // requester can opt out instead (the server re-checks on submit).
   const candidateResolution = await resolveIntermediateApproverCandidates(session.user.id);
+  // Intermediate Approver picker: EVERY active user (any Company /
+  // Department / Workspace), never the requester — the verified manager(s)
+  // above are only the default selection. Re-validated on submit.
+  const approverUsers = await prisma.user.findMany({
+    where: { isActive: true, id: { not: session.user.id } },
+    select: { id: true, name: true, email: true, company: { select: { name: true } }, department: { select: { name: true } } },
+    orderBy: [{ name: "asc" }, { email: "asc" }],
+  });
   // Departments (of the ones offered) where this user EFFECTIVELY holds
   // projectRequest.skipFinalApproval — a UI hint only; the checkbox is shown
   // just for these and re-evaluated whenever the selected department
@@ -86,6 +95,7 @@ export default async function NewProjectRequestPage() {
           departments={departments}
           defaultDepartmentId={defaultDepartmentId}
           intermediateApproverOptions={candidateResolution.status === "has_candidates" ? candidateResolution.candidates : []}
+          approverUsers={approverUsers.map((u) => ({ id: u.id, name: u.name, email: u.email, companyName: u.company?.name ?? null, departmentName: u.department?.name ?? null }))}
           managerStatus={candidateResolution.status}
           managerUnavailableMessage={candidateResolution.status === "unresolved" ? SQLGENERAL_IDENTITY_UNAVAILABLE_MESSAGE : undefined}
           skipFinalDepartmentIds={skipFinalDepartmentIds}

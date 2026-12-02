@@ -9,6 +9,8 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-resource-planning-crossmonth-drag.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { chromium, type Page } from "playwright";
 import { PrismaClient, Role, AuthProvider, DepartmentRole, MembershipSource, ProjectStatus, ActivityStatus, ActivityPriority } from "@prisma/client";
@@ -103,10 +105,11 @@ async function main() {
         { departmentId: dept.id, status: ActivityStatus.IN_PROGRESS, progressPercent: 50, sortOrder: 1 },
       ],
     });
-    project = await prisma.project.create({ data: { title: `XMonth Verify Proj ${RUN_ID}`, ownerId: agent1.id, departmentId: dept.id, status: ProjectStatus.IN_PROGRESS } });
+    project = await fixtureCreateProject(prisma, { data: { title: `XMonth Verify Proj ${RUN_ID}`, ownerId: agent1.id, departmentId: dept.id, status: ProjectStatus.IN_PROGRESS } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [project.id] });
 
     async function makeActivity(title: string, start: Date, end: Date) {
-      const a = await prisma.projectActivity.create({
+      const a = await fixtureCreateActivity(prisma, {
         data: {
           title,
           projectId: project!.id,
@@ -118,6 +121,7 @@ async function main() {
           assignedUsers: { connect: [{ id: agent1!.id }] },
         },
       });
+      await attachOwnDepartmentWorkspaces({ activityIds: [a.id] });
       activityIds.push(a.id);
       return a;
     }

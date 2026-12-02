@@ -13,6 +13,8 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-legacy-department-quick-status.ts
  */
+import { fixtureCreateActivity } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { chromium, type Page } from "playwright";
 import { prisma } from "@/lib/prisma";
 import { Role, ActivityStatus } from "@prisma/client";
@@ -79,9 +81,10 @@ async function main() {
     await login(page);
 
     console.log("\n=== Reproduction fixture: a legacy Activity (departmentId: null), same shape as real pre-existing rows ===\n");
-    const legacyActivity = await prisma.projectActivity.create({
+    const legacyActivity = await fixtureCreateActivity(prisma, {
       data: { title: `${TAG} Legacy Activity`, departmentId: null, projectId: null, status: ActivityStatus.TODO },
     });
+    await attachOwnDepartmentWorkspaces({ activityIds: [legacyActivity.id] });
     activityIds.push(legacyActivity.id);
 
     await page.goto(`${BASE_URL}/activities/${legacyActivity.id}`);

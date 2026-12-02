@@ -1,5 +1,8 @@
 /**
- * lib/priority-config.ts — department-scoped enablement + display order for
+ * lib/priority-config.ts — enablement + display order for ActivityPriority.
+ * Multi-Workspace D1: now ONE global configuration (GlobalActivityPriorityConfig);
+ * legacy per-department rows are read-only history. Original description:
+ * department-scoped enablement + display order for
  * ActivityPriority (ActivityPriorityConfig), the real source the Project
  * Gantt Priority filter and Resource Planning's own priority filter both
  * read from (Part 2 corrective — replaced the previous hardcoded
@@ -88,53 +91,51 @@ async function main() {
       ],
     });
 
+    // Multi-Workspace D1 (approved): Activity priorities are ONE global
+    // configuration (GlobalActivityPriorityConfig). The per-department rows
+    // above are now read-only history — they must no longer change what any
+    // department resolves or offers.
     const configMap = await getActivityPriorityConfigsForDepartments([deptA.id, deptB.id]);
+    const globalRows = await prisma.globalActivityPriorityConfig.findMany({ orderBy: { sortOrder: "asc" } });
+    const globalOrder = globalRows.filter((r) => r.isEnabled).map((r) => r.priority).join(",");
 
-    console.log("\nTesting two departments with different configured order produce different filter option orders...\n");
+    console.log("\nTesting every department resolves the ONE global order (legacy department rows ignored)...\n");
     const optionsA = buildPriorityFilterOptions(configMap, deptA.id);
     const optionsB = buildPriorityFilterOptions(configMap, deptB.id);
-    check("deptA's order is URGENT, HIGH, MEDIUM, LOW (its own configured sortOrder)", optionsA.map((o) => o.value).join(",") === "URGENT,HIGH,MEDIUM,LOW");
-    check("deptB's order is MEDIUM, HIGH, URGENT (its own REVERSED configured sortOrder) — genuinely different from deptA", optionsB.map((o) => o.value).join(",") === "MEDIUM,HIGH,URGENT");
-    check("deptA and deptB produce DIFFERENT option orderings for the identical priority set", optionsA.map((o) => o.value).join(",") !== optionsB.map((o) => o.value).join(","));
+    check("Global configuration has exactly one row per priority", globalRows.length === Object.values(ActivityPriority).length);
+    check("deptA's options follow the global order", optionsA.map((o) => o.value).join(",") === globalOrder);
+    check("deptB's options ALSO follow the global order — its legacy REVERSED rows no longer apply", optionsB.map((o) => o.value).join(",") === globalOrder);
+    check("deptB's legacy 'LOW disabled' row no longer hides LOW (global LOW is enabled)", optionsB.some((o) => o.value === "LOW") === !!globalRows.find((r) => r.priority === "LOW")?.isEnabled);
+    check("Legacy department rows are preserved as history (not deleted)", (await prisma.activityPriorityConfig.count({ where: { departmentId: deptB.id } })) === 4);
 
-    console.log("\nTesting disabled priorities: excluded from one department's options, still enabled in the other...\n");
-    check("deptB's options EXCLUDE LOW (disabled there)", !optionsB.some((o) => o.value === "LOW"));
-    check("deptA's options STILL INCLUDE LOW (enabled there) — disabling in deptB doesn't leak into deptA", optionsA.some((o) => o.value === "LOW"));
+    console.log("\nTesting a GLOBAL disable applies to every department; existing records stay resolvable...\n");
+    const low = globalRows.find((r) => r.priority === ActivityPriority.LOW)!;
+    await prisma.globalActivityPriorityConfig.update({ where: { priority: ActivityPriority.LOW }, data: { isEnabled: false } });
+    try {
+      const disabledMap = await getActivityPriorityConfigsForDepartments([deptA.id, deptB.id]);
+      check("Globally disabled LOW is excluded from deptA's options", !buildPriorityFilterOptions(disabledMap, deptA.id).some((o) => o.value === "LOW"));
+      check("...and from deptB's options", !buildPriorityFilterOptions(disabledMap, deptB.id).some((o) => o.value === "LOW"));
+      const lowEntry = resolvePriorityConfigEntry(disabledMap, deptA.id, ActivityPriority.LOW);
+      check("A disabled priority's entry is still readable (existing records stay labelable)", lowEntry.isEnabled === false && lowEntry.sortOrder === low.sortOrder);
+      let allMatch = true;
+      for (const dept of [deptA.id, deptB.id, null]) {
+        for (const priority of Object.values(ActivityPriority)) {
+          const viaResolve = resolvePriorityConfigEntry(disabledMap, dept, priority);
+          const viaOptions = buildPriorityFilterOptions(disabledMap, dept).find((o) => o.value === priority);
+          if (viaResolve.isEnabled !== !!viaOptions) allMatch = false;
+        }
+      }
+      check("buildPriorityFilterOptions always agrees with resolvePriorityConfigEntry (incl. the legacy null department)", allMatch);
+    } finally {
+      await prisma.globalActivityPriorityConfig.update({ where: { priority: ActivityPriority.LOW }, data: { isEnabled: low.isEnabled } });
+    }
 
-    console.log("\nTesting a disabled priority's existing records remain fully resolvable/labelable (disabling only affects NEW selection)...\n");
-    const lowEntryInB = resolvePriorityConfigEntry(configMap, deptB.id, ActivityPriority.LOW);
-    check("A disabled priority's config entry is still readable directly (not deleted/hidden from resolution)", lowEntryInB.isEnabled === false && lowEntryInB.sortOrder === 0);
-
-    console.log("\nTesting combined Status + Priority filtering still composes correctly with a department-scoped, non-canonical order...\n");
-    // Reuse the same filterGanttGroups the Gantt component itself uses — a
-    // group/child with LOW priority in deptB's scope is simply never
-    // reachable via the filter (LOW isn't a selectable option there), but
-    // the underlying filtering LOGIC (lib/gantt-filters.ts) is unaffected —
-    // it just never gets invoked with priorityFilter="LOW" in deptB's UI.
-    check("deptB's own selectable priority values are exactly its 3 enabled ones", optionsB.length === 3);
-    check("deptA's own selectable priority values are all 4 (none disabled there)", optionsA.length === 4);
-
-    console.log("\nTesting no hardcoded per-priority fallback: a department with zero config rows fails safe uniformly...\n");
+    console.log("\nTesting a department with zero legacy rows resolves the same global values...\n");
     __resetReportedGapsForTests();
     const noConfigDept = await prisma.department.create({ data: { name: `Priority Cfg No-Config ${RUN_ID}`, slug: `priority-cfg-no-config-${RUN_ID}` } });
     const emptyMap = await getActivityPriorityConfigsForDepartments([noConfigDept.id]);
-    const entries = Object.values(ActivityPriority).map((p) => resolvePriorityConfigEntry(emptyMap, noConfigDept.id, p));
-    check("Every priority resolves to the SAME fail-safe sortOrder when configuration is missing (not a per-priority guess)", new Set(entries.map((e) => e.sortOrder)).size === 1);
-    check("Every priority resolves to the SAME fail-safe isEnabled when configuration is missing", new Set(entries.map((e) => e.isEnabled)).size === 1);
-    check("The fail-safe sorts LAST (a high sortOrder), never silently jumping ahead of real configured values", entries[0].sortOrder > 3);
+    check("A department with no legacy rows gets the global order (no fail-safe gap)", buildPriorityFilterOptions(emptyMap, noConfigDept.id).map((o) => o.value).join(",") === globalOrder);
     await prisma.department.deleteMany({ where: { id: noConfigDept.id } });
-
-    console.log("\nTesting the bulk loader end-to-end matches per-priority resolution...\n");
-    let allMatch = true;
-    for (const dept of [deptA.id, deptB.id]) {
-      for (const priority of Object.values(ActivityPriority)) {
-        const viaResolve = resolvePriorityConfigEntry(configMap, dept, priority);
-        const viaOptions = buildPriorityFilterOptions(configMap, dept).find((o) => o.value === priority);
-        const shouldAppear = viaResolve.isEnabled;
-        if (shouldAppear !== !!viaOptions) allMatch = false;
-      }
-    }
-    check("buildPriorityFilterOptions' inclusion/exclusion always agrees with resolvePriorityConfigEntry's isEnabled", allMatch);
   } finally {
     console.log("\nCleaning up test data...\n");
     const deptIds = [deptA?.id, deptB?.id].filter((x): x is string => !!x);

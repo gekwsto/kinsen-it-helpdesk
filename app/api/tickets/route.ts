@@ -1,3 +1,4 @@
+import { canViewTicketLinkTargets } from "@/lib/services/ticket-link-access-service";
 import { NextRequest, NextResponse } from "next/server";
 import { after } from "next/server";
 import { prisma } from "@/lib/prisma";
@@ -255,6 +256,10 @@ export async function POST(req: NextRequest) {
       );
       if (!linkValidation.ok) {
         return NextResponse.json({ error: linkValidation.message, code: linkValidation.code }, { status: linkValidation.code === "project_not_found" || linkValidation.code === "activity_not_found" ? 404 : 400 });
+      }
+      // Department matching never bypasses record visibility.
+      if (!(await canViewTicketLinkTargets({ userId: session.user.id, role: session.user.role, customRoleId: session.user.customRoleId }, data.projectId ?? null, data.activityId ?? null))) {
+        return NextResponse.json({ error: "You can't link this ticket to a project or activity you don't have access to.", code: "forbidden_link_target" }, { status: 403 });
       }
     }
 

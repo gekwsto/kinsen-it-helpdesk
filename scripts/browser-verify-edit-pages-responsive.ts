@@ -20,6 +20,8 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-edit-pages-responsive.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { chromium, type Page } from "playwright";
 import { mkdirSync } from "node:fs";
 import { prisma } from "@/lib/prisma";
@@ -111,9 +113,10 @@ async function main() {
     const admin = await prisma.user.findFirstOrThrow({ where: { email: ADMIN_EMAIL }, select: { id: true } });
 
     // Plain/manual Project — the simple variant.
-    const manualProject = await prisma.project.create({
+    const manualProject = await fixtureCreateProject(prisma, {
       data: { title: `${TAG} Manual Project`, status: ProjectStatus.PLANNING, priority: 2, ownerId: admin.id, departmentId: dept.id },
     });
+    await attachOwnDepartmentWorkspaces({ projectIds: [manualProject.id] });
     projectIds.push(manualProject.id);
 
     // Request-origin Project — the dense variant, renders the full
@@ -134,7 +137,7 @@ async function main() {
       },
     });
     projectRequestIds.push(pr.id);
-    const requestOriginProject = await prisma.project.create({
+    const requestOriginProject = await fixtureCreateProject(prisma, {
       data: {
         title: `${TAG} Request-Origin Project`,
         status: ProjectStatus.IN_PROGRESS,
@@ -147,17 +150,19 @@ async function main() {
         expectedTotalInitialDays: FIXTURE_EXPECTED_TOTAL_DAYS,
       },
     });
+    await attachOwnDepartmentWorkspaces({ projectIds: [requestOriginProject.id] });
     projectIds.push(requestOriginProject.id);
 
     // Plain/standalone Activity — the simple variant.
-    const standaloneActivity = await prisma.projectActivity.create({
+    const standaloneActivity = await fixtureCreateActivity(prisma, {
       data: { title: `${TAG} Standalone Activity`, departmentId: dept.id },
     });
+    await attachOwnDepartmentWorkspaces({ activityIds: [standaloneActivity.id] });
     activityIds.push(standaloneActivity.id);
 
     // Request-origin Activity — the dense variant, including the Task Sub
     // Type manual-cost nested field (the tallest/most complex sub-block).
-    const requestOriginActivity = await prisma.projectActivity.create({
+    const requestOriginActivity = await fixtureCreateActivity(prisma, {
       data: {
         title: `${TAG} Request-Origin Activity`,
         projectId: requestOriginProject.id,
@@ -169,6 +174,7 @@ async function main() {
         expectedDays: 15,
       },
     });
+    await attachOwnDepartmentWorkspaces({ activityIds: [requestOriginActivity.id] });
     activityIds.push(requestOriginActivity.id);
 
     const context = await browser.newContext();

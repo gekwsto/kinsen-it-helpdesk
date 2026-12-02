@@ -15,6 +15,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-project-request-approvals-display.ts
  */
+import { fixtureCreateProject } from "./workspace-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
 (globalThis as any).React = React;
@@ -149,7 +150,7 @@ async function main() {
     });
     projectRequestIds.push(request.id);
 
-    const requestOriginProject = await prisma.project.create({
+    const requestOriginProject = await fixtureCreateProject(prisma, {
       data: {
         title: `${TAG} Request-Origin Project`,
         ownerId: requester.id,
@@ -173,7 +174,7 @@ async function main() {
     });
     projectIds.push(requestOriginProject.id);
 
-    const manualProject = await prisma.project.create({
+    const manualProject = await fixtureCreateProject(prisma, {
       data: { title: `${TAG} Manual Project`, ownerId: requester.id, owners: { connect: [{ id: requester.id }] }, departmentId: dept.id },
     });
     projectIds.push(manualProject.id);
@@ -194,17 +195,14 @@ async function main() {
     const requesterText = await renderText(requestOriginProject.id, requester.id);
     check("Section heading present", requesterText.includes("Request & Approvals"));
     check("Correct Requested By", requesterText.includes("Rita Requester"));
-    check("Correct Requester Department (distinct from the Project's own target department)", requesterText.includes(`${TAG}-requester-dept`));
+    // Multi-Workspace (approved): Requester Department is no longer shown on the PROJECT (it stays on the Project Request itself).
+    check("Requester Department is NOT shown on the Project page", !requesterText.includes("Requester Department") && !requesterText.includes(`${TAG}-requester-dept`));
     check("Original Project Request link text (title) present", requesterText.includes(`${TAG} Request`));
     {
-      // Exact field order: Requested By -> Requester Department -> Submitted.
+      // Field order: Requested By -> Submitted (Requester Department removed from the Project UI).
       const idxRequestedBy = requesterText.indexOf("Requested By");
-      const idxRequesterDept = requesterText.indexOf("Requester Department");
       const idxSubmitted = requesterText.indexOf("Submitted");
-      check(
-        "Field order is exactly Requested By -> Requester Department -> Submitted",
-        idxRequestedBy !== -1 && idxRequesterDept !== -1 && idxSubmitted !== -1 && idxRequestedBy < idxRequesterDept && idxRequesterDept < idxSubmitted
-      );
+      check("Field order is Requested By -> Submitted", idxRequestedBy !== -1 && idxSubmitted !== -1 && idxRequestedBy < idxSubmitted);
     }
 
     // ── 3. Multiple intermediate approvers, each with independent decision ─
@@ -244,13 +242,13 @@ async function main() {
       },
     });
     projectRequestIds.push(noDeptRequest.id);
-    const noDeptProject = await prisma.project.create({
+    const noDeptProject = await fixtureCreateProject(prisma, {
       data: { title: `${TAG} No-Dept Project`, ownerId: requester.id, owners: { connect: [{ id: requester.id }] }, departmentId: dept.id, projectRequestId: noDeptRequest.id },
     });
     projectIds.push(noDeptProject.id);
     const noDeptText = await renderText(noDeptProject.id, requester.id);
     check("Section still renders for a null Requester Department", noDeptText.includes("Request & Approvals"));
-    check('Null Requester Department renders "Not recorded"', noDeptText.includes("Not recorded"));
+    check("A null Requester Department adds nothing to the Project page (field removed)", !noDeptText.includes("Requester Department"));
     check("No literal 'null' leaked for the missing department either", !noDeptText.includes("null"));
 
     // ── 6. Authorization — viewed by someone with NO request-level access ──

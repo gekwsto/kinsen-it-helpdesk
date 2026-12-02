@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
+import { WorkspaceMultiSelect } from "@/components/projects/workspace-multi-select";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Select,
@@ -28,7 +29,14 @@ import { PostCreateUploadPanel } from "@/components/attachments/post-create-uplo
 // present on every /api/projects row already (a plain scalar column, never
 // select-limited there) — reused here verbatim to show/require the
 // request-origin fields below, never a client-invented flag.
-interface Project { id: string; title: string; projectRequestId: string | null; endDate?: string | null }
+interface Project {
+  id: string;
+  title: string;
+  projectRequestId: string | null;
+  endDate?: string | null;
+  /** "Implemented by" of the Project — an Activity's Workspaces must be a subset. */
+  implementationWorkspaces?: { departmentId: string; department: { id: string; name: string; isActive: boolean; company?: { name: string } | null } }[];
+}
 interface AssignableUser { id: string; name: string | null; email: string }
 interface SubDepartmentOption { id: string; name: string }
 interface StatusOption { status: ActivityStatus; label: string; color: string }
@@ -66,6 +74,12 @@ interface ActivityNewFormProps {
   mode?: "standalone" | "inline";
   /** Preselects this project — in inline mode, the Ticket's currently-selected project; in standalone mode, the ?projectId= the server page already resolved/validated (see app/(main)/activities/new/page.tsx). Still changeable afterward (the Project selector is never locked); changing it re-derives every Project-dependent field (request-origin block, eligible owner/related-users) from the newly-selected Project, the same way it already does on first load. */
   preselectedProjectId?: string | null;
+  /**
+   * "Implemented by" options for a STANDALONE Activity — the Workspaces where
+   * the user may create Activities (server-resolved). A Project Activity's
+   * options are its Project's own implementation Workspaces instead.
+   */
+  implementationOptions?: { id: string; name: string; companyName?: string | null }[];
   /**
    * Standalone mode only — whether the current user holds `project.create`
    * in `departmentId` (computed server-side by the page, same canActOnEntity
@@ -112,7 +126,21 @@ interface ActivityNewFormProps {
   onCancel?: () => void;
 }
 
-export function ActivityNewForm({ departmentId, mode = "standalone", preselectedProjectId, canCreateProject = false, canUploadProjectAttachments = null, canUploadAttachments = null, onLockChange, onCreated, onCancel }: ActivityNewFormProps) {
+export function ActivityNewForm({ departmentId, mode = "standalone", preselectedProjectId, implementationOptions = [], canCreateProject = false, canUploadProjectAttachments = null, canUploadAttachments = null, onLockChange, onCreated, onCancel }: ActivityNewFormProps) {
+  // "Implemented by" — explicit, starts EMPTY (never copied from the
+  // business Department or from all of the Project's Workspaces).
+  const [implementedBy, setImplementedBy] = useState<string[]>([]);
+  const [implementedByError, setImplementedByError] = useState<string | null>(null);
+  // Standalone options when the caller didn't pass them (e.g. the inline
+  // dialog): Workspaces where this user may create Activities.
+  const [fetchedImplementationOptions, setFetchedImplementationOptions] = useState<{ id: string; name: string }[] | null>(null);
+  useEffect(() => {
+    if (implementationOptions.length > 0) return;
+    fetch("/api/departments?permission=activity.create")
+      .then((r) => (r.ok ? r.json() : []))
+      .then((d) => setFetchedImplementationOptions(Array.isArray(d) ? d : []))
+      .catch(() => setFetchedImplementationOptions([]));
+  }, [implementationOptions.length]);
   const router = useRouter();
   const inline = mode === "inline";
   const [saving, setSaving] = useState(false);
@@ -197,8 +225,22 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
       fetch("/api/task-sub-types").then((r) => (r.ok ? r.json() : [])),
     ])
       .then(([p, u, sd, statuses, taskTypeOptions, taskSubTypeOptions]) => {
-        setProjects(Array.isArray(p?.projects) ? p.projects : []);
-        setAssignableUsers(Array.isArray(u) ? u : []);
+        const list: Project[] = Array.isArray(p?.projects) ? p.projects : [];
+        setProjects(list);
+        // Multi-Workspace: an explicit ?departmentId= list means "implemented
+        // by" that Department, so a preselected Project whose business
+        // Department differs from its Workspaces may be absent — load it
+        // directly (server re-checks view access) so its Workspaces are offered.
+        if (preselectedProjectId && !list.some((x) => x.id === preselectedProjectId)) {
+          fetch(`/api/projects/${preselectedProjectId}`)
+            .then((r) => (r.ok ? r.json() : null))
+            .then((pp) => {
+              if (!pp?.id) return;
+              setProjects((prev) => (prev.some((x) => x.id === pp.id) ? prev : [...prev, { id: pp.id, title: pp.title, projectRequestId: pp.projectRequestId ?? null, implementationWorkspaces: pp.implementationWorkspaces ?? [] }]));
+            })
+            .catch(() => {});
+        }
+        void u; // assignees come from the selected implementation Workspaces (see below)
         setSubDepartments(Array.isArray(sd) ? sd : []);
         setTaskTypes(Array.isArray(taskTypeOptions) ? taskTypeOptions : []);
         setTaskSubTypes(Array.isArray(taskSubTypeOptions) ? taskSubTypeOptions : []);
@@ -261,6 +303,31 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
   // Project row itself; this only drives which fields the UI shows/
   // requires client-side.
   const selectedProject = projects.find((p) => p.id === projectId);
+  const workspaceOptions = selectedProject
+    ? (selectedProject.implementationWorkspaces ?? []).map((w) => ({ id: w.departmentId, name: w.department.name, companyName: w.department.company?.name ?? null, inactive: !w.department.isActive }))
+    : (implementationOptions.length > 0 ? implementationOptions : fetchedImplementationOptions ?? []).map((o) => ({ id: o.id, name: o.name, companyName: (o as { companyName?: string | null }).companyName ?? null }));
+  const workspaceOptionsKey = workspaceOptions.map((o) => o.id).join(",");
+  // A Project change narrows the options: drop selections that no longer apply.
+  useEffect(() => {
+    setImplementedBy((prev) => prev.filter((id) => workspaceOptions.some((o) => o.id === id)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workspaceOptionsKey]);
+  // Assignees/Owner are eligible in ANY selected implementation Workspace.
+  const implementedByKey = implementedBy.slice().sort().join(",");
+  useEffect(() => {
+    if (implementedBy.length === 0) {
+      setAssignableUsers([]);
+      return;
+    }
+    Promise.all(implementedBy.map((w) => fetch(`/api/users?assignableFor=activity&departmentId=${w}`).then((r) => (r.ok ? r.json() : [])).catch(() => [])))
+      .then((lists) => {
+        const byId = new Map<string, AssignableUser>();
+        for (const l of lists) if (Array.isArray(l)) for (const u of l) if (!byId.has(u.id)) byId.set(u.id, u);
+        setAssignableUsers([...byId.values()]);
+      })
+      .catch(() => setAssignableUsers([]));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [implementedByKey]);
   const isRequestOrigin = !!selectedProject?.projectRequestId;
   // Purely a non-blocking UI note — never validated/enforced server-side
   // (an Activity's own dueDate is intentionally independent of its
@@ -308,6 +375,10 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
     // alike — client-side UX guard only, POST /api/activities
     // independently enforces this server-side regardless.
     if (!taskTypeId) return toast.error("Select a Task Type.");
+    if (implementedBy.length === 0) {
+      setImplementedByError("Select at least one implementing department.");
+      return toast.error("Select at least one implementing department.");
+    }
     // Client-side UX guard only — POST /api/activities independently
     // re-derives isRequestOrigin from the Project row itself and enforces
     // the identical requirement; this just avoids a round-trip for the
@@ -353,6 +424,7 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
             // requires it (never relies on the fallback, which is scoped to
             // the CALLER's active workspace, not necessarily the ticket's own).
             departmentId: departmentId || undefined,
+            implementationWorkspaces: implementedBy.map((id) => ({ departmentId: id })),
             taskTypeId,
             ...(isRequestOrigin
               ? {
@@ -555,6 +627,25 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
                   Select a department first.
                 </p>
               )}
+            </div>
+
+            <div className="space-y-2" data-testid="activity-implemented-by-field">
+              <Label htmlFor="activity-implemented-by">Implemented by *</Label>
+              <WorkspaceMultiSelect
+                id="activity-implemented-by"
+                options={workspaceOptions}
+                value={implementedBy}
+                onChange={(ids) => {
+                  setImplementedBy(ids);
+                  if (ids.length) setImplementedByError(null);
+                }}
+                placeholder="Select departments"
+                invalid={!!implementedByError}
+                aria-describedby="activity-implemented-by-help"
+              />
+              <p id="activity-implemented-by-help" className={implementedByError ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
+                {implementedByError ?? (selectedProject ? "Select the department(s) responsible for implementing this activity — from the project's implementing departments." : "Select the department(s) responsible for implementing this activity.")}
+              </p>
             </div>
 
             <div className="space-y-2">

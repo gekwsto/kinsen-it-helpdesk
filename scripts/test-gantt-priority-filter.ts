@@ -13,6 +13,7 @@
  *
  * Usage: npx tsx scripts/test-gantt-priority-filter.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { filterGanttGroups, type GanttFilterableGroup, type GanttFilterableItem } from "@/lib/gantt-filters";
 import { projectPriorityKey, PROJECT_PRIORITY_LABEL } from "@/lib/project-priority";
@@ -182,45 +183,46 @@ async function dbBackedScopedPrioritySection() {
       ],
     });
 
+    // Multi-Workspace D1: Activity priorities are ONE global configuration;
+    // the per-department rows above are read-only history.
     const configMap = await getActivityPriorityConfigsForDepartments([deptA.id, deptB.id]);
     const optionsA = buildPriorityFilterOptions(configMap, deptA.id);
     const optionsB = buildPriorityFilterOptions(configMap, deptB.id);
+    const globalOrder = (await prisma.globalActivityPriorityConfig.findMany({ where: { isEnabled: true }, orderBy: { sortOrder: "asc" } })).map((r) => r.priority).join(",");
 
-    console.log("Testing the Gantt page's own resolution — different active workspace (department) genuinely changes the filter's options...\n");
-    check("deptA's active-workspace Priority filter shows all 4, urgency-first", optionsA.map((o) => o.value).join(",") === "URGENT,HIGH,MEDIUM,LOW");
-    check("deptB's active-workspace Priority filter shows HIGH first (its own configured order) and excludes LOW", optionsB.map((o) => o.value).join(",") === "HIGH,URGENT,MEDIUM");
-    check("Switching active workspace between deptA and deptB genuinely changes what the filter offers", JSON.stringify(optionsA) !== JSON.stringify(optionsB));
+    console.log("Testing every active workspace gets the ONE global Priority filter (legacy department rows ignored)...\n");
+    check("deptA's Priority filter follows the global order", optionsA.map((o) => o.value).join(",") === globalOrder);
+    check("deptB's Priority filter is identical — its legacy reversed/LOW-disabled rows no longer apply", JSON.stringify(optionsA) === JSON.stringify(optionsB));
 
-    console.log("\nSetting up a legacy/disabled-priority record in deptB (a real ProjectActivity with priority=LOW, disabled there)...\n");
-    const project = await prisma.project.create({ data: { title: `Gantt Priority Test Project ${RUN_ID}`, ownerId: owner.id, departmentId: deptB.id } });
+    console.log("\nSetting up an existing LOW record, then disabling LOW GLOBALLY...\n");
+    const project = await fixtureCreateProject(prisma, { data: { title: `Gantt Priority Test Project ${RUN_ID}`, ownerId: owner.id, departmentId: deptB.id } });
     projectIds.push(project.id);
-    const legacyActivity = await prisma.projectActivity.create({
+    const legacyActivity = await fixtureCreateActivity(prisma, {
       data: { title: `Legacy LOW Activity ${RUN_ID}`, projectId: project.id, departmentId: deptB.id, status: ActivityStatus.IN_PROGRESS, priority: ActivityPriority.LOW },
     });
     activityIds.push(legacyActivity.id);
-    const reread = await prisma.projectActivity.findUniqueOrThrow({ where: { id: legacyActivity.id }, select: { priority: true } });
+    const lowRow = await prisma.globalActivityPriorityConfig.findUniqueOrThrow({ where: { priority: ActivityPriority.LOW } });
+    await prisma.globalActivityPriorityConfig.update({ where: { priority: ActivityPriority.LOW }, data: { isEnabled: false } });
+    try {
+      const disabledOptions = buildPriorityFilterOptions(await getActivityPriorityConfigsForDepartments([deptB.id]), deptB.id);
+      const reread = await prisma.projectActivity.findUniqueOrThrow({ where: { id: legacyActivity.id }, select: { priority: true } });
+      check("The activity itself still genuinely has priority=LOW (disabling never mutates existing data)", reread.priority === "LOW");
+      check("...but LOW is NOT a selectable filter option once disabled globally", !disabledOptions.some((o) => o.value === "LOW"));
+      const ganttGroup = { id: project.id, title: project.title, status: "PLANNING", priority: null, children: [{ id: legacyActivity.id, title: legacyActivity.title, status: "IN_PROGRESS", priority: "LOW" }] };
+      const unfiltered = filterGanttGroups([ganttGroup], "", "ALL", "ALL");
+      check("With no Priority filter active, the LOW activity still renders normally (disabling ≠ hiding)", unfiltered[0].children.length === 1);
 
-    console.log("Testing existing legacy/disabled-priority records stay visible without being offered as a NEW selectable value...\n");
-    check("The activity itself still genuinely has priority=LOW in the database (disabling never mutates existing data)", reread.priority === "LOW");
-    check("...but LOW is NOT among deptB's selectable filter options (buildPriorityFilterOptions excludes disabled)", !optionsB.some((o) => o.value === "LOW"));
-    // filterGanttGroups itself is priority-agnostic about enablement — it
-    // just matches whatever priorityFilter value the UI passes in. Since
-    // the UI can never SELECT "LOW" for deptB (no such dropdown option),
-    // this activity is simply unreachable via the Priority filter there —
-    // but a Status-only or unfiltered view still shows it normally:
-    const ganttGroup = { id: project.id, title: project.title, status: "PLANNING", priority: null, children: [{ id: legacyActivity.id, title: legacyActivity.title, status: "IN_PROGRESS", priority: "LOW" }] };
-    const unfiltered = filterGanttGroups([ganttGroup], "", "ALL", "ALL");
-    check("With no Priority filter active, the legacy LOW activity still renders normally (disabling ≠ hiding)", unfiltered[0].children.length === 1);
-
-    console.log("\nTesting combined Status + Priority filtering using each department's OWN scoped options...\n");
-    const activeStatusFilter = "IN_PROGRESS";
-    const activePriorityFilterForB = optionsB[0].value; // HIGH — a real, currently-selectable option in deptB
-    const combinedGroup = { id: project.id, title: project.title, status: "PLANNING", priority: null, children: [
-      { id: legacyActivity.id, title: legacyActivity.title, status: "IN_PROGRESS", priority: "LOW" },
-      { id: "hi-1", title: "A HIGH-priority activity", status: "IN_PROGRESS", priority: "HIGH" },
-    ] };
-    const combinedResult = filterGanttGroups([combinedGroup], "", activeStatusFilter, activePriorityFilterForB);
-    check("Status=IN_PROGRESS + Priority=HIGH (deptB's own option) correctly matches only the HIGH activity, not the disabled-but-still-real LOW one", combinedResult[0].children.length === 1 && combinedResult[0].children[0].id === "hi-1");
+      console.log("\nTesting combined Status + Priority filtering with a currently-selectable option...\n");
+      const selectable = disabledOptions[0].value;
+      const combinedGroup = { id: project.id, title: project.title, status: "PLANNING", priority: null, children: [
+        { id: legacyActivity.id, title: legacyActivity.title, status: "IN_PROGRESS", priority: "LOW" },
+        { id: "sel-1", title: "A selectable-priority activity", status: "IN_PROGRESS", priority: selectable },
+      ] };
+      const combinedResult = filterGanttGroups([combinedGroup], "", "IN_PROGRESS", selectable);
+      check("Status=IN_PROGRESS + a selectable Priority matches only that activity, not the disabled-but-real LOW one", combinedResult[0].children.length === 1 && combinedResult[0].children[0].id === "sel-1");
+    } finally {
+      await prisma.globalActivityPriorityConfig.update({ where: { priority: ActivityPriority.LOW }, data: { isEnabled: lowRow.isEnabled } });
+    }
   } finally {
     console.log("\nCleaning up test data...\n");
     const deptIds = [deptA?.id, deptB?.id].filter((x): x is string => !!x);

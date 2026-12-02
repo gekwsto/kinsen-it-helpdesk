@@ -19,6 +19,7 @@
  * 20260721100000_add_subdepartments_and_custom_department_roles migration
  * applied — reports clearly and exits if either is missing.
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { AuthProvider, ActivityPriority, ActivityStatus, ProjectStatus, Role } from "@prisma/client";
 import { createSubDepartment } from "@/lib/services/sub-department-service";
@@ -102,11 +103,11 @@ async function main() {
     check("Ticket no-filter: both tickets are returned", unfilteredTickets.length === 2);
 
     console.log("\nSeeding Projects (one tagged, one untagged)...\n");
-    const taggedProject = await prisma.project.create({
+    const taggedProject = await fixtureCreateProject(prisma, {
       data: { title: `Tagged Project ${RUN_ID}`, status: ProjectStatus.IN_PROGRESS, departmentId: dept.id, subDepartmentId: subDept.id, ownerId: requester.id },
     });
     projectIds.push(taggedProject.id);
-    const untaggedProject = await prisma.project.create({
+    const untaggedProject = await fixtureCreateProject(prisma, {
       data: { title: `Untagged Project ${RUN_ID}`, status: ProjectStatus.IN_PROGRESS, departmentId: dept.id, ownerId: requester.id },
     });
     projectIds.push(untaggedProject.id);
@@ -118,11 +119,11 @@ async function main() {
     check("Project no-filter: both projects are returned", unfilteredProjects.length === 2);
 
     console.log("\nSeeding standalone Activities (one tagged, one untagged)...\n");
-    const taggedActivity = await prisma.projectActivity.create({
+    const taggedActivity = await fixtureCreateActivity(prisma, {
       data: { title: `Tagged Activity ${RUN_ID}`, status: ActivityStatus.TODO, priority: ActivityPriority.MEDIUM, departmentId: dept.id, subDepartmentId: subDept.id },
     });
     activityIds.push(taggedActivity.id);
-    const untaggedActivity = await prisma.projectActivity.create({
+    const untaggedActivity = await fixtureCreateActivity(prisma, {
       data: { title: `Untagged Activity ${RUN_ID}`, status: ActivityStatus.TODO, priority: ActivityPriority.MEDIUM, departmentId: dept.id },
     });
     activityIds.push(untaggedActivity.id);

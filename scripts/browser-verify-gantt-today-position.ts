@@ -15,6 +15,8 @@
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-gantt-today-position.ts
  * Requires a reachable DATABASE_URL and a running dev/production server.
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { chromium, type Page } from "playwright";
 import { prisma } from "@/lib/prisma";
 import { createDepartment } from "@/lib/services/department-service";
@@ -86,9 +88,10 @@ async function main() {
 
     const admin = await prisma.user.findFirstOrThrow({ where: { email: ADMIN_EMAIL }, select: { id: true } });
 
-    const project = await prisma.project.create({
+    const project = await fixtureCreateProject(prisma, {
       data: { title: `${TAG} Project`, ownerId: admin.id, departmentId: dept.id, status: ProjectStatus.IN_PROGRESS },
     });
+    await attachOwnDepartmentWorkspaces({ projectIds: [project.id] });
     projectIds.push(project.id);
 
     const today = new Date();
@@ -96,7 +99,7 @@ async function main() {
     const addDays = (d: Date, n: number) => new Date(d.getTime() + n * 86400000);
 
     async function makeActivity(title: string, start: Date, end: Date) {
-      const a = await prisma.projectActivity.create({
+      const a = await fixtureCreateActivity(prisma, {
         data: {
           title,
           projectId: project.id,
@@ -107,6 +110,7 @@ async function main() {
           dueDate: end,
         },
       });
+      await attachOwnDepartmentWorkspaces({ activityIds: [a.id] });
       activityIds.push(a.id);
       return a;
     }

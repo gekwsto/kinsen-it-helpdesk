@@ -28,6 +28,7 @@
  *
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-project-attachments.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { mock } from "node:test";
 import fs from "fs/promises";
 import path from "path";
@@ -205,13 +206,13 @@ async function main() {
     const ownerUser = await prisma.user.create({ data: { email: `pattach-owner-${RUN_ID}@kinsen.gr`, role: Role.ADMIN, authProvider: AuthProvider.CREDENTIALS, isActive: true } });
     userIds.push(ownerUser.id);
 
-    const projectA = await prisma.project.create({ data: { title: `PAttach Project A ${RUN_ID}`, departmentId: deptA.id, ownerId: ownerUser.id } });
-    const projectB = await prisma.project.create({ data: { title: `PAttach Project B ${RUN_ID}`, departmentId: deptB.id, ownerId: ownerUser.id } });
+    const projectA = await fixtureCreateProject(prisma, { data: { title: `PAttach Project A ${RUN_ID}`, departmentId: deptA.id, ownerId: ownerUser.id } });
+    const projectB = await fixtureCreateProject(prisma, { data: { title: `PAttach Project B ${RUN_ID}`, departmentId: deptB.id, ownerId: ownerUser.id } });
     projectIds.push(projectA.id, projectB.id);
     // A genuine Activity in Dept A too — proves an ActivityAttachment id is
     // never reachable through the Project route and vice versa (separate
     // tables entirely, not just separate rows in one table).
-    const activityA = await prisma.projectActivity.create({ data: { title: `PAttach Activity A ${RUN_ID}`, departmentId: deptA.id } });
+    const activityA = await fixtureCreateActivity(prisma, { data: { title: `PAttach Activity A ${RUN_ID}`, departmentId: deptA.id } });
     activityIds.push(activityA.id);
 
     // Blank GLOBAL custom role neutralizes Role.USER's own global grants —

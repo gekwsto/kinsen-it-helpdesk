@@ -1,6 +1,6 @@
+import { canEditActivity } from "@/lib/services/workspace-authorization-service";
 import { prisma } from "@/lib/prisma";
 import type { Prisma, Role } from "@prisma/client";
-import { hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
 
 /**
  * ProjectActivity.sequence — the user-controlled execution/priority ORDER
@@ -121,9 +121,13 @@ export async function reorderProjectActivities(
   if (!project) return { ok: false, error: { code: "project_not_found" } };
   if (!project.projectRequestId) return { ok: false, error: { code: "not_request_origin" } };
 
-  const canEdit = await hasEffectiveEntityPermission(actor.id, actor.role, actor.customRoleId, project.departmentId, "activity.edit");
-  if (!canEdit) return { ok: false, error: { code: "forbidden" } };
-
+  // Multi-Workspace rule (multi-record mutation): every Activity whose
+  // sequence value CHANGES must be editable by the caller under the central
+  // Activity rule (canEditActivity — activity.edit in its Department Belongs
+  // to OR any of its OWN implementation Workspaces). Checked inside the
+  // transaction, after the Project lock, against the CURRENT associations;
+  // unchanged rows are not written. A user can therefore never move an
+  // Activity they may not edit, directly or as a side effect of a reorder.
   if (orderedActivityIds.length === 0) return { ok: false, error: { code: "invalid_activity_ids" } };
   if (new Set(orderedActivityIds).size !== orderedActivityIds.length) return { ok: false, error: { code: "invalid_activity_ids" } };
 
@@ -131,7 +135,7 @@ export async function reorderProjectActivities(
     await prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM "Project" WHERE id = ${projectId} FOR UPDATE`;
 
-      const current = await tx.projectActivity.findMany({ where: { projectId }, select: { id: true } });
+      const current = await tx.projectActivity.findMany({ where: { projectId }, select: { id: true, departmentId: true, sequence: true, implementationWorkspaces: { select: { departmentId: true } } } });
       const currentIds = new Set(current.map((a) => a.id));
       const submittedIds = new Set(orderedActivityIds);
 
@@ -141,12 +145,20 @@ export async function reorderProjectActivities(
         throw new SequenceValidationError();
       }
 
-      for (let i = 0; i < orderedActivityIds.length; i++) {
-        await tx.projectActivity.update({ where: { id: orderedActivityIds[i] }, data: { sequence: i + 1 } });
+      const byId = new Map(current.map((a) => [a.id, a]));
+      const changed = orderedActivityIds.map((activityId, i) => ({ activity: byId.get(activityId)!, sequence: i + 1 })).filter((c) => c.activity.sequence !== c.sequence);
+      const a = { userId: actor.id, role: actor.role, customRoleId: actor.customRoleId ?? null };
+      for (const c of changed) {
+        const ref = { id: c.activity.id, departmentId: c.activity.departmentId, workspaceIds: c.activity.implementationWorkspaces.map((w) => w.departmentId) };
+        if (!(await canEditActivity(a, ref))) throw new SequenceForbiddenError();
+      }
+      for (const c of changed) {
+        await tx.projectActivity.update({ where: { id: c.activity.id }, data: { sequence: c.sequence } });
       }
     });
   } catch (err) {
     if (err instanceof SequenceValidationError) return { ok: false, error: { code: "invalid_activity_ids" } };
+    if (err instanceof SequenceForbiddenError) return { ok: false, error: { code: "forbidden" } };
     throw err;
   }
 
@@ -154,3 +166,4 @@ export async function reorderProjectActivities(
 }
 
 class SequenceValidationError extends Error {}
+class SequenceForbiddenError extends Error {}

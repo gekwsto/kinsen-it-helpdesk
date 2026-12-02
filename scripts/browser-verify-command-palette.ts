@@ -10,6 +10,8 @@
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-command-palette.ts
  * Requires a reachable DATABASE_URL and a running dev server.
  */
+import { fixtureCreateProject } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { chromium, type Page } from "playwright";
 import { prisma } from "@/lib/prisma";
 import { AuthProvider, Role } from "@prisma/client";
@@ -75,9 +77,10 @@ async function main() {
       statusId: defaultStatus.id,
     },
   });
-  const project = await prisma.project.create({
+  const project = await fixtureCreateProject(prisma, {
     data: { title: `CmdK unique fixture project ${RUN_ID}`, departmentId: dept.id, ownerId: admin.id },
   });
+  await attachOwnDepartmentWorkspaces({ projectIds: [project.id] });
 
   const browser = await chromium.launch();
   try {

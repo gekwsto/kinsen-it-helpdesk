@@ -12,6 +12,7 @@
  * Must run with --experimental-test-module-mocks.
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-department-business-unit-move.ts
  */
+import { fixtureCreateProject } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import { NextRequest, NextResponse } from "next/server";
@@ -125,7 +126,7 @@ async function main() {
     });
     ticketIds.push(ticket.id);
 
-    const project = await prisma.project.create({ data: { title: `BU Move Project ${RUN_ID}`, ownerId: memberUser.id, departmentId: dept.id } });
+    const project = await fixtureCreateProject(prisma, { data: { title: `BU Move Project ${RUN_ID}`, ownerId: memberUser.id, departmentId: dept.id } });
     projectIds.push(project.id);
 
     const subDept = await prisma.subDepartment.create({ data: { name: `BU Move SubDept ${RUN_ID}`, departmentId: dept.id } });

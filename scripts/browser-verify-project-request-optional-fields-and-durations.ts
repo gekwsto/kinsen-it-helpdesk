@@ -23,6 +23,8 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-project-request-optional-fields-and-durations.ts
  */
+import { fixtureCreateProject } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { chromium, type Page, type ConsoleMessage } from "playwright";
 import { prisma } from "@/lib/prisma";
@@ -204,6 +206,12 @@ async function main() {
     check("...and the override never changed the selected dates", (await page.inputValue("#expected-start")) === "2026-10-01" && (await page.inputValue("#expected-finish")) === "2026-10-09");
     await page.locator("#expense-type").click();
     await page.getByRole("option", { name: expenseType.name }).click();
+    // Multi-Workspace: "Implemented by" is required and starts empty — pick one implementing Department.
+    await page.locator('[data-testid="project-implemented-by-multiselect"][data-hydrated="true"]').waitFor({ timeout: 30000 });
+    await page.locator("#project-implemented-by").click();
+    await page.getByLabel("Search departments").fill(dept.name);
+    await page.getByTestId("workspace-option").filter({ hasText: dept.name }).first().click();
+    await page.keyboard.press("Escape");
     await page.locator("#expected-total-initial-days").scrollIntoViewIfNeeded();
     await page.screenshot({ path: `${SHOT_DIR}/03-create-from-request-durations.png`, fullPage: true });
 
@@ -338,7 +346,7 @@ async function main() {
     const created = await page.evaluate(async (payload) => {
       const r = await fetch("/api/activities", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
       return { status: r.status, body: await r.json() };
-    }, { title: `BV Dur Activity ${RUN_ID}`, projectId, departmentId: dept.id, expectedStartDate: "2026-10-02", expectedFinishDate: "2026-10-13", taskTypeId: taskType.id, taskSubTypeId: taskSubType.id, ownerId: user.id, assignedUserIds: [user.id] });
+    }, { title: `BV Dur Activity ${RUN_ID}`, projectId, departmentId: dept.id, implementationWorkspaces: [{ departmentId: dept.id }], expectedStartDate: "2026-10-02", expectedFinishDate: "2026-10-13", taskTypeId: taskType.id, taskSubTypeId: taskSubType.id, ownerId: user.id, assignedUserIds: [user.id] });
     check("Activity created through the real API from the browser session -> 201", created.status === 201, JSON.stringify(created.body).slice(0, 200));
     const actRow = await prisma.projectActivity.findUniqueOrThrow({ where: { id: created.body.id } });
     check("DB: Activity expectedDays = 7 (server matches the preview); rate snapshot 150 untouched", actRow.expectedDays === 7 && Number(actRow.taskSubTypeCost) === 150);
@@ -362,6 +370,12 @@ async function main() {
     await page.fill('input[name="startDate"]', "2026-03-01");
     await page.fill('input[name="endDate"]', "2026-03-11");
     check("Standalone: Actual Total Days calculates automatically (Sun 03-01 -> Wed 03-11 = 7)", (await page.inputValue("#actual-total-days")) === "7");
+    // Multi-Workspace: "Implemented by" is required and starts empty — pick one implementing Department.
+    await page.locator('[data-testid="project-implemented-by-multiselect"][data-hydrated="true"]').waitFor({ timeout: 30000 });
+    await page.locator("#project-implemented-by").click();
+    await page.getByTestId("workspace-option").first().waitFor({ timeout: 30000 });
+    await page.getByTestId("workspace-option").first().click();
+    await page.keyboard.press("Escape");
     await page.locator("#actual-total-days").scrollIntoViewIfNeeded();
     await page.screenshot({ path: `${SHOT_DIR}/05-standalone-create.png`, fullPage: true });
     const [standaloneReq, standaloneRes] = await Promise.all([
@@ -381,9 +395,10 @@ async function main() {
     await membershipFixture.create({
       data: { userId: user.id, departmentId: facilitiesDept.id, role: DepartmentRole.VIEWER, customRoleId: role.id, source: MembershipSource.MANUAL, isPrimary: false, isActive: true },
     });
-    const facProject = await prisma.project.create({
+    const facProject = await fixtureCreateProject(prisma, {
       data: { title: `BV Dur Facilities ${RUN_ID}`, departmentId: facilitiesDept.id, ownerId: user.id, owners: { connect: [{ id: user.id }] }, startDate: new Date("2027-01-15"), endDate: new Date("2027-03-31"), facilitiesStartPrecision: "EXACT", facilitiesEndPrecision: "EXACT", actualTotalDays: 53 },
     });
+    await attachOwnDepartmentWorkspaces({ projectIds: [facProject.id] });
     projectIds.push(facProject.id);
     await page.goto(`${BASE_URL}/projects/${facProject.id}/edit`);
     await page.waitForSelector("#actualTotalDays", { timeout: 30000 });

@@ -167,6 +167,10 @@ export async function DELETE(
             tickets: true,
             projects: true,
             activities: true,
+            // Multi-Workspace: a Department that IMPLEMENTS Projects/Activities
+            // is in use too (the association FK is RESTRICT).
+            projectImplementations: true,
+            activityImplementations: true,
             categories: true,
             subDepartments: true,
             microsoftMappings: true,

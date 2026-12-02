@@ -21,6 +21,7 @@
  * Must run with --experimental-test-module-mocks.
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-dependency-manage-permission.ts
  */
+import { fixtureCreateActivity } from "./workspace-test-fixture";
 import { mock } from "node:test";
 import { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
@@ -108,11 +109,11 @@ async function main() {
     });
     userIds.push(customRoleUser.id);
 
-    const activityA = await prisma.projectActivity.create({ data: { title: `${TAG} Activity A` } });
+    const activityA = await fixtureCreateActivity(prisma, { data: { title: `${TAG} Activity A` } });
     activityIds.push(activityA.id);
-    const activityB = await prisma.projectActivity.create({ data: { title: `${TAG} Activity B` } });
+    const activityB = await fixtureCreateActivity(prisma, { data: { title: `${TAG} Activity B` } });
     activityIds.push(activityB.id);
-    const activityC = await prisma.projectActivity.create({ data: { title: `${TAG} Activity C` } });
+    const activityC = await fixtureCreateActivity(prisma, { data: { title: `${TAG} Activity C` } });
     activityIds.push(activityC.id);
 
     // ── 1. Plain USER, no grant anywhere -> 403 on POST and DELETE ──

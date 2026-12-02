@@ -15,6 +15,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-project-status-manage-permission.ts
  */
+import { fixtureCreateProject } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
@@ -141,7 +142,7 @@ async function main() {
     deptIds.push(dept.id);
     const pm = await mkUser("pm");
     await membershipFixture.create({ data: { userId: pm.id, departmentId: dept.id, role: DepartmentRole.PROJECT_MANAGER, source: MembershipSource.MANUAL, isActive: true } });
-    const project = await prisma.project.create({ data: { title: `PSM Project ${RUN}`, ownerId: admin.id, departmentId: dept.id, status: ProjectStatus.PLANNING } });
+    const project = await fixtureCreateProject(prisma, { data: { title: `PSM Project ${RUN}`, ownerId: admin.id, departmentId: dept.id, status: ProjectStatus.PLANNING } });
     projectIds.push(project.id);
     const inProgress = await prisma.projectStatusDefinition.findUniqueOrThrow({ where: { key: "IN_PROGRESS" } });
     as({ id: pm.id, role: Role.USER });

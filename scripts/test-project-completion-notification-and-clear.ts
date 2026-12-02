@@ -28,6 +28,8 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-project-completion-notification-and-clear.ts
  */
+import { fixtureCreateProject } from "./workspace-test-fixture";
+import { withImplementedBy } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import { prisma } from "@/lib/prisma";
@@ -126,7 +128,7 @@ async function main() {
   const requestsPOST = (await import("@/app/api/project-requests/route")).POST;
   const intermediateApprovalPOST = (await import("@/app/api/project-requests/[id]/intermediate-approval/route")).POST;
   const approvalPOST = (await import("@/app/api/project-requests/[id]/approval/route")).POST;
-  const setupPOST = (await import("@/app/api/project-requests/[id]/project/route")).POST;
+  const setupPOST = withImplementedBy("setup", (await import("@/app/api/project-requests/[id]/project/route")).POST);
   const projectsPATCH = (await import("@/app/api/projects/[id]/route")).PATCH;
   const notificationDELETE = (await import("@/app/api/notifications/[id]/route")).DELETE;
   const clearAllDELETE = (await import("@/app/api/notifications/clear-all/route")).DELETE;
@@ -250,7 +252,7 @@ async function main() {
     for (const n of allNotifsForProj1) notificationIds.push(n.id);
 
     // 12: a manual Project's completion never notifies/emails anyone this way.
-    const manualProject = await prisma.project.create({ data: { title: `${TAG} manual project`, departmentId: dept.id, ownerId: adminUser.id } });
+    const manualProject = await fixtureCreateProject(prisma, { data: { title: `${TAG} manual project`, departmentId: dept.id, ownerId: adminUser.id } });
     projectIds.push(manualProject.id);
     const manualBeforeCount = await prisma.notification.count();
     resetMock();

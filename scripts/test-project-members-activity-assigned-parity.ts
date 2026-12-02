@@ -23,6 +23,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-project-members-activity-assigned-parity.ts
  */
+import { fixtureCreateProject } from "./workspace-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
 (globalThis as any).React = React;
@@ -170,15 +171,15 @@ async function main() {
       userIds.push(u.id);
     }
 
-    const projectWithMixedMembers = await prisma.project.create({
+    const projectWithMixedMembers = await fixtureCreateProject(prisma, {
       data: { title: `Parity Mixed ${RUN_ID}`, departmentId: dept.id, ownerId: admin.id, members: { connect: [{ id: withImage.id }, { id: withoutImage.id }] } },
     });
-    const projectWithOverflow = await prisma.project.create({
+    const projectWithOverflow = await fixtureCreateProject(prisma, {
       data: { title: `Parity Overflow ${RUN_ID}`, departmentId: dept.id, ownerId: admin.id, members: { connect: overflowMembers.map((u) => ({ id: u.id })) } },
     });
-    const projectWithNoMembers = await prisma.project.create({ data: { title: `Parity Empty ${RUN_ID}`, departmentId: dept.id, ownerId: admin.id } });
+    const projectWithNoMembers = await fixtureCreateProject(prisma, { data: { title: `Parity Empty ${RUN_ID}`, departmentId: dept.id, ownerId: admin.id } });
     // Owner is NOT a member unless separately added — proves requirement 2.
-    const projectOwnerNotMember = await prisma.project.create({ data: { title: `Parity Owner Only ${RUN_ID}`, departmentId: dept.id, ownerId: admin.id, members: { connect: [{ id: withImage.id }] } } });
+    const projectOwnerNotMember = await fixtureCreateProject(prisma, { data: { title: `Parity Owner Only ${RUN_ID}`, departmentId: dept.id, ownerId: admin.id, members: { connect: [{ id: withImage.id }] } } });
     projectIds.push(projectWithMixedMembers.id, projectWithOverflow.id, projectWithNoMembers.id, projectOwnerNotMember.id);
 
     const props = await renderProjects({ view: "list", departmentId: dept.id });

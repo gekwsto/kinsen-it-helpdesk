@@ -24,6 +24,7 @@
  * Usage: npx tsx scripts/test-project-activity-overdue.ts
  * Requires a reachable DATABASE_URL — reports clearly and exits if unreachable.
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { Role, AuthProvider, ProjectStatus, ActivityStatus, ActivityPriority } from "@prisma/client";
 import { ensureStatusAndPriorityConfigForDepartment } from "@/lib/services/config-starter-data";
@@ -91,29 +92,29 @@ async function main() {
     await prisma.activityStatusConfig.update({ where: { departmentId_status: { departmentId: deptB.id, status: ActivityStatus.ON_HOLD } }, data: { isTerminal: true } });
 
     console.log("\nCreating Project fixtures...\n");
-    const futureProject = await prisma.project.create({
+    const futureProject = await fixtureCreateProject(prisma, {
       data: { title: `Future DueDate Project ${RUN_ID}`, ownerId: owner.id, departmentId: deptA.id, status: ProjectStatus.IN_PROGRESS, endDate: IN_FIVE_DAYS },
     });
     projectIds.push(futureProject.id);
-    const overdueProject = await prisma.project.create({
+    const overdueProject = await fixtureCreateProject(prisma, {
       data: { title: `Overdue Project ${RUN_ID}`, ownerId: owner.id, departmentId: deptA.id, status: ProjectStatus.IN_PROGRESS, endDate: YESTERDAY },
     });
     projectIds.push(overdueProject.id);
-    const terminalOldProject = await prisma.project.create({
+    const terminalOldProject = await fixtureCreateProject(prisma, {
       data: { title: `Terminal Old Project ${RUN_ID}`, ownerId: owner.id, departmentId: deptA.id, status: ProjectStatus.COMPLETED, endDate: FAR_PAST },
     });
     projectIds.push(terminalOldProject.id);
-    const noEndDateProject = await prisma.project.create({
+    const noEndDateProject = await fixtureCreateProject(prisma, {
       data: { title: `No EndDate Project ${RUN_ID}`, ownerId: owner.id, departmentId: deptA.id, status: ProjectStatus.IN_PROGRESS, endDate: null },
     });
     projectIds.push(noEndDateProject.id);
     // deptB: CANCELLED but overridden non-terminal there, with a past endDate.
-    const overriddenOverdueProject = await prisma.project.create({
+    const overriddenOverdueProject = await fixtureCreateProject(prisma, {
       data: { title: `Overridden Overdue Project ${RUN_ID}`, ownerId: owner.id, departmentId: deptB.id, status: ProjectStatus.CANCELLED, endDate: YESTERDAY },
     });
     projectIds.push(overriddenOverdueProject.id);
     // The SAME status/date combination in deptA (no override, CANCELLED stays terminal by default).
-    const defaultCancelledProject = await prisma.project.create({
+    const defaultCancelledProject = await fixtureCreateProject(prisma, {
       data: { title: `Default Cancelled Project ${RUN_ID}`, ownerId: owner.id, departmentId: deptA.id, status: ProjectStatus.CANCELLED, endDate: YESTERDAY },
     });
     projectIds.push(defaultCancelledProject.id);
@@ -127,32 +128,33 @@ async function main() {
     check("Non-terminal status + past endDate -> overdue", evalProjectOverdue(overdueProject));
     check("Terminal status with a far-past endDate is NEVER overdue", !evalProjectOverdue(terminalOldProject));
     check("No endDate at all is never overdue, even with a non-terminal status", !evalProjectOverdue(noEndDateProject));
-    check("A default-terminal status (CANCELLED) overridden to non-terminal IS overdue with a past date", evalProjectOverdue(overriddenOverdueProject));
+    // Multi-Workspace D1: terminal flags are global; deptB's LEGACY override is history only (name-independence on the global rows: test-status-terminal-config.ts).
+    check("deptB's legacy 'CANCELLED non-terminal' override no longer applies — CANCELLED (globally terminal) is NOT overdue", !evalProjectOverdue(overriddenOverdueProject));
     check("The SAME status/date, in a department WITHOUT the override, stays NOT overdue (isolation)", !evalProjectOverdue(defaultCancelledProject));
 
     console.log("\nCreating ProjectActivity fixtures...\n");
-    const futureActivity = await prisma.projectActivity.create({
+    const futureActivity = await fixtureCreateActivity(prisma, {
       data: { title: `Future DueDate Activity ${RUN_ID}`, departmentId: deptA.id, status: ActivityStatus.IN_PROGRESS, priority: ActivityPriority.MEDIUM, dueDate: IN_FIVE_DAYS },
     });
     activityIds.push(futureActivity.id);
-    const overdueActivity = await prisma.projectActivity.create({
+    const overdueActivity = await fixtureCreateActivity(prisma, {
       data: { title: `Overdue Activity ${RUN_ID}`, departmentId: deptA.id, status: ActivityStatus.IN_PROGRESS, priority: ActivityPriority.MEDIUM, dueDate: YESTERDAY },
     });
     activityIds.push(overdueActivity.id);
-    const terminalOldActivity = await prisma.projectActivity.create({
+    const terminalOldActivity = await fixtureCreateActivity(prisma, {
       data: { title: `Terminal Old Activity ${RUN_ID}`, departmentId: deptA.id, status: ActivityStatus.COMPLETED, priority: ActivityPriority.MEDIUM, dueDate: FAR_PAST },
     });
     activityIds.push(terminalOldActivity.id);
-    const noDueDateActivity = await prisma.projectActivity.create({
+    const noDueDateActivity = await fixtureCreateActivity(prisma, {
       data: { title: `No DueDate Activity ${RUN_ID}`, departmentId: deptA.id, status: ActivityStatus.IN_PROGRESS, priority: ActivityPriority.MEDIUM, dueDate: null },
     });
     activityIds.push(noDueDateActivity.id);
     // deptB: ON_HOLD but overridden TERMINAL there, with a past dueDate -> must NOT be overdue.
-    const overriddenTerminalActivity = await prisma.projectActivity.create({
+    const overriddenTerminalActivity = await fixtureCreateActivity(prisma, {
       data: { title: `Overridden Terminal Activity ${RUN_ID}`, departmentId: deptB.id, status: ActivityStatus.ON_HOLD, priority: ActivityPriority.MEDIUM, dueDate: YESTERDAY },
     });
     activityIds.push(overriddenTerminalActivity.id);
-    const defaultOnHoldActivity = await prisma.projectActivity.create({
+    const defaultOnHoldActivity = await fixtureCreateActivity(prisma, {
       data: { title: `Default OnHold Activity ${RUN_ID}`, departmentId: deptA.id, status: ActivityStatus.ON_HOLD, priority: ActivityPriority.MEDIUM, dueDate: YESTERDAY },
     });
     activityIds.push(defaultOnHoldActivity.id);
@@ -166,7 +168,7 @@ async function main() {
     check("Non-terminal status + past dueDate -> overdue", evalActivityOverdue(overdueActivity));
     check("Terminal status with a far-past dueDate is NEVER overdue", !evalActivityOverdue(terminalOldActivity));
     check("No dueDate at all is never overdue, even with a non-terminal status", !evalActivityOverdue(noDueDateActivity));
-    check("A default-non-terminal status (ON_HOLD) overridden to terminal is NEVER overdue even with a past date", !evalActivityOverdue(overriddenTerminalActivity));
+    check("deptB's legacy 'ON_HOLD terminal' override no longer applies — ON_HOLD (globally non-terminal) with a past date IS overdue", evalActivityOverdue(overriddenTerminalActivity));
     check("The SAME status/date, in a department WITHOUT the override, IS overdue (isolation)", evalActivityOverdue(defaultOnHoldActivity));
 
     console.log("\nCross-checking against a fresh DB re-read (not just in-memory objects)...\n");

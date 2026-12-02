@@ -9,6 +9,7 @@
  * Must run with --experimental-test-module-mocks.
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-activity-filters.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
@@ -123,7 +124,7 @@ async function main() {
     const assigneeB = await prisma.user.create({ data: { email: `af-assignee-b-${RUN_ID}@example.com`, role: Role.IT_AGENT, name: `Assignee B ${RUN_ID}` } });
     userIds.push(assigneeB.id);
 
-    const project = await prisma.project.create({ data: { title: `Activity Filters Project ${RUN_ID}`, ownerId: adminUser.id, departmentId: deptA.id } });
+    const project = await fixtureCreateProject(prisma, { data: { title: `Activity Filters Project ${RUN_ID}`, ownerId: adminUser.id, departmentId: deptA.id } });
     projectIds.push(project.id);
 
     const now = new Date();
@@ -131,19 +132,19 @@ async function main() {
     const future = new Date(now.getTime() + 10 * 24 * 60 * 60 * 1000);
     const beforeCreate = new Date();
 
-    const a1 = await prisma.projectActivity.create({
+    const a1 = await fixtureCreateActivity(prisma, {
       data: { title: `AF Todo Activity ${RUN_ID}`, status: ActivityStatus.TODO, priority: ActivityPriority.LOW, projectId: project.id, departmentId: deptA.id, startDate: future, dueDate: future, assignedUsers: { connect: [{ id: assigneeA.id }] } },
     });
-    const a2 = await prisma.projectActivity.create({
+    const a2 = await fixtureCreateActivity(prisma, {
       data: { title: `AF InProgress Activity ${RUN_ID}`, status: ActivityStatus.IN_PROGRESS, priority: ActivityPriority.HIGH, projectId: project.id, departmentId: deptA.id, dueDate: past, assignedUsers: { connect: [{ id: assigneeA.id }, { id: assigneeB.id }] } },
     });
-    const a3 = await prisma.projectActivity.create({
+    const a3 = await fixtureCreateActivity(prisma, {
       data: { title: `AF Completed Activity ${RUN_ID}`, status: ActivityStatus.COMPLETED, priority: ActivityPriority.MEDIUM, projectId: project.id, departmentId: deptA.id, dueDate: past },
     });
-    const a4 = await prisma.projectActivity.create({
+    const a4 = await fixtureCreateActivity(prisma, {
       data: { title: `AF Cancelled Standalone Activity ${RUN_ID}`, status: ActivityStatus.CANCELLED, priority: ActivityPriority.URGENT, departmentId: deptA.id },
     });
-    const a5 = await prisma.projectActivity.create({
+    const a5 = await fixtureCreateActivity(prisma, {
       data: { title: `AF Zephyr Migration Activity ${RUN_ID}`, description: `special-activity-term-xyz-${RUN_ID}`, status: ActivityStatus.TODO, priority: ActivityPriority.LOW, projectId: project.id, departmentId: deptA.id },
     });
     activityIds.push(a1.id, a2.id, a3.id, a4.id, a5.id);

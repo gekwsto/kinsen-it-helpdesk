@@ -18,6 +18,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-project-organizational-audience.ts
  */
+import { withImplementedBy } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
@@ -77,7 +78,7 @@ async function main() {
   const { createDepartment } = await import("@/lib/services/department-service");
   const { normalizeCompanyName } = await import("@/lib/services/organization-normalization");
   const { hasProjectViewAccess } = await import("@/lib/services/project-access-service");
-  const projectsPOST = (await import("@/app/api/projects/route")).POST;
+  const projectsPOST = withImplementedBy("project", (await import("@/app/api/projects/route")).POST);
   const projectsGET = (await import("@/app/api/projects/[id]/route")).GET;
   const projectsPATCH = (await import("@/app/api/projects/[id]/route")).PATCH;
   const projectsDELETE = (await import("@/app/api/projects/[id]/route")).DELETE;
@@ -280,7 +281,7 @@ async function main() {
     console.log("\n=== Picker endpoints used by the UI ===\n");
     currentSession = { user: { id: owner.id, role: Role.USER, customRoleId: null } };
     const departmentsListRes = (await import("@/app/api/departments/route")).GET;
-    const deptListRes = await departmentsListRes();
+    const deptListRes = await departmentsListRes(new NextRequest("http://localhost/api/departments"));
     const deptList = await deptListRes.json();
     check("GET /api/departments includes the active audience Department", deptList.some((d: any) => d.id === audienceDept.id));
     check("...and EXCLUDES the inactive one", !deptList.some((d: any) => d.id === inactiveDept.id));

@@ -9,7 +9,6 @@ import { CheckSquare, Plus } from "lucide-react";
 import { ActivityList, type SerializedActivity } from "@/components/activities/activity-list";
 import { ActivityListLiveRefresh } from "@/components/activities/activity-list-live-refresh";
 import { ViewToggle } from "@/components/ui/view-toggle";
-import { getProgressConfigsForDepartments, resolveProgressPercentOrNull } from "@/lib/activities/activity-progress";
 import { getActivityTerminalConfigsForDepartments, resolveActivityTerminal } from "@/lib/status-terminal";
 import { getActivityStatusDisplayConfigsForDepartments, resolveActivityStatusDisplay } from "@/lib/services/activity-status-config";
 import { isActivityOverdue } from "@/lib/overdue";
@@ -54,6 +53,7 @@ export default async function MyActivitiesPage({
     include: {
       project: { select: { id: true, title: true } },
       department: { select: { id: true, name: true } },
+      implementationWorkspaces: { select: { departmentId: true, department: { select: { name: true, isActive: true, company: { select: { name: true } } } } }, orderBy: { department: { name: "asc" } } },
       assignedUsers: { select: { id: true, name: true, email: true, image: true } },
       // Preview-only relations — see app/(main)/activities/page.tsx's
       // identical addition for the full rationale.
@@ -64,7 +64,6 @@ export default async function MyActivitiesPage({
   });
 
   const activityDepartmentIds = activities.map((a) => a.departmentId).filter((id): id is string => !!id);
-  const progressConfigs = await getProgressConfigsForDepartments(activityDepartmentIds);
   const terminalConfigs = await getActivityTerminalConfigsForDepartments(activityDepartmentIds);
   const statusDisplayConfigs = await getActivityStatusDisplayConfigsForDepartments(activityDepartmentIds);
   const now = new Date();
@@ -81,11 +80,12 @@ export default async function MyActivitiesPage({
       isCompleted: a.isCompleted,
       startDate: a.startDate?.toISOString() ?? null,
       dueDate: a.dueDate?.toISOString() ?? null,
-      progress: resolveProgressPercentOrNull(progressConfigs, a.departmentId, a.status),
+      progress: a.progress /* stored historical snapshot — see lib/services/global-lifecycle-config.ts */,
       createdAt: a.createdAt.toISOString(),
       overdue: isActivityOverdue(a.dueDate, resolveActivityTerminal(terminalConfigs, a.departmentId, a.status), now),
       project: a.project,
       department: a.department,
+      implementationWorkspaces: a.implementationWorkspaces,
       assignedUsers: a.assignedUsers.map((u) => ({
         id: u.id,
         name: u.name,

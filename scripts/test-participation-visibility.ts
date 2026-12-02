@@ -17,6 +17,8 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --import tsx scripts/test-participation-visibility.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { Role, AuthProvider, ActivityStatus, DepartmentRole } from "@prisma/client";
 import { createDepartment } from "@/lib/services/department-service";
@@ -59,7 +61,7 @@ async function main() {
   await membershipFixture.create({ data: { userId: eligibleIdle.id, departmentId: dept.id, role: DepartmentRole.AGENT_ASSIGNEE, source: "MANUAL" } });
   await membershipFixture.create({ data: { userId: multi.id, departmentId: dept.id, role: DepartmentRole.AGENT_ASSIGNEE, source: "MANUAL" } });
 
-  const p1 = await prisma.project.create({
+  const p1 = await fixtureCreateProject(prisma, {
     data: {
       title: `PV P1 ${RUN}`, departmentId: dept.id, ownerId: owner.id,
       owners: { connect: [{ id: owner.id }, { id: adminPart.id }] },
@@ -67,15 +69,19 @@ async function main() {
       startDate: day(0), endDate: day(30), expectedStartDate: day(0), expectedFinishDate: day(30),
     },
   });
-  const p2 = await prisma.project.create({ data: { title: `PV P2 ${RUN}`, departmentId: dept.id, ownerId: p2owner.id, owners: { connect: [{ id: p2owner.id }] } } });
+  await attachOwnDepartmentWorkspaces({ projectIds: [p1.id] });
+  const p2 = await fixtureCreateProject(prisma, { data: { title: `PV P2 ${RUN}`, departmentId: dept.id, ownerId: p2owner.id, owners: { connect: [{ id: p2owner.id }] } } });
+  await attachOwnDepartmentWorkspaces({ projectIds: [p2.id] });
   projectIds.push(p1.id, p2.id);
-  const a1 = await prisma.projectActivity.create({
+  const a1 = await fixtureCreateActivity(prisma, {
     data: { title: `PV A1 ${RUN}`, projectId: p1.id, departmentId: dept.id, status: ActivityStatus.IN_PROGRESS, ownerId: actOwner.id,
       startDate: day(1), dueDate: day(5), expectedStartDate: day(2), expectedFinishDate: day(6), assignedUsers: { connect: [{ id: multi.id }] } },
   });
-  const a2 = await prisma.projectActivity.create({
+  await attachOwnDepartmentWorkspaces({ activityIds: [a1.id] });
+  const a2 = await fixtureCreateActivity(prisma, {
     data: { title: `PV A2 ${RUN}`, projectId: p1.id, departmentId: dept.id, status: ActivityStatus.TODO, assignedUsers: { connect: [{ id: multi.id }] } },
   });
+  await attachOwnDepartmentWorkspaces({ activityIds: [a2.id] });
   activityIds.push(a1.id, a2.id);
   const viewerCtx = { userId: viewer.id, role: Role.ADMIN, customRoleId: null };
 

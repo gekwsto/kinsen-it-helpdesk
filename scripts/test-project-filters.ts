@@ -13,6 +13,7 @@
  * Must run with --experimental-test-module-mocks.
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-project-filters.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
@@ -144,12 +145,12 @@ async function main() {
 
     const beforeCreate = new Date();
 
-    const p1 = await prisma.project.create({
+    const p1 = await fixtureCreateProject(prisma, {
       data: { title: `PF Planning Project ${RUN_ID}`, status: ProjectStatus.PLANNING, priority: 1, ownerId: ownerA.id, departmentId: deptA.id, endDate: future },
     });
     projectIds.push(p1.id);
 
-    const p2 = await prisma.project.create({
+    const p2 = await fixtureCreateProject(prisma, {
       data: {
         title: `PF InProgress Project ${RUN_ID}`,
         status: ProjectStatus.IN_PROGRESS,
@@ -163,17 +164,17 @@ async function main() {
     });
     projectIds.push(p2.id);
 
-    const p3 = await prisma.project.create({
+    const p3 = await fixtureCreateProject(prisma, {
       data: { title: `PF Completed Project ${RUN_ID}`, status: ProjectStatus.COMPLETED, priority: 3, ownerId: ownerB.id, departmentId: deptA.id, endDate: past },
     });
     projectIds.push(p3.id);
 
-    const p4 = await prisma.project.create({
+    const p4 = await fixtureCreateProject(prisma, {
       data: { title: `PF Cancelled Project ${RUN_ID}`, status: ProjectStatus.CANCELLED, priority: 2, ownerId: ownerB.id, departmentId: deptA.id },
     });
     projectIds.push(p4.id);
 
-    const p5 = await prisma.project.create({
+    const p5 = await fixtureCreateProject(prisma, {
       data: {
         title: `PF Zephyr Migration ${RUN_ID}`,
         description: `special-search-term-xyz-${RUN_ID}`,
@@ -188,16 +189,16 @@ async function main() {
     const allIds = [p1.id, p2.id, p3.id, p4.id, p5.id];
 
     // p2: one completed activity + one overdue (non-terminal, past due) activity
-    const act1 = await prisma.projectActivity.create({
+    const act1 = await fixtureCreateActivity(prisma, {
       data: { title: `PF Act Completed ${RUN_ID}`, projectId: p2.id, departmentId: deptA.id, status: ActivityStatus.COMPLETED },
     });
     activityIds.push(act1.id);
-    const act2 = await prisma.projectActivity.create({
+    const act2 = await fixtureCreateActivity(prisma, {
       data: { title: `PF Act Overdue ${RUN_ID}`, projectId: p2.id, departmentId: deptA.id, status: ActivityStatus.TODO, dueDate: past },
     });
     activityIds.push(act2.id);
     // p3: one completed activity, not overdue-eligible (terminal itself)
-    const act3 = await prisma.projectActivity.create({
+    const act3 = await fixtureCreateActivity(prisma, {
       data: { title: `PF Act Completed On Terminal Project ${RUN_ID}`, projectId: p3.id, departmentId: deptA.id, status: ActivityStatus.COMPLETED },
     });
     activityIds.push(act3.id);

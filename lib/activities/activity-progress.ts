@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { ActivityStatus } from "@prisma/client";
 import { getDefaultLegacyDepartmentId } from "@/lib/services/department-service";
+import { getGlobalActivityStatusRows, getGlobalActivityPriorityRows, getGlobalProjectStatusRows, globalKeyedMap, GLOBAL_CONFIG_KEY } from "@/lib/services/global-lifecycle-config";
 
 /**
  * There is NO numeric fallback for a missing/disabled progress
@@ -81,18 +82,11 @@ type ProgressConfigMap = Record<string, Partial<Record<ActivityStatus, ProgressC
  * department's configuration instead of immediately failing.
  */
 export async function getProgressConfigsForDepartments(departmentIds: string[]): Promise<ProgressConfigMap> {
-  const legacyId = await getDefaultLegacyDepartmentId();
-  const uniqueIds = Array.from(new Set([...departmentIds, ...(legacyId ? [legacyId] : [])]));
-  const rows = uniqueIds.length > 0
-    ? await prisma.activityProgressConfig.findMany({ where: { departmentId: { in: uniqueIds } } })
-    : [];
-  const result: ProgressConfigMap = {};
-  for (const id of uniqueIds) result[id] = {};
-  for (const row of rows) {
-    result[row.departmentId][row.status] = { progressPercent: row.progressPercent, isEnabled: row.isEnabled, sortOrder: row.sortOrder };
-  }
-  if (legacyId) result[LEGACY_NULL_KEY] = result[legacyId];
-  return result;
+  // GLOBAL configuration (lib/services/global-lifecycle-config.ts) — the
+  // Department ids only shape the returned map; every key holds the same rows.
+  const inner: ProgressConfigMap[string] = {};
+  for (const r of await getGlobalActivityStatusRows()) inner[r.status] = { progressPercent: r.progressPercent, isEnabled: r.isEnabled, sortOrder: r.sortOrder };
+  return globalKeyedMap(departmentIds, LEGACY_NULL_KEY, inner);
 }
 
 /**
@@ -113,7 +107,7 @@ export function resolveProgress(
   departmentId: string | null,
   status: ActivityStatus
 ): ProgressResolution {
-  const row = departmentId ? configMap[departmentId]?.[status] : configMap[LEGACY_NULL_KEY]?.[status];
+  const row = ((departmentId ? configMap[departmentId] : configMap[LEGACY_NULL_KEY]) ?? configMap[GLOBAL_CONFIG_KEY])?.[status];
   if (!row) {
     reportConfigGap(departmentId, status, "missing");
     return { ok: false, departmentId, status, reason: "missing" };
@@ -146,14 +140,9 @@ export function resolveProgressPercentOrNull(
  * departmentId:null -> legacy department fallback as the bulk path.
  */
 export async function getActivityProgressFromStatus(departmentId: string | null, status: ActivityStatus): Promise<number> {
-  const effectiveDepartmentId = departmentId ?? (await getDefaultLegacyDepartmentId());
-  if (!effectiveDepartmentId) {
-    reportConfigGap(departmentId, status, "missing");
-    throw new ActivityProgressConfigurationError(departmentId, status, "missing");
-  }
-  const row = await prisma.activityProgressConfig.findUnique({
-    where: { departmentId_status: { departmentId: effectiveDepartmentId, status } },
-  });
+  // GLOBAL progress mapping; the Department argument is kept for the error
+  // context only (a multi-Workspace Activity has one lifecycle).
+  const row = (await getGlobalActivityStatusRows()).find((r) => r.status === status);
   if (!row) {
     reportConfigGap(departmentId, status, "missing");
     throw new ActivityProgressConfigurationError(departmentId, status, "missing");

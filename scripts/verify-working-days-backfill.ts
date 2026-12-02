@@ -20,6 +20,7 @@
  *
  * Usage: npx tsx scripts/verify-working-days-backfill.ts
  */
+import { fixtureCreateProject } from "./workspace-test-fixture";
 import { execFileSync } from "child_process";
 import fs from "fs/promises";
 import os from "os";
@@ -98,7 +99,7 @@ async function s1() {
     const owner = await db.user.create({ data: { email: `wd-fresh-${RUN}@kinsen.gr` } });
     for (const [s, f] of [["2026-10-01", "2026-10-05"], ["2026-03-02", "2026-03-16"], ["2027-04-01", "2027-06-30"]]) {
       const d = resolveProjectDuration({ start: s, finish: f, override: undefined });
-      await db.project.create({ data: { title: `fresh ${s}`, ownerId: owner.id, startDate: new Date(s), endDate: new Date(f), actualTotalDays: d.value, actualTotalDaysOverridden: d.overridden, expectedStartDate: new Date(s), expectedFinishDate: new Date(f), expectedTotalInitialDays: d.value } });
+      await fixtureCreateProject(db, { data: { title: `fresh ${s}`, ownerId: owner.id, startDate: new Date(s), endDate: new Date(f), actualTotalDays: d.value, actualTotalDaysOverridden: d.overridden, expectedStartDate: new Date(s), expectedFinishDate: new Date(f), expectedTotalInitialDays: d.value } });
     }
     const after = cliJson(url, "report");
     check("Records created through the canonical resolver need NO backfill (0 writes, all ALREADY_WORKING)", after.fieldsToWrite === 0 && after.categoriesByField["Project.actualTotalDays"].ALREADY_WORKING === 3);

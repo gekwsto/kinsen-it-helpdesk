@@ -10,6 +10,10 @@ import { ALL_WORKSPACES_VALUE } from "@/types/department";
 import { createInAppNotification, dispatchCreatedNotification } from "@/lib/notifications/create-notification";
 import { scheduleSetupReminderInTx, cancelSetupReminderInTx } from "@/lib/services/project-request-setup-reminder-service";
 import { APPROVE_PERMISSION_KEY, getEligibleApproverUserIds, hasExplicitProjectRequestGrant } from "@/lib/services/project-request-approver-eligibility-service";
+import { initializeProjectWorkspaces, auditActorFor, WorkspaceRuleError } from "@/lib/services/workspace-assignment-service";
+
+/** A Workspace rule violation during Project Setup (rolls the Setup transaction back). */
+class SetupWorkspaceError extends Error {}
 import { findSqlGeneralUserByUsername, type SqlGeneralUserRecord } from "@/lib/sqlgeneral-api-client";
 import { resolveProjectDuration } from "@/lib/project-duration";
 import { resolveProjectAudienceOrganizationalIds, resolveSystemWideActiveUserIds } from "@/lib/services/project-audience-service";
@@ -330,27 +334,28 @@ export async function resolveIntermediateApproverCandidates(requesterId: string)
 
 export type IntermediateApproverResolution =
   | { ok: true; approverIds: string[]; skipIntermediateStage: boolean; skipReason: IntermediateApprovalSkipReason | null }
-  | { ok: false; reason: "no_approvers_selected" | "invalid_approver" | "unresolved_manager"; detail?: string };
+  | { ok: false; reason: "no_approvers_selected" | "invalid_approver" | "self_approver" | "unresolved_manager"; detail?: string };
 
 /**
- * Server-side re-verification of the requester's own selection — never
- * trusted as-is. Re-derives the candidate pool fresh from
- * resolveIntermediateApproverCandidates (never a stale/client-supplied
- * pool):
- *   - `requesterOptedOut` true (the requester ticked "Skip Intermediate
- *     Approval" — available to every requester, no permission) skips the
- *     ENTIRE stage, including the SQLGeneral identity/manager-chain lookup
- *     (never invoked). Any selectedIds still sent are ignored. Recorded as
- *     REQUESTER_OPTED_OUT.
- *   - "unresolved" fails the WHOLE submission — never silently skips the
- *     stage (the requester may explicitly opt out instead).
- *   - "no_manager" requires an EMPTY selection (a non-empty one here is a
- *     forged/stale submission, rejected as invalid_approver) and signals
- *     the stage should be skipped entirely (unchanged behaviour).
- *   - "has_candidates" requires at least one real candidate id selected
- *     (explicit selection, never auto-selected), and every selected id must
- *     be exactly one of the verified candidates — a single forged/stale id
- *     fails the WHOLE submission, never silently dropped or substituted.
+ * Server-side validation of the requester's Intermediate Approver selection
+ * — never trusted as-is.
+ *
+ * Any ACTIVE application user may be selected, regardless of Company,
+ * Department, Workspace, membership or hierarchy; the verified manager is
+ * only the form's DEFAULT (resolveIntermediateApproverCandidates). Rules:
+ *   - `requesterOptedOut` (Skip Intermediate Approval, every requester)
+ *     skips the stage; any ids still sent are ignored (REQUESTER_OPTED_OUT).
+ *   - A non-empty selection: every id must be an existing, ACTIVE user, the
+ *     requester never approves their own request, no duplicates — a single
+ *     invalid id fails the WHOLE submission (never silently dropped). No
+ *     SQLGeneral lookup is needed for this path.
+ *   - An empty selection keeps the previous manager-based behaviour: a
+ *     verified "no manager" requester skips the stage (NO_MANAGER); a
+ *     requester WITH a verified manager must select someone (or opt out);
+ *     an unverifiable chain fails with the diagnostic.
+ * Selection grants access ONLY to this request and its intermediate
+ * decision (see canViewProjectRequest / decideIntermediateApproval) —
+ * never Department, Project, Activity or Final Approval permissions.
  */
 export async function resolveIntermediateApprovers(
   requesterId: string,
@@ -361,20 +366,22 @@ export async function resolveIntermediateApprovers(
     return { ok: true, approverIds: [], skipIntermediateStage: true, skipReason: "REQUESTER_OPTED_OUT" };
   }
 
+  if (selectedIds.length > 0) {
+    if (new Set(selectedIds).size !== selectedIds.length) return { ok: false, reason: "invalid_approver", detail: "The same approver was selected more than once." };
+    if (selectedIds.includes(requesterId)) return { ok: false, reason: "self_approver" };
+    const active = await prisma.user.count({ where: { id: { in: selectedIds }, isActive: true } });
+    if (active !== selectedIds.length) return { ok: false, reason: "invalid_approver" };
+    return { ok: true, approverIds: selectedIds, skipIntermediateStage: false, skipReason: null };
+  }
+
   const candidateResolution = await resolveIntermediateApproverCandidates(requesterId);
+  if (candidateResolution.status === "no_manager") {
+    return { ok: true, approverIds: [], skipIntermediateStage: true, skipReason: "NO_MANAGER" };
+  }
   if (candidateResolution.status === "unresolved") {
     return { ok: false, reason: "unresolved_manager", detail: candidateResolution.reason };
   }
-  if (candidateResolution.status === "no_manager") {
-    if (selectedIds.length > 0) return { ok: false, reason: "invalid_approver" };
-    return { ok: true, approverIds: [], skipIntermediateStage: true, skipReason: "NO_MANAGER" };
-  }
-  if (selectedIds.length === 0) return { ok: false, reason: "no_approvers_selected" };
-  const eligibleIds = new Set(candidateResolution.candidates.map((u) => u.id));
-  for (const id of selectedIds) {
-    if (!eligibleIds.has(id)) return { ok: false, reason: "invalid_approver" };
-  }
-  return { ok: true, approverIds: selectedIds, skipIntermediateStage: false, skipReason: null };
+  return { ok: false, reason: "no_approvers_selected" };
 }
 
 /** Submission-time notification to every SELECTED intermediate approver — best-effort, called only after the ProjectRequest + ProjectRequestIntermediateApprover rows have actually committed. The final stage's own eligible approvers are deliberately NOT notified yet — see notifyEligibleApproversOfSubmission's new call site in decideIntermediateApproval, fired only once intermediate approval is unanimously complete. */
@@ -745,6 +752,11 @@ export type CreateProjectFromRequestError =
   | { code: "invalid_expense_type" }
   | { code: "invalid_project_status"; reason: ProjectStatusWriteError["code"]; message: string }
   | { code: "invalid_sub_department" }
+  // Multi-Workspace Project Setup.
+  | { code: "invalid_department" }
+  | { code: "workspace_required" }
+  | { code: "forbidden_workspace"; departmentId: string }
+  | { code: "invalid_workspace"; message: string }
   | { code: "invalid_member" }
   | { code: "facilities_fields_not_allowed" }
   | { code: "facilities_quarter_fields_incomplete"; field: "start" | "end" }
@@ -831,10 +843,29 @@ export async function createProjectFromApprovedRequest(
   // (getAccessibleDepartmentSummaries(…, "project.create"): active
   // departments; ADMIN all). The Project Request itself is never modified,
   // and no approval step is repeated.
+  // Multi-Workspace (approved):
+  //  - "Department Belongs to" (departmentId): defaults to the Project
+  //    Request's own Department; may be changed to ANY active Department
+  //    (business ownership is not implementation authority). The Project
+  //    Request, its approvals and obligations are never modified.
+  //  - "Implemented by" (implementationWorkspaces): explicit and REQUIRED
+  //    (never defaulted from the request). EVERY selected Workspace needs
+  //    project.create there — including the request's own Department
+  //    (Decision 2: Project Request approval authority never grants
+  //    implementation authority). Same resolver as the New Project picker
+  //    (getAccessibleDepartmentSummaries(…, "project.create")), so global
+  //    ADMIN / Director semantics are unchanged.
   const destinationDepartmentId = data.departmentId ?? existing.departmentId;
   if (destinationDepartmentId !== existing.departmentId) {
-    const eligible = await getAccessibleDepartmentSummaries(userId, role, "project.create");
-    if (!eligible.some((d) => d.id === destinationDepartmentId)) return { ok: false, error: { code: "forbidden_destination" } };
+    const belongsTo = await prisma.department.findUnique({ where: { id: destinationDepartmentId }, select: { isActive: true } });
+    if (!belongsTo?.isActive) return { ok: false, error: { code: "invalid_department" } };
+  }
+  const requestedWorkspaces = data.implementationWorkspaces ?? [];
+  if (requestedWorkspaces.length === 0) return { ok: false, error: { code: "workspace_required" } };
+  const workspaceIds = requestedWorkspaces.map((w) => w.departmentId);
+  const creatable = new Set((await getAccessibleDepartmentSummaries(userId, role, "project.create")).map((d) => d.id));
+  for (const w of workspaceIds) {
+    if (!creatable.has(w)) return { ok: false, error: { code: "forbidden_workspace", departmentId: w } };
   }
 
   if (existing.project) {
@@ -847,7 +878,9 @@ export async function createProjectFromApprovedRequest(
   // department identity (never display-name matching), same as every
   // other creation path.
   const facilitiesServicesDepartmentId = await getFacilitiesServicesDepartmentId();
-  const isFacilitiesWorkspace = !!facilitiesServicesDepartmentId && destinationDepartmentId === facilitiesServicesDepartmentId;
+  // Facilities-specific fields apply when Facilities Services is an
+  // IMPLEMENTATION Workspace (approved).
+  const isFacilitiesWorkspace = !!facilitiesServicesDepartmentId && workspaceIds.includes(facilitiesServicesDepartmentId);
   if (!isFacilitiesWorkspace && hasFacilitiesFieldsPresent(data as Record<string, unknown>)) {
     return { ok: false, error: { code: "facilities_fields_not_allowed" } };
   }
@@ -921,7 +954,8 @@ export async function createProjectFromApprovedRequest(
 
   if (data.memberIds.length > 0) {
     for (const memberId of data.memberIds) {
-      const assignable = await userHasAssignablePermissionForEntity(memberId, "project", destinationDepartmentId);
+      let assignable = false;
+      for (const w of workspaceIds) if (await userHasAssignablePermissionForEntity(memberId, "project", w)) { assignable = true; break; }
       if (!assignable) return { ok: false, error: { code: "invalid_member" } };
     }
   }
@@ -944,6 +978,7 @@ export async function createProjectFromApprovedRequest(
   let createdProjectId: string | null = null;
   let alreadyExisted = false;
 
+  try {
   await prisma.$transaction(async (tx) => {
     // See this function's own doc comment — serializes every concurrent
     // setup submission for THIS request through one critical section.
@@ -1024,12 +1059,22 @@ export async function createProjectFromApprovedRequest(
       },
       select: { id: true },
     });
+    try {
+      await initializeProjectWorkspaces(tx, { id: project.id, title: data.title }, requestedWorkspaces, await auditActorFor(userId));
+    } catch (err: unknown) {
+      if (err instanceof WorkspaceRuleError) throw new SetupWorkspaceError(err.message);
+      throw err;
+    }
     createdProjectId = project.id;
     // The request now has a real Project — no more reminding needed. A
     // no-op if no reminder exists (e.g. a request that predates this
     // feature). See cancelSetupReminderInTx's own doc comment.
     await cancelSetupReminderInTx(tx, requestId, "project_created", new Date());
   });
+  } catch (err: unknown) {
+    if (err instanceof SetupWorkspaceError) return { ok: false, error: { code: "invalid_workspace", message: err.message } };
+    throw err;
+  }
 
   if (!createdProjectId) {
     // Structural backstop only — the row lock above already makes this

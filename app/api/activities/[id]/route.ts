@@ -1,4 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
+import { canEditActivity, canEditActivityCostDrivers, canAssignActivityUser, canAddActivityWorkspace, canRemoveActivityWorkspace, canEditActivityWorkspaceSubDepartment, canViewActivity, canDeleteActivity, getActivityWorkspaceIds } from "@/lib/services/workspace-authorization-service";
+import { diffActivityWorkspaces, setActivityWorkspaces, linkActivityToProject, auditActorFor, WorkspaceRuleError, lockProject, lockActivity } from "@/lib/services/workspace-assignment-service";
+
+/** Thrown inside the PATCH transaction when a Workspace change isn't authorized (rolls everything back). */
+class WorkspaceAuthorizationError extends Error {}
 import { prisma } from "@/lib/prisma";
 import { requireAuth, hasDepartmentPermission } from "@/lib/permissions";
 import { canActOnEntity, hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
@@ -63,6 +68,11 @@ export async function GET(
         assignedUsers: { select: { id: true, name: true, email: true, image: true } },
         department: { select: { id: true, name: true } },
         businessUnit: { select: { id: true, name: true } },
+        // "Implemented by" — this Activity's own implementation Workspaces.
+        implementationWorkspaces: {
+          select: { departmentId: true, department: { select: { id: true, name: true, isActive: true, company: { select: { name: true } } } }, subDepartment: { select: { id: true, name: true } } },
+          orderBy: { department: { name: "asc" } },
+        },
         owner: { select: { id: true, name: true, email: true, image: true } },
         taskType: { select: { id: true, name: true } },
         taskSubType: { select: { id: true, name: true } },
@@ -74,20 +84,21 @@ export async function GET(
     // hasEffectiveEntityPermission (global grant OR this entity's own department
     // grant) — bare canActOnEntity ignored a global role/custom-role activity.view.
     // Department is the real row's, never the workspace or the client.
-    const canView = await hasEffectiveEntityPermission(session.user.id, session.user.role, session.user.customRoleId, activity.departmentId, "activity.view");
+    // Multi-Workspace: activity.view in the business Department or any of the
+    // Activity's own implementation Workspaces (project visibility never grants it).
+    const viewerRef = { userId: session.user.id, role: session.user.role, customRoleId: session.user.customRoleId };
+    const activityAuthRef = { id: activity.id, departmentId: activity.departmentId, workspaceIds: await getActivityWorkspaceIds(activity.id) };
+    const canView = await canViewActivity(viewerRef, activityAuthRef);
     if (!canView) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
-    // Recomputed fresh against the department's CURRENT config, not just the
-    // last-written stored value — so an admin's later percentage edit shows
-    // up immediately without needing the activity's status to change again.
-    // Never fabricated: a gap resolves to progress:null + progressConfigError,
-    // which the detail view renders as an explicit "Configuration required"
-    // state instead of a fake percentage.
-    const resolution = await tryGetActivityProgressFromStatus(activity.departmentId, activity.status);
-    const progress = resolution.ok ? resolution.percent : null;
-    const progressConfigError = resolution.ok ? null : { reason: resolution.reason };
+    // The STORED progress (historical snapshot from the multi-Workspace
+    // migration, or the global percentage at the last status change) — a
+    // later global configuration edit never silently recalculates it (see
+    // lib/services/global-lifecycle-config.ts).
+    const progress = activity.progress;
+    const progressConfigError = null;
     const statusDisplay = await getActivityStatusDisplay(activity.departmentId, activity.status);
 
     // Lets the Edit Activity client know whether to offer "+ New Project"
@@ -102,7 +113,7 @@ export async function GET(
     // independently re-check activity.edit and are the actual authority;
     // this is only ever a UI hint, shared by both controls since they need
     // the exact same permission.
-    const canEditActivity = await hasEffectiveEntityPermission(session.user.id, session.user.role, session.user.customRoleId, activity.departmentId, "activity.edit");
+    const canEditActivityFlag = await canEditActivity(viewerRef, activityAuthRef);
 
     // Lets the Activity detail client know whether to render the Delete
     // control without a second round-trip — DELETE /api/activities/[id]
@@ -112,7 +123,7 @@ export async function GET(
     // separate, independently-grantable permission (see prisma/seed.ts —
     // DEPARTMENT_ADMIN has both, but they are not implied by each other),
     // so edit access must never be treated as delete access.
-    const canDeleteActivity = await hasEffectiveEntityPermission(session.user.id, session.user.role, session.user.customRoleId, activity.departmentId, "activity.delete");
+    const canDeleteActivityFlag = await canDeleteActivity(viewerRef, activityAuthRef);
 
     // The SAME fallback tryGetActivityProgressFromStatus/getActivityStatusDisplay
     // already applied internally, exposed explicitly — a legacy Activity
@@ -136,7 +147,7 @@ export async function GET(
     // Activity too (naturally €0/€0, since taskSubTypeCost is never set there).
     const { estimatedCost, actualCost } = computeActivityFinancials(activity);
 
-    return NextResponse.json({ ...activity, estimatedCost: estimatedCost.toString(), actualCost: actualCost.toString(), progress, progressConfigError, statusLabel: statusDisplay.label, statusColor: statusDisplay.color, canCreateProjectInDept, canEditActivity, canDeleteActivity, effectiveDepartmentId });
+    return NextResponse.json({ ...activity, estimatedCost: estimatedCost.toString(), actualCost: actualCost.toString(), progress, progressConfigError, statusLabel: statusDisplay.label, statusColor: statusDisplay.color, canCreateProjectInDept, canEditActivity: canEditActivityFlag, canDeleteActivity: canDeleteActivityFlag, effectiveDepartmentId });
   } catch {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
@@ -167,13 +178,33 @@ export async function PATCH(
     });
     if (!existing) return NextResponse.json({ error: "Not found", code: "activity_not_found" }, { status: 404 });
 
-    const canEdit = await hasEffectiveEntityPermission(session.user.id, session.user.role, session.user.customRoleId, existing.departmentId, "activity.edit");
-    if (!canEdit) {
-      return NextResponse.json({ error: "Forbidden", code: "missing_permission" }, { status: 403 });
-    }
 
     const body = await req.json();
     const data = updateActivitySchema.parse(body);
+
+    // Multi-Workspace authorization (workspace-authorization-service):
+    //  - operational fields (title, dates, status, completion/reopening, …):
+    //    activity.edit in the business Department or any of THIS Activity's
+    //    own implementation Workspaces;
+    //  - cost drivers (Task Type / Sub Type, Expected Days override, manual
+    //    estimated cost): activity.edit in one of its implementation Workspaces;
+    //  - assignees / Owner: the caller holds activity.edit in a Workspace where
+    //    the user is activity.assignable;
+    //  - "Implemented by" add / remove / implementation Sub-department:
+    //    authorized per Workspace INSIDE the transaction (current, locked rows).
+    const actorRef = { userId: session.user.id, role: session.user.role, customRoleId: session.user.customRoleId };
+    const currentWorkspaceIds = await getActivityWorkspaceIds(id);
+    const activityRef = { id, departmentId: existing.departmentId, workspaceIds: currentWorkspaceIds };
+    const COST_DRIVER_KEYS = ["taskTypeId", "taskSubTypeId", "expectedDaysOverride", "manualEstimatedCost"] as const;
+    const touched = Object.keys(data).filter((k) => (data as Record<string, unknown>)[k] !== undefined);
+    const operationalKeys = touched.filter((k) => k !== "implementationWorkspaces");
+    if ((operationalKeys.length > 0 || touched.length === 0) && !(await canEditActivity(actorRef, activityRef))) {
+      return NextResponse.json({ error: "Forbidden", code: "missing_permission" }, { status: 403 });
+    }
+    if (touched.some((k) => (COST_DRIVER_KEYS as readonly string[]).includes(k)) && !(await canEditActivityCostDrivers(actorRef, activityRef))) {
+      return NextResponse.json({ error: "Changing cost drivers (task type, expected days, estimated cost) requires activity edit rights in one of the implementing departments.", code: "missing_permission" }, { status: 403 });
+    }
+    const effectiveWorkspaceIds = data.implementationWorkspaces ? data.implementationWorkspaces.map((w) => w.departmentId) : currentWorkspaceIds;
 
     // Same shared check regardless of caller (manual edit form, Project
     // Gantt drag, or Resource Planning drag) — computed from whichever of
@@ -204,6 +235,13 @@ export async function PATCH(
     }
 
     if (data.departmentId !== undefined && data.departmentId !== null && data.departmentId !== existing.departmentId) {
+      // A Project Activity's "Department Belongs to" is its Project's (it
+      // follows a Project business-Department change; or a move to another
+      // Project). Only a standalone Activity's can be changed directly.
+      const stayingInProject = data.projectId === undefined ? !!existing.projectId : !!data.projectId;
+      if (stayingInProject) {
+        return NextResponse.json({ error: "A project activity belongs to its project's department.", code: "invalid_business_department" }, { status: 400 });
+      }
       if (session.user.role !== Role.ADMIN) {
         const targetMembership = await getMembership(session.user.id, data.departmentId);
         const allowed = targetMembership
@@ -227,9 +265,10 @@ export async function PATCH(
       taskTypeId,
       taskSubTypeId,
       manualEstimatedCost,
+      implementationWorkspaces: requestedWorkspaces,
       ...rest
     } = data;
-    const effectiveDepartmentId = data.departmentId !== undefined ? data.departmentId : existing.departmentId;
+    let effectiveDepartmentId = data.departmentId !== undefined ? data.departmentId : existing.departmentId;
 
     // Moving an activity into a different project (or clearing it back to
     // Standalone) — shared by the Activity edit form's Project dropdown and
@@ -257,12 +296,11 @@ export async function PATCH(
         return NextResponse.json({ error: "Project not found", code: "project_not_found" }, { status: 404 });
       }
       targetProjectIsRequestOrigin = targetProject.projectRequestId !== null;
-      if (targetProject.departmentId !== effectiveDepartmentId) {
-        return NextResponse.json(
-          { error: "The selected project belongs to a different department.", code: "invalid_project_scope" },
-          { status: 400 }
-        );
-      }
+      // Moving/linking into a Project: the Activity INHERITS the Project's
+      // business Department; its implementation Workspaces must already be a
+      // subset of the Project's (validated under the Project's lock in
+      // linkActivityToProject — never rewritten).
+      effectiveDepartmentId = targetProject.departmentId;
 
       // Relinking an Activity INTO a request-origin Project must never
       // bypass the same invariant creation enforces — block the relink
@@ -302,10 +340,10 @@ export async function PATCH(
         (await prisma.projectActivity.findUnique({ where: { id }, select: { assignedUsers: { select: { id: true } } } }))?.assignedUsers.map((u) => u.id) ?? []
       );
       for (const userId of Array.from(new Set(assignedUserIds)).filter((u) => !currentAssigneeIds.has(u))) {
-        const assignable = await userHasAssignablePermissionForEntity(userId, "activity", effectiveDepartmentId);
+        const assignable = await canAssignActivityUser(actorRef, effectiveWorkspaceIds, userId);
         if (!assignable) {
           return NextResponse.json(
-            { error: "One or more selected users cannot be assigned to activities in this department.", code: "assignee_not_assignable" },
+            { error: "One or more selected users can't be assigned by you: they must be assignable in an implementing department where you can edit activities.", code: "assignee_not_assignable" },
             { status: 400 }
           );
         }
@@ -318,7 +356,7 @@ export async function PATCH(
     // e.g. after a Project Workspace transfer, or a role change), so the
     // edit form re-sending the unchanged Owner never blocks a save.
     if (ownerId && ownerId !== existing.ownerId) {
-      const ownerAssignable = await userHasAssignablePermissionForEntity(ownerId, "activity", effectiveDepartmentId);
+      const ownerAssignable = await canAssignActivityUser(actorRef, effectiveWorkspaceIds, ownerId);
       if (!ownerAssignable) {
         return NextResponse.json(
           { error: "The selected Owner is not a valid user for Activities in this department.", code: "invalid_owner" },
@@ -443,7 +481,7 @@ export async function PATCH(
 
     // Department changed but no explicit new sub-department was given — the
     // stale one (if any) can no longer be valid, so it's cleared.
-    const departmentChanging = data.departmentId !== undefined && data.departmentId !== existing.departmentId;
+    const departmentChanging = !projectChanged && data.departmentId !== undefined && data.departmentId !== existing.departmentId;
     const clearStaleSubDepartment = departmentChanging && rest.subDepartmentId === undefined;
 
     // Progress is always derived from status (per this department's own
@@ -519,16 +557,59 @@ export async function PATCH(
     const newSequence: number | null | undefined = !projectChanged ? undefined : targetProjectIsRequestOrigin ? undefined : null;
 
     const activity = await prisma.$transaction(async (tx) => {
+      // Multi-Workspace: lock Project row(s) (id order) → Activity row, then
+      // re-authorize against the CURRENT business Department and Workspace
+      // associations (the checks above used a pre-transaction read; a
+      // concurrent change or a permission revoked in between must not slip
+      // through). Same centralized rules.
+      for (const pid of Array.from(new Set([existing.projectId, projectChanged ? data.projectId : null].filter((x): x is string => !!x))).sort()) await lockProject(tx, pid);
+      await lockActivity(tx, id);
+      {
+        const cur = await tx.projectActivity.findUniqueOrThrow({ where: { id }, select: { departmentId: true, ownerId: true, assignedUsers: { select: { id: true } } } });
+        const curWs = (await tx.activityImplementationWorkspace.findMany({ where: { activityId: id }, select: { departmentId: true } })).map((w) => w.departmentId);
+        const curRef = { id, departmentId: cur.departmentId, workspaceIds: curWs };
+        if ((operationalKeys.length > 0 || touched.length === 0) && !(await canEditActivity(actorRef, curRef))) throw new WorkspaceAuthorizationError("Editing this activity requires activity edit rights in the department it belongs to or one of its implementing departments.");
+        if (touched.some((k) => (COST_DRIVER_KEYS as readonly string[]).includes(k)) && !(await canEditActivityCostDrivers(actorRef, curRef))) throw new WorkspaceAuthorizationError("Changing cost drivers requires activity edit rights in one of the implementing departments.");
+        const assignWs = requestedWorkspaces ? requestedWorkspaces.map((w) => w.departmentId) : curWs;
+        const curAssignees = new Set(cur.assignedUsers.map((u) => u.id));
+        for (const uid of Array.from(new Set(assignedUserIds ?? [])).filter((u) => !curAssignees.has(u))) {
+          if (!(await canAssignActivityUser(actorRef, assignWs, uid))) throw new WorkspaceAuthorizationError("One or more selected users can't be assigned by you: they must be assignable in an implementing department where you can edit activities.");
+        }
+        if (ownerId && ownerId !== cur.ownerId && !(await canAssignActivityUser(actorRef, assignWs, ownerId))) throw new WorkspaceAuthorizationError("The selected Owner is not a valid user for Activities in this department.");
+      }
       // The lock + append-position computation happen in the SAME
       // transaction as the write below, so two concurrent moves into the
       // same Project can never land on the same position.
       const appendSequence = projectChanged && targetProjectIsRequestOrigin ? await getAppendSequenceLocked(tx, data.projectId!) : undefined;
+      const actor = await auditActorFor(session.user.id);
+      // Workspace changes first (validated against the CURRENT Project — or
+      // the destination Project's — Workspaces under its row lock).
+      if (requestedWorkspaces) {
+        // Lock order everywhere: Project row(s) (id order) → Activity row.
+        // Then re-read the CURRENT associations and authorize against them —
+        // never the pre-transaction snapshot.
+        for (const pid of Array.from(new Set([existing.projectId, projectChanged ? data.projectId : null].filter((x): x is string => !!x))).sort()) await lockProject(tx, pid);
+        await lockActivity(tx, id);
+        const { diff } = await diffActivityWorkspaces(tx, id, requestedWorkspaces);
+        const lockedWorkspaceIds = (await tx.activityImplementationWorkspace.findMany({ where: { activityId: id }, select: { departmentId: true } })).map((w) => w.departmentId);
+        const lockedRef = { id, departmentId: existing.departmentId, workspaceIds: lockedWorkspaceIds };
+        for (const a of diff.added) if (!(await canAddActivityWorkspace(actorRef, lockedRef, a.departmentId))) throw new WorkspaceAuthorizationError("Adding an implementing department requires activity edit rights and activity creation rights in the added department.");
+        for (const r of diff.removed) if (!(await canRemoveActivityWorkspace(actorRef, lockedRef, r))) throw new WorkspaceAuthorizationError("Removing an implementing department requires activity edit rights in that department.");
+        for (const c of diff.subDepartmentChanged) if (!(await canEditActivityWorkspaceSubDepartment(actorRef, lockedRef, c.departmentId))) throw new WorkspaceAuthorizationError("Changing an implementation sub-department requires activity edit rights in that department.");
+        await setActivityWorkspaces(tx, { id, title: data.title ?? (await tx.projectActivity.findUniqueOrThrow({ where: { id }, select: { title: true } })).title, projectId: projectChanged ? (data.projectId ?? null) : existing.projectId }, requestedWorkspaces, actor);
+      }
+      let linkedBusiness: { departmentId: string | null; subDepartmentId: string | null } | null = null;
+      if (projectChanged && data.projectId) {
+        const title = data.title ?? (await tx.projectActivity.findUniqueOrThrow({ where: { id }, select: { title: true } })).title;
+        linkedBusiness = await linkActivityToProject(tx, { id, title }, data.projectId, rest.subDepartmentId, actor);
+      }
       return tx.projectActivity.update({
         where: { id },
         data: {
           ...rest,
+          ...(linkedBusiness ? { departmentId: linkedBusiness.departmentId, subDepartmentId: linkedBusiness.subDepartmentId } : {}),
           progress: derivedProgress,
-          subDepartmentId: clearStaleSubDepartment ? null : rest.subDepartmentId,
+          ...(linkedBusiness ? {} : { subDepartmentId: clearStaleSubDepartment ? null : rest.subDepartmentId }),
           startDate: startDate ? new Date(startDate) : startDate === null ? null : undefined,
           dueDate: dueDate ? new Date(dueDate) : dueDate === null ? null : undefined,
           isCompleted: effectiveStatus === ActivityStatus.COMPLETED,
@@ -630,6 +711,10 @@ export async function PATCH(
     const { estimatedCost, actualCost } = computeActivityFinancials(activity);
     return NextResponse.json({ ...activity, estimatedCost: estimatedCost.toString(), actualCost: actualCost.toString(), statusLabel: statusDisplay.label, statusColor: statusDisplay.color, projectRollups });
   } catch (error: any) {
+    if (error instanceof WorkspaceAuthorizationError) return NextResponse.json({ error: error.message, code: "forbidden_workspace" }, { status: 403 });
+    if (error instanceof WorkspaceRuleError) {
+      return NextResponse.json({ error: error.message, code: error.code, field: "implementationWorkspaces", details: error.details }, { status: 400 });
+    }
     if (error.name === "ZodError") {
       return NextResponse.json({ error: error.errors }, { status: 422 });
     }
@@ -659,6 +744,7 @@ export async function DELETE(
     // activity.edit and never requiring global Role.ADMIN. canActOnEntity's
     // own canViewAllDepartments(role) bypass keeps a real System Admin's
     // behavior exactly as it was.
+    // Delete: activity.delete in the business Department (approved matrix).
     const canDelete = await hasEffectiveEntityPermission(session.user.id, session.user.role, session.user.customRoleId, activity.departmentId, "activity.delete");
     if (!canDelete) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
@@ -675,6 +761,14 @@ export async function DELETE(
     // create/another delete on the same Project.
     const deletedProjectWasRequestOrigin = activity.projectId ? await isRequestOriginProject(activity.projectId) : false;
     await prisma.$transaction(async (tx) => {
+      // Re-authorized under the locks against the CURRENT business Department.
+      if (activity.projectId) await lockProject(tx, activity.projectId);
+      await lockActivity(tx, id);
+      const current = await tx.projectActivity.findUnique({ where: { id }, select: { departmentId: true } });
+      if (!current) throw new WorkspaceRuleError("activity_not_found", "Activity not found.");
+      if (!(await canDeleteActivity({ userId: session.user.id, role: session.user.role, customRoleId: session.user.customRoleId }, { id, departmentId: current.departmentId, workspaceIds: [] }))) {
+        throw new WorkspaceAuthorizationError("Deleting this activity requires activity delete rights in the department it belongs to.");
+      }
       await tx.projectActivity.delete({ where: { id } });
       if (activity.projectId && deletedProjectWasRequestOrigin) {
         await normalizeProjectSequenceLocked(tx, activity.projectId);
@@ -712,6 +806,8 @@ export async function DELETE(
     if (error.message === "Forbidden") {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
+    if (error instanceof WorkspaceAuthorizationError) return NextResponse.json({ error: error.message, code: "forbidden" }, { status: 403 });
+    if (error instanceof WorkspaceRuleError && error.code === "activity_not_found") return NextResponse.json({ error: "Activity not found" }, { status: 404 });
     return NextResponse.json({ error: "Internal error" }, { status: 500 });
   }
 }

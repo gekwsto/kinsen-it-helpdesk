@@ -20,6 +20,8 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-activity-manual-estimated-cost.ts
  */
+import { fixtureCreateActivity } from "./workspace-test-fixture";
+import { withImplementedBy } from "./workspace-test-fixture";
 import { mock } from "node:test";
 import { prisma } from "@/lib/prisma";
 import { Role, AuthProvider } from "@prisma/client";
@@ -61,7 +63,7 @@ async function main() {
   const jsonReq = (body?: unknown, method = "POST") =>
     new NextRequest("http://localhost/x", { method, headers: { "content-type": "application/json" }, body: body !== undefined ? JSON.stringify(body) : undefined });
 
-  const activitiesPOST = (await import("@/app/api/activities/route")).POST;
+  const activitiesPOST = withImplementedBy("activity", (await import("@/app/api/activities/route")).POST);
   const activitiesPATCH = (await import("@/app/api/activities/[id]/route")).PATCH;
   const activitiesGET = (await import("@/app/api/activities/[id]/route")).GET;
 
@@ -198,7 +200,7 @@ async function main() {
     const act3Get = await act3GetRes.json();
     check("16. GET on the manual-cost-origin Activity (now switched to fixed, snapshot 120) returns a consistent estimatedCost shape (no crash, numeric-or-zero)", act3GetRes.status === 200 && typeof act3Get.estimatedCost === "string");
 
-    const legacyNoSubType = await prisma.projectActivity.create({ data: { title: `${TAG} no subtype`, departmentId: dept.id, createdById: worker.id, taskTypeId: taskType.id } });
+    const legacyNoSubType = await fixtureCreateActivity(prisma, { data: { title: `${TAG} no subtype`, departmentId: dept.id, createdById: worker.id, taskTypeId: taskType.id } });
     activityIds.push(legacyNoSubType.id);
     const legacyGetRes = await activitiesGET(jsonReq(undefined, "GET"), { params: Promise.resolve({ id: legacyNoSubType.id }) });
     const legacyGet = await legacyGetRes.json();

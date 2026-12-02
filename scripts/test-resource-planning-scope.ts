@@ -78,6 +78,8 @@
  * Usage: npx tsx scripts/test-resource-planning-scope.ts
  * Requires a reachable DATABASE_URL — reports clearly and exits if unreachable.
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { Role, DepartmentRole, RoleScope, AuthProvider, MembershipSource, ProjectStatus, ActivityStatus, ActivityPriority } from "@prisma/client";
@@ -215,12 +217,13 @@ async function main() {
     );
 
     console.log("\nSetting up activities: one in the sub-department, one outside it, one with no assignees, one with no dates...\n");
-    project = await prisma.project.create({
+    project = await fixtureCreateProject(prisma, {
       data: { title: `RP Project ${RUN_ID}`, ownerId: managerUser.id, departmentId: deptA.id, status: ProjectStatus.IN_PROGRESS },
     });
+    await attachOwnDepartmentWorkspaces({ projectIds: [project.id] });
 
     const now = new Date();
-    const inSubActivity = await prisma.projectActivity.create({
+    const inSubActivity = await fixtureCreateActivity(prisma, {
       data: {
         title: `In SubDept Activity ${RUN_ID}`,
         projectId: project.id,
@@ -233,9 +236,10 @@ async function main() {
         assignedUsers: { connect: [{ id: agentInSub.id }] },
       },
     });
+    await attachOwnDepartmentWorkspaces({ activityIds: [inSubActivity.id] });
     activityIds.push(inSubActivity.id);
 
-    const outsideSubActivity = await prisma.projectActivity.create({
+    const outsideSubActivity = await fixtureCreateActivity(prisma, {
       data: {
         title: `Outside SubDept Activity ${RUN_ID}`,
         projectId: project.id,
@@ -247,9 +251,10 @@ async function main() {
         assignedUsers: { connect: [{ id: agentOutsideSub.id }] },
       },
     });
+    await attachOwnDepartmentWorkspaces({ activityIds: [outsideSubActivity.id] });
     activityIds.push(outsideSubActivity.id);
 
-    const noAssigneeActivity = await prisma.projectActivity.create({
+    const noAssigneeActivity = await fixtureCreateActivity(prisma, {
       data: {
         title: `No Assignee Activity ${RUN_ID}`,
         projectId: project.id,
@@ -258,9 +263,10 @@ async function main() {
         priority: ActivityPriority.MEDIUM,
       },
     });
+    await attachOwnDepartmentWorkspaces({ activityIds: [noAssigneeActivity.id] });
     activityIds.push(noAssigneeActivity.id);
 
-    const noDatesActivity = await prisma.projectActivity.create({
+    const noDatesActivity = await fixtureCreateActivity(prisma, {
       data: {
         title: `No Dates Activity ${RUN_ID}`,
         projectId: project.id,
@@ -270,6 +276,7 @@ async function main() {
         assignedUsers: { connect: [{ id: agentInSub.id }] },
       },
     });
+    await attachOwnDepartmentWorkspaces({ activityIds: [noDatesActivity.id] });
     activityIds.push(noDatesActivity.id);
 
     console.log("\nTesting getAssignableUsersForActivity + resource/event scoping...\n");
@@ -320,10 +327,11 @@ async function main() {
     check("An activity with both dates set resolves to a real start/end (goes on the timeline)", !!inSubStart && !!inSubEnd);
 
     console.log("\nTesting getResourcePlanningEvents: project filter, status filter, date-range dropping...\n");
-    project2 = await prisma.project.create({
+    project2 = await fixtureCreateProject(prisma, {
       data: { title: `RP Project Two ${RUN_ID}`, ownerId: managerUser.id, departmentId: deptA.id, status: ProjectStatus.IN_PROGRESS },
     });
-    const project2Activity = await prisma.projectActivity.create({
+    await attachOwnDepartmentWorkspaces({ projectIds: [project2.id] });
+    const project2Activity = await fixtureCreateActivity(prisma, {
       data: {
         title: `Project Two Activity ${RUN_ID}`,
         projectId: project2.id,
@@ -335,10 +343,11 @@ async function main() {
         assignedUsers: { connect: [{ id: agentInSub.id }] },
       },
     });
+    await attachOwnDepartmentWorkspaces({ activityIds: [project2Activity.id] });
     activityIds.push(project2Activity.id);
 
     const farFuture = new Date(now.getFullYear() + 1, 0, 1);
-    const outOfRangeActivity = await prisma.projectActivity.create({
+    const outOfRangeActivity = await fixtureCreateActivity(prisma, {
       data: {
         title: `Out Of Range Activity ${RUN_ID}`,
         projectId: project.id,
@@ -350,6 +359,7 @@ async function main() {
         assignedUsers: { connect: [{ id: agentInSub.id }] },
       },
     });
+    await attachOwnDepartmentWorkspaces({ activityIds: [outOfRangeActivity.id] });
     activityIds.push(outOfRangeActivity.id);
 
     const viewRangeStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 3);
@@ -398,7 +408,7 @@ async function main() {
     // inSubActivity — multiple activities colliding on both resource AND
     // date range is exactly the "several activities, same agent, same
     // window" case the one-lane-per-activity render model has to handle.
-    const urgentActivity = await prisma.projectActivity.create({
+    const urgentActivity = await fixtureCreateActivity(prisma, {
       data: {
         title: `Urgent Activity ${RUN_ID}`,
         projectId: project.id,
@@ -411,9 +421,10 @@ async function main() {
         assignedUsers: { connect: [{ id: agentInSub.id }] },
       },
     });
+    await attachOwnDepartmentWorkspaces({ activityIds: [urgentActivity.id] });
     activityIds.push(urgentActivity.id);
 
-    const highActivity = await prisma.projectActivity.create({
+    const highActivity = await fixtureCreateActivity(prisma, {
       data: {
         title: `High Activity ${RUN_ID}`,
         projectId: project.id,
@@ -426,11 +437,12 @@ async function main() {
         assignedUsers: { connect: [{ id: agentInSub.id }] },
       },
     });
+    await attachOwnDepartmentWorkspaces({ activityIds: [highActivity.id] });
     activityIds.push(highActivity.id);
 
     // Standalone — no project at all, matching a real "activity without a
     // project" edge case, not just a project-scoped one.
-    const standaloneActivity = await prisma.projectActivity.create({
+    const standaloneActivity = await fixtureCreateActivity(prisma, {
       data: {
         title: `Standalone Low Activity ${RUN_ID}`,
         projectId: null,
@@ -442,6 +454,7 @@ async function main() {
         assignedUsers: { connect: [{ id: agentInSub.id }] },
       },
     });
+    await attachOwnDepartmentWorkspaces({ activityIds: [standaloneActivity.id] });
     activityIds.push(standaloneActivity.id);
 
     const { events: byPriority } = await getResourcePlanningEvents({
@@ -566,7 +579,7 @@ async function main() {
     unassignableAgent = await prisma.user.create({
       data: { email: `rp-unassignable-${RUN_ID}@kinsen.gr`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true },
     });
-    const orphanAssignedActivity = await prisma.projectActivity.create({
+    const orphanAssignedActivity = await fixtureCreateActivity(prisma, {
       data: {
         title: `Orphan Assigned Activity ${RUN_ID}`,
         projectId: project.id,
@@ -578,6 +591,7 @@ async function main() {
         assignedUsers: { connect: [{ id: unassignableAgent.id }] },
       },
     });
+    await attachOwnDepartmentWorkspaces({ activityIds: [orphanAssignedActivity.id] });
     activityIds.push(orphanAssignedActivity.id);
 
     const { events: eventsWithOrphan, assignedUserIds: assignedUserIdsInScope } = await getResourcePlanningEvents({
@@ -600,7 +614,7 @@ async function main() {
     deptBUser = await prisma.user.create({
       data: { email: `rp-deptb-user-${RUN_ID}@kinsen.gr`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true },
     });
-    const deptBActivity = await prisma.projectActivity.create({
+    const deptBActivity = await fixtureCreateActivity(prisma, {
       data: {
         title: `Dept B Activity ${RUN_ID}`,
         departmentId: deptB.id,
@@ -611,6 +625,7 @@ async function main() {
         assignedUsers: { connect: [{ id: deptBUser.id }] },
       },
     });
+    await attachOwnDepartmentWorkspaces({ activityIds: [deptBActivity.id] });
     activityIds.push(deptBActivity.id);
 
     const { events: deptAEventsAfterDeptBSetup, unscheduled: deptAUnscheduledAfterDeptBSetup } = await getResourcePlanningEvents({

@@ -25,6 +25,8 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-create-edit-forms-responsive.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { chromium, type Page } from "playwright";
 import { prisma } from "@/lib/prisma";
 import { createDepartment } from "@/lib/services/department-service";
@@ -110,14 +112,16 @@ async function main() {
     deptIds.push(dept.id);
     const admin = await prisma.user.findFirstOrThrow({ where: { email: ADMIN_EMAIL }, select: { id: true } });
 
-    const standaloneProject = await prisma.project.create({
+    const standaloneProject = await fixtureCreateProject(prisma, {
       data: { title: `${TAG} Standalone Project`, status: ProjectStatus.PLANNING, priority: 2, ownerId: admin.id, departmentId: dept.id },
     });
+    await attachOwnDepartmentWorkspaces({ projectIds: [standaloneProject.id] });
     projectIds.push(standaloneProject.id);
 
-    const standaloneActivity = await prisma.projectActivity.create({
+    const standaloneActivity = await fixtureCreateActivity(prisma, {
       data: { title: `${TAG} Standalone Activity`, departmentId: dept.id },
     });
+    await attachOwnDepartmentWorkspaces({ activityIds: [standaloneActivity.id] });
     activityIds.push(standaloneActivity.id);
 
     // A real APPROVED, not-yet-set-up Project Request owned by the demo
@@ -190,11 +194,16 @@ async function main() {
     // signed-in user already has an active workspace set).
     await page.getByRole("combobox").first().click();
     await page.getByRole("option").first().click();
+    // Multi-Workspace: "Implemented by" is required and starts empty — pick one implementing Department.
+    await page.locator('[data-testid="project-implemented-by-multiselect"][data-hydrated="true"]').waitFor({ timeout: 30000 });
+    await page.locator("#project-implemented-by").click();
+    await page.getByTestId("workspace-option").first().click();
+    await page.keyboard.press("Escape");
     await Promise.all([
-      page.waitForURL((url) => /\/projects\/[a-zA-Z0-9]+$/.test(url.pathname), { timeout: 15000 }),
+      page.waitForURL((url) => /\/projects\/(?!new$)[a-zA-Z0-9]+$/.test(url.pathname), { timeout: 15000 }),
       page.getByRole("button", { name: "Create Project" }).click(),
     ]);
-    check("1. Project New form still submits and navigates to the real new Project's detail page", /\/projects\/[a-zA-Z0-9]+$/.test(new URL(page.url()).pathname));
+    check("1. Project New form still submits and navigates to the real new Project's detail page", /\/projects\/(?!new$)[a-zA-Z0-9]+$/.test(new URL(page.url()).pathname));
     const projectTitleShown = await page.getByText(projectTitle, { exact: true }).first().waitFor({ state: "visible", timeout: 10000 }).then(() => true).catch(() => false);
     check("2. The new Project detail page shows the EXACT title submitted", projectTitleShown);
     const createdProject = await prisma.project.findFirst({ where: { title: projectTitle }, select: { id: true } });
@@ -206,11 +215,15 @@ async function main() {
     await page.locator("#title").fill(activityTitle);
     await page.locator("#task-type").click();
     await page.getByRole("option").first().click();
+    await page.locator('[data-testid="activity-implemented-by-multiselect"][data-hydrated="true"]').waitFor({ timeout: 30000 });
+    await page.locator("#activity-implemented-by").click();
+    await page.getByTestId("workspace-option").first().click();
+    await page.keyboard.press("Escape");
     await Promise.all([
-      page.waitForURL((url) => /\/activities\/[a-zA-Z0-9]+$/.test(url.pathname), { timeout: 15000 }),
+      page.waitForURL((url) => /\/activities\/(?!new$)[a-zA-Z0-9]+$/.test(url.pathname), { timeout: 15000 }),
       page.getByRole("button", { name: "Create Activity" }).click(),
     ]);
-    check("4. Activity New form still submits and navigates to the real new Activity's detail page", /\/activities\/[a-zA-Z0-9]+$/.test(new URL(page.url()).pathname));
+    check("4. Activity New form still submits and navigates to the real new Activity's detail page", /\/activities\/(?!new$)[a-zA-Z0-9]+$/.test(new URL(page.url()).pathname));
     const activityTitleShown = await page.getByText(activityTitle, { exact: true }).first().waitFor({ state: "visible", timeout: 10000 }).then(() => true).catch(() => false);
     check("5. The new Activity detail page shows the EXACT title submitted", activityTitleShown);
     const createdActivity = await prisma.projectActivity.findFirst({ where: { title: activityTitle }, select: { id: true } });

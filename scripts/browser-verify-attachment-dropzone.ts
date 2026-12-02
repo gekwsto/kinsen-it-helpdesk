@@ -13,6 +13,8 @@
  *
  * Usage: BASE_URL=http://localhost:3000 [SHOT_DIR=…] npx tsx scripts/browser-verify-attachment-dropzone.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { chromium, webkit, type Page, type Browser } from "playwright";
 import { createHash } from "crypto";
@@ -122,9 +124,11 @@ async function main() {
     const user = await prisma.user.create({ data: { email, name: `BV Attach ${RUN_ID}`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true, passwordHash: await bcrypt.hash(PASSWORD, 10) } });
     cleanup.userId = user.id;
     await membershipFixture.create({ data: { userId: user.id, departmentId: dept.id, role: DepartmentRole.VIEWER, customRoleId: role.id, source: MembershipSource.MANUAL, isPrimary: true, isActive: true } });
-    const project = await prisma.project.create({ data: { title: `BV Attach Project ${RUN_ID}`, departmentId: dept.id, ownerId: user.id, owners: { connect: [{ id: user.id }] } } });
+    const project = await fixtureCreateProject(prisma, { data: { title: `BV Attach Project ${RUN_ID}`, departmentId: dept.id, ownerId: user.id, owners: { connect: [{ id: user.id }] } } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [project.id] });
     cleanup.projectIds.push(project.id);
-    const activity = await prisma.projectActivity.create({ data: { title: `BV Attach Activity ${RUN_ID}`, departmentId: dept.id, projectId: project.id, createdById: user.id } });
+    const activity = await fixtureCreateActivity(prisma, { data: { title: `BV Attach Activity ${RUN_ID}`, departmentId: dept.id, projectId: project.id, createdById: user.id } });
+    await attachOwnDepartmentWorkspaces({ activityIds: [activity.id] });
     cleanup.activityIds.push(activity.id);
     // An attachment that existed before this change — must keep working.
     const legacyBytes = Buffer.from("legacy text attachment");
@@ -225,6 +229,12 @@ async function main() {
     check("Dropping an already-staged file again does not duplicate it", (await page.getByRole("button", { name: /^Remove / }).count()) === 3);
     await page.getByRole("button", { name: "Remove spec.pdf" }).click();
     check("Removing a staged file works", (await page.getByRole("button", { name: /^Remove / }).count()) === 2);
+    // Multi-Workspace: "Implemented by" is required and starts empty — pick one implementing Department.
+    await page.locator('[data-testid="project-implemented-by-multiselect"][data-hydrated="true"]').waitFor({ timeout: 30000 });
+    await page.locator("#project-implemented-by").click();
+    await page.getByTestId("workspace-option").first().waitFor({ timeout: 30000 });
+    await page.getByTestId("workspace-option").first().click();
+    await page.keyboard.press("Escape");
     await page.screenshot({ path: `${SHOT_DIR}/04-project-create-staged.png`, fullPage: true });
     await page.getByRole("button", { name: "Create Project" }).click();
     await page.waitForURL((u) => /^\/projects\/[^/]+$/.test(u.pathname) && !u.pathname.endsWith("/new"), { timeout: 60000 });

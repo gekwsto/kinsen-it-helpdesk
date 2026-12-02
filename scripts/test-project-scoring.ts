@@ -13,6 +13,7 @@
  * Must run with --experimental-test-module-mocks.
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-project-scoring.ts
  */
+import { withImplementedBy } from "./workspace-test-fixture";
 import { mock } from "node:test";
 import { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
@@ -67,7 +68,7 @@ async function main() {
   const realNextServer = await import("next/server");
   mock.module("next/server", { namedExports: { ...realNextServer, after: (_cb: () => unknown) => {} } });
 
-  const { POST: postProjects } = await import("@/app/api/projects/route");
+  const postProjects = withImplementedBy("project", (await import("@/app/api/projects/route")).POST);
   const { GET: getProjectRoute, PATCH: patchProjectRoute } = await import("@/app/api/projects/[id]/route");
   const { getFacilitiesImportanceGroupCounts, computeFacilitiesScorePercent } = await import("@/lib/services/project-scoring-service");
   const { getImportanceScoreFraction, formatScorePercent } = await import("@/lib/project-scoring-shared");
@@ -208,7 +209,7 @@ async function main() {
     console.log("\n6d. Recalculation after REASSIGNMENT out of Facilities ===\n");
     const countsBeforeReassign = await getFacilitiesImportanceGroupCounts();
     const reassignRes = await patchProjectRoute(
-      jsonReq(`http://localhost/api/projects/${soloProject.id}`, { departmentId: otherDept.id }, "PATCH"),
+      jsonReq(`http://localhost/api/projects/${soloProject.id}`, { departmentId: otherDept.id, implementationWorkspaces: [{ departmentId: otherDept.id }] }, "PATCH"),
       { params: Promise.resolve({ id: soloProject.id }) }
     );
     check("PATCH reassigning department -> 200", reassignRes.status === 200);

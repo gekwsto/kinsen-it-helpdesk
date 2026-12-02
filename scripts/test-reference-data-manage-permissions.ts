@@ -21,6 +21,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-reference-data-manage-permissions.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
 (globalThis as any).React = React;
@@ -266,7 +267,7 @@ async function main() {
     const referencedExpTypeRes: Response = await expTypesRoute.POST(mkReq("http://localhost/x", { name: `RefData Referenced ExpType ${RUN_ID}` }));
     const referencedExpType = await referencedExpTypeRes.json();
     expTypeIds.push(referencedExpType.id);
-    const project = await prisma.project.create({ data: { title: `RefData Project ${RUN_ID}`, ownerId: userNone.id, departmentId: dept.id, expenseTypeId: referencedExpType.id } });
+    const project = await fixtureCreateProject(prisma, { data: { title: `RefData Project ${RUN_ID}`, ownerId: userNone.id, departmentId: dept.id, expenseTypeId: referencedExpType.id } });
     projectIds.push(project.id);
     const deleteReferencedExpTypeRes: Response = await expTypesIdRoute.DELETE(mkReq("http://localhost/x", undefined, "DELETE"), { params: Promise.resolve({ id: referencedExpType.id }) });
     check("22. Referenced type remains protected (409 item_in_use, not deleted, Project never orphaned)", deleteReferencedExpTypeRes.status === 409);
@@ -305,7 +306,7 @@ async function main() {
     const referencedTaskTypeRes: Response = await taskTypesRoute.POST(mkReq("http://localhost/x", { name: `RefData Referenced TaskType ${RUN_ID}`, cost: 500 }));
     const referencedTaskType = await referencedTaskTypeRes.json();
     taskTypeIds.push(referencedTaskType.id);
-    const activity = await prisma.projectActivity.create({
+    const activity = await fixtureCreateActivity(prisma, {
       data: { title: `RefData Activity ${RUN_ID}`, projectId: project.id, taskSubTypeId: referencedTaskType.id, taskSubTypeCost: 500 },
     });
     activityIds.push(activity.id);

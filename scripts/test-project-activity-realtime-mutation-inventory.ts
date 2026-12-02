@@ -25,6 +25,9 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-project-activity-realtime-mutation-inventory.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
+import { withImplementedBy } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
@@ -168,9 +171,11 @@ async function main() {
   const { ACTIVITY_LIST_CHANGED_CHANNEL } = await import("@/lib/realtime/activity-list-invalidation");
   const { TICKET_LIST_CHANGED_CHANNEL } = await import("@/lib/realtime/ticket-list-invalidation");
   const projectRoute = await import("@/app/api/projects/[id]/route");
-  const projectsRoute = await import("@/app/api/projects/route");
+  const projectsRouteModule = await import("@/app/api/projects/route");
+  const projectsRoute = { ...projectsRouteModule, POST: withImplementedBy("project", projectsRouteModule.POST) };
   const activityRoute = await import("@/app/api/activities/[id]/route");
-  const activitiesRoute = await import("@/app/api/activities/route");
+  const activitiesRouteModule = await import("@/app/api/activities/route");
+  const activitiesRoute = { ...activitiesRouteModule, POST: withImplementedBy("activity", activitiesRouteModule.POST) };
 
   const projectListener = new Client({ connectionString: process.env.DATABASE_URL });
   await projectListener.connect();
@@ -358,7 +363,8 @@ async function main() {
     check("...and Project.progress genuinely reflects the completed activity (100%, one activity, all complete)", rolledUpProject?.progress === 100);
 
     console.log("\n=== 6. Activity REPARENT (reassign to a different project) -> BOTH old and new Project lists, coalesced into ONE Project publish ===\n");
-    const secondProject = await prisma.project.create({ data: { title: `RT Inv Second Project ${RUN_ID}`, departmentId: dept.id, ownerId: admin.id, status: "PLANNING" } });
+    const secondProject = await fixtureCreateProject(prisma, { data: { title: `RT Inv Second Project ${RUN_ID}`, departmentId: dept.id, ownerId: admin.id, status: "PLANNING" } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [secondProject.id] });
     projectIds.push(secondProject.id);
     const projectNotifyCountPromise = countNotifications(projectListener, 1_500);
     const activityNotifyWait = waitForNotification(activityListener, 3_000);
@@ -388,8 +394,10 @@ async function main() {
     check("...the second project's own activity count is now genuinely 0", (await prisma.project.findUnique({ where: { id: secondProject.id }, select: { _count: { select: { activities: true } } } }))?._count.activities === 0);
 
     console.log("\n=== 7 (Project delete, with activities) -> BOTH lists refresh (SetNull disconnect) ===\n");
-    const projectWithActivity = await prisma.project.create({ data: { title: `RT Inv Deletable ${RUN_ID}`, departmentId: dept.id, ownerId: admin.id, status: "PLANNING" } });
-    const activityUnderIt = await prisma.projectActivity.create({ data: { title: `RT Inv Orphan-to-be ${RUN_ID}`, projectId: projectWithActivity.id, departmentId: dept.id, status: ActivityStatus.TODO, priority: ActivityPriority.MEDIUM, createdById: admin.id } });
+    const projectWithActivity = await fixtureCreateProject(prisma, { data: { title: `RT Inv Deletable ${RUN_ID}`, departmentId: dept.id, ownerId: admin.id, status: "PLANNING" } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [projectWithActivity.id] });
+    const activityUnderIt = await fixtureCreateActivity(prisma, { data: { title: `RT Inv Orphan-to-be ${RUN_ID}`, projectId: projectWithActivity.id, departmentId: dept.id, status: ActivityStatus.TODO, priority: ActivityPriority.MEDIUM, createdById: admin.id } });
+    await attachOwnDepartmentWorkspaces({ activityIds: [activityUnderIt.id] });
     activityIds.push(activityUnderIt.id);
     const waitProjDelWithAct = waitForNotification(projectListener, 3_000);
     const waitActDelWithAct = waitForNotification(activityListener, 3_000);
@@ -401,7 +409,8 @@ async function main() {
     check("...the activity genuinely survived (SetNull, not cascade-deleted) and is now projectId: null", orphaned !== null && orphaned.projectId === null);
 
     console.log("\n-- Project delete WITHOUT any linked activities does NOT publish to the Activity channel --\n");
-    const emptyProject = await prisma.project.create({ data: { title: `RT Inv Empty ${RUN_ID}`, departmentId: dept.id, ownerId: admin.id, status: "PLANNING" } });
+    const emptyProject = await fixtureCreateProject(prisma, { data: { title: `RT Inv Empty ${RUN_ID}`, departmentId: dept.id, ownerId: admin.id, status: "PLANNING" } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [emptyProject.id] });
     const waitProjDelEmpty = waitForNotification(projectListener, 3_000);
     const waitActDelEmpty = waitForNotification(activityListener, 1_500);
     const deleteEmptyRes = await projectRoute.DELETE(jsonReq("DELETE"), { params: Promise.resolve({ id: emptyProject.id }) });
@@ -466,9 +475,11 @@ async function main() {
     console.log("\n=== 13. Department-scoped user never sees an out-of-scope entity after a refresh ===\n");
     const otherDept = await createDepartment({ name: `RT Inventory Other ${RUN_ID}`, slug: `rt-inventory-other-${RUN_ID}` });
     deptIds.push(otherDept.id);
-    const otherDeptProject = await prisma.project.create({ data: { title: `RT Inv OutOfScope Project ${RUN_ID}`, departmentId: otherDept.id, ownerId: admin.id, status: "PLANNING" } });
+    const otherDeptProject = await fixtureCreateProject(prisma, { data: { title: `RT Inv OutOfScope Project ${RUN_ID}`, departmentId: otherDept.id, ownerId: admin.id, status: "PLANNING" } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [otherDeptProject.id] });
     projectIds.push(otherDeptProject.id);
-    const otherDeptActivity = await prisma.projectActivity.create({ data: { title: `RT Inv OutOfScope Activity ${RUN_ID}`, departmentId: otherDept.id, status: ActivityStatus.TODO, priority: ActivityPriority.MEDIUM, createdById: admin.id } });
+    const otherDeptActivity = await fixtureCreateActivity(prisma, { data: { title: `RT Inv OutOfScope Activity ${RUN_ID}`, departmentId: otherDept.id, status: ActivityStatus.TODO, priority: ActivityPriority.MEDIUM, createdById: admin.id } });
+    await attachOwnDepartmentWorkspaces({ activityIds: [otherDeptActivity.id] });
     activityIds.push(otherDeptActivity.id);
     const customRole = await prisma.customRole.create({ data: { key: `RT_INV_SCOPED_${RUN_ID}`, name: `RT Inv Scoped ${RUN_ID}`, isBuiltIn: false, scope: "DEPARTMENT" as any, isActive: true } });
     const [projViewPerm, actViewPerm] = await Promise.all([

@@ -26,6 +26,7 @@
  * Must run with --experimental-test-module-mocks.
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-activity-standalone-quick-status.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import { NextRequest } from "next/server";
@@ -140,7 +141,7 @@ async function main() {
 
     // ── 1/2. Standalone Activity has projectId null but a real departmentId ──
     console.log("\n1/2. A standalone Activity (projectId: null) still has a real departmentId ===\n");
-    const standaloneA = await prisma.projectActivity.create({
+    const standaloneA = await fixtureCreateActivity(prisma, {
       data: { title: `${TAG} Standalone A`, departmentId: deptA.id, status: ActivityStatus.TODO, projectId: null },
     });
     activityIds.push(standaloneA.id);
@@ -166,7 +167,8 @@ async function main() {
     // ── 7/8. Selecting another status persists it ──
     console.log("\n7/8. Selecting another status via the quick-status PATCH persists it for a standalone Activity ===\n");
     currentSession = { user: { id: editorUser.id, role: Role.USER, customRoleId: null } };
-    const inProgressConfig = await prisma.activityProgressConfig.findUniqueOrThrow({ where: { departmentId_status: { departmentId: deptA.id, status: ActivityStatus.IN_PROGRESS } } });
+    // Multi-Workspace D1: progress comes from the ONE global mapping.
+    const inProgressConfig = await prisma.globalActivityStatusConfig.findUniqueOrThrow({ where: { status: ActivityStatus.IN_PROGRESS } });
     const patchRes = await patchActivity(jsonReq(`http://localhost/api/activities/${standaloneA.id}`, { status: ActivityStatus.IN_PROGRESS, isCompleted: false }), {
       params: Promise.resolve({ id: standaloneA.id }),
     });
@@ -196,9 +198,9 @@ async function main() {
 
     // ── PROJECT-LINKED comparison: same resolver, same transition mechanism ──
     console.log("\n13/14/15/16/17. A Project-linked Activity uses the SAME resolver and still recalculates the parent Project rollup ===\n");
-    const linkedProject = await prisma.project.create({ data: { title: `${TAG} Linked Project`, departmentId: deptA.id, ownerId: admin.id } });
+    const linkedProject = await fixtureCreateProject(prisma, { data: { title: `${TAG} Linked Project`, departmentId: deptA.id, ownerId: admin.id } });
     projectIds.push(linkedProject.id);
-    const linkedActivity = await prisma.projectActivity.create({
+    const linkedActivity = await fixtureCreateActivity(prisma, {
       data: { title: `${TAG} Linked Activity`, departmentId: deptA.id, projectId: linkedProject.id, status: ActivityStatus.TODO },
     });
     activityIds.push(linkedActivity.id);
@@ -217,15 +219,16 @@ async function main() {
     check("Parent Project rollup DOES recalculate for the linked Activity", rollup === inProgressConfig.progressPercent, `got ${rollup}`);
 
     // ── 18/19/20. Department-scoped, non-leaking configuration ──
-    console.log("\n18/19/20. Standalone Activities in different Departments see only their own configured statuses ===\n");
-    const standaloneB = await prisma.projectActivity.create({
+    console.log("\n18/19/20. Standalone Activities in every Department see the ONE global status list (legacy department rows are history) ===\n");
+    const standaloneB = await fixtureCreateActivity(prisma, {
       data: { title: `${TAG} Standalone B`, departmentId: deptB.id, status: ActivityStatus.TODO, projectId: null },
     });
     activityIds.push(standaloneB.id);
     const deptBStatusesRes = await getDeptActivityStatuses(new NextRequest(`http://localhost/api/departments/${deptB.id}/activity-statuses`), { params: Promise.resolve({ id: deptB.id }) });
     const deptBStatuses: any[] = await deptBStatusesRes.json();
-    check("Department B's standalone Activity does NOT see the disabled BLOCKED status", !deptBStatuses.some((s) => s.status === "BLOCKED"));
-    check("Department A's standalone Activity still sees BLOCKED (no cross-department leakage)", statuses.some((s) => s.status === "BLOCKED"));
+    check("Department B's list equals Department A's — a legacy per-department disable has no runtime effect", deptBStatuses.map((s) => s.status).join(",") === statuses.map((s) => s.status).join(","));
+    const globalEnabledStatuses = (await prisma.globalActivityStatusConfig.findMany({ where: { isEnabled: true } })).map((r) => r.status);
+    check("Both lists contain exactly the globally enabled statuses", statuses.length === globalEnabledStatuses.length && statuses.every((s) => globalEnabledStatuses.includes(s.status)));
 
     // ── 21/22/23. No hardcoded names, stable IDs, configured ordering ──
     console.log("\n21/22/23. No hardcoded status names; stable enum IDs; configured ordering preserved ===\n");

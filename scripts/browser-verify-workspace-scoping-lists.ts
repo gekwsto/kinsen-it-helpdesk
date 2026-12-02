@@ -10,6 +10,8 @@
  *
  * Usage: BASE_URL=http://localhost:3000 node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/browser-verify-workspace-scoping-lists.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { mock } from "node:test";
 import { chromium, type Page } from "playwright";
 import { prisma } from "@/lib/prisma";
@@ -92,12 +94,16 @@ async function main() {
     const ticketB = await prisma.ticket.create({ data: { title: `${TAG} Ticket B`, description: "fixture", requesterId: admin.id, departmentId: deptB.id, statusId: statusB.id } });
     ticketIds.push(ticketA.id, ticketB.id);
 
-    const projectA = await prisma.project.create({ data: { title: `${TAG} Project A`, departmentId: deptA.id, ownerId: admin.id } });
-    const projectB = await prisma.project.create({ data: { title: `${TAG} Project B`, departmentId: deptB.id, ownerId: admin.id } });
+    const projectA = await fixtureCreateProject(prisma, { data: { title: `${TAG} Project A`, departmentId: deptA.id, ownerId: admin.id } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [projectA.id] });
+    const projectB = await fixtureCreateProject(prisma, { data: { title: `${TAG} Project B`, departmentId: deptB.id, ownerId: admin.id } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [projectB.id] });
     projectIds.push(projectA.id, projectB.id);
 
-    const activityA = await prisma.projectActivity.create({ data: { title: `${TAG} Activity A`, departmentId: deptA.id, projectId: projectA.id, createdById: admin.id } });
-    const activityB = await prisma.projectActivity.create({ data: { title: `${TAG} Activity B`, departmentId: deptB.id, projectId: projectB.id, createdById: admin.id } });
+    const activityA = await fixtureCreateActivity(prisma, { data: { title: `${TAG} Activity A`, departmentId: deptA.id, projectId: projectA.id, createdById: admin.id } });
+    await attachOwnDepartmentWorkspaces({ activityIds: [activityA.id] });
+    const activityB = await fixtureCreateActivity(prisma, { data: { title: `${TAG} Activity B`, departmentId: deptB.id, projectId: projectB.id, createdById: admin.id } });
+    await attachOwnDepartmentWorkspaces({ activityIds: [activityB.id] });
     activityIds.push(activityA.id, activityB.id);
 
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });

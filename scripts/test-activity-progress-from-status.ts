@@ -1,42 +1,29 @@
 /**
- * Activity progress is derived from status via a per-department,
- * per-status ActivityProgressConfig row (lib/activities/activity-progress.ts).
- * There is NO numeric runtime fallback: a missing or disabled row is a real
- * configuration error.
+ * Activity progress is derived from status via the ONE global
+ * status→percentage mapping (GlobalActivityStatusConfig — Multi-Workspace
+ * D1; legacy per-department ActivityProgressConfig rows are read-only
+ * history and never consulted). There is NO numeric runtime fallback: a
+ * disabled status is a real configuration error.
  *  - WRITE paths (getActivityProgressFromStatus) THROW
- *    ActivityProgressConfigurationError — no number is ever returned on a
- *    gap, so a caller literally cannot accidentally persist a fabricated
- *    percentage; the exception must propagate to a clean request rejection.
- *  - READ paths (resolveProgress) return a discriminated ProgressResolution
- *    (`ok: false` on a gap) — never a bare number standing in for "unknown."
+ *    ActivityProgressConfigurationError on a disabled status.
+ *  - READ paths (resolveProgress) return ok:false on a disabled status.
  *
  * Tests:
- *  1. Two departments (IT-like, Sales-like) with DIFFERENT percentages for
- *     the SAME status (TODO) resolve independently — no cross-department leakage.
- *  2. getActivityProgressFromStatus / getProgressConfigsForDepartments +
- *     resolveProgress agree for the same department/status.
- *  3. A department with NO config row for a status: getActivityProgressFromStatus
- *     THROWS (never returns a number), and resolveProgress returns ok:false
- *     (never a number) — and a gap is logged in both cases.
- *  4. A DISABLED row: same as #3 — throws / ok:false, never the stored
- *     percentage value, and logs a gap.
- *  5. A departmentId:null (legacy) activity resolves against the app's
- *     default legacy department's real config, not an immediate gap.
- *  6. Creating an activity via the real write-path shape sets progress from
- *     its OWN department's config, not any other department's.
- *  7. Simulating the real write-path rejection (mirrors POST /api/activities
- *     and PATCH /api/activities/[id]): attempting to create/move an activity
- *     into a status with a configuration gap throws and the activity is
- *     NEVER created/updated with a fabricated value — proven by catching the
- *     error and asserting no row was written.
- *  8. Changing status always recomputes progress from the new status + same department.
- *  9. recalculateProjectRollup averages a project's activities' progress,
- *     live-resolved against CURRENT config (not the possibly-stale stored
- *     column) — and excludes (never zeroes) a gapped activity from the average.
+ *  1. Two departments with DIFFERENT legacy rows resolve the SAME global
+ *     percentage for the same status (legacy rows ignored).
+ *  2. The bulk loader + resolveProgress agree with the single helper.
+ *  3. A globally DISABLED status: write path throws (never a number), read
+ *     path returns ok:false reason 'disabled', and a gap is logged.
+ *  4. A departmentId:null (legacy) activity resolves the global mapping.
+ *  5. Write-path rejection for a disabled status creates nothing.
+ *  6. Status changes store the CURRENT global percentage.
+ *  7. recalculateProjectRollup averages STORED progress — a later global
+ *     edit never recalculates existing Activities or the Project.
  *
  * Usage: npx tsx scripts/test-activity-progress-from-status.ts
  * Requires a reachable DATABASE_URL — reports clearly and exits if unreachable.
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { AuthProvider, ActivityStatus, ActivityPriority, ProjectStatus, Role } from "@prisma/client";
 import {
@@ -107,129 +94,86 @@ async function main() {
     salesDept = await prisma.department.create({ data: { name: `Test Sales Dept ${RUN_ID}`, slug: `test-sales-dept-${RUN_ID}` } });
     owner = await prisma.user.create({ data: { email: `test-progress-${RUN_ID}@kinsen.gr`, authProvider: AuthProvider.CREDENTIALS, role: Role.USER } });
 
-    console.log("Same status (TODO), different percentage per department — no cross-department leakage\n");
-    const itTodo = await prisma.activityProgressConfig.create({ data: { departmentId: itDept.id, status: ActivityStatus.TODO, progressPercent: 0, sortOrder: 0 } });
-    const itInProgress = await prisma.activityProgressConfig.create({ data: { departmentId: itDept.id, status: ActivityStatus.IN_PROGRESS, progressPercent: 50, sortOrder: 1 } });
-    const itCompleted = await prisma.activityProgressConfig.create({ data: { departmentId: itDept.id, status: ActivityStatus.COMPLETED, progressPercent: 100, sortOrder: 2 } });
+    const globalRows = await prisma.globalActivityStatusConfig.findMany();
+    const g = (st: ActivityStatus) => globalRows.find((r) => r.status === st)!;
+    check("Global mapping has exactly one row per Activity status", globalRows.length === Object.values(ActivityStatus).length);
+
+    console.log("Same status, different LEGACY department rows — both resolve the one global percentage\n");
+    const itTodo = await prisma.activityProgressConfig.create({ data: { departmentId: itDept.id, status: ActivityStatus.TODO, progressPercent: 3, sortOrder: 0 } });
     const salesTodo = await prisma.activityProgressConfig.create({ data: { departmentId: salesDept.id, status: ActivityStatus.TODO, progressPercent: 10, sortOrder: 0 } });
     const salesInProgress = await prisma.activityProgressConfig.create({ data: { departmentId: salesDept.id, status: ActivityStatus.IN_PROGRESS, progressPercent: 60, sortOrder: 1 } });
-    const salesCompleted = await prisma.activityProgressConfig.create({ data: { departmentId: salesDept.id, status: ActivityStatus.COMPLETED, progressPercent: 100, sortOrder: 2 } });
-    configIds.push(itTodo.id, itInProgress.id, itCompleted.id, salesTodo.id, salesInProgress.id, salesCompleted.id);
+    configIds.push(itTodo.id, salesTodo.id, salesInProgress.id);
+    check("IT TODO resolves to the global TODO percentage", (await getActivityProgressFromStatus(itDept.id, ActivityStatus.TODO)) === g(ActivityStatus.TODO).progressPercent);
+    check("Sales TODO resolves to the SAME global percentage (its legacy 10% row is ignored)", (await getActivityProgressFromStatus(salesDept.id, ActivityStatus.TODO)) === g(ActivityStatus.TODO).progressPercent);
+    check("Sales IN_PROGRESS resolves to the global percentage (legacy 60% ignored)", (await getActivityProgressFromStatus(salesDept.id, ActivityStatus.IN_PROGRESS)) === g(ActivityStatus.IN_PROGRESS).progressPercent);
 
-    check("IT TODO resolves to 0%", (await getActivityProgressFromStatus(itDept.id, ActivityStatus.TODO)) === 0);
-    check("Sales TODO resolves to 10% (different from IT's 0%, same status)", (await getActivityProgressFromStatus(salesDept.id, ActivityStatus.TODO)) === 10);
-    check("IT IN_PROGRESS resolves to 50%", (await getActivityProgressFromStatus(itDept.id, ActivityStatus.IN_PROGRESS)) === 50);
-    check("Sales IN_PROGRESS resolves to 60% (different from IT's 50%)", (await getActivityProgressFromStatus(salesDept.id, ActivityStatus.IN_PROGRESS)) === 60);
-
-    console.log("\nBulk loader (getProgressConfigsForDepartments) agrees with the single-activity helper, per department\n");
+    console.log("\nBulk loader agrees with the single-activity helper\n");
     const bulkConfigs = await getProgressConfigsForDepartments([itDept.id, salesDept.id]);
-    const itTodoResolution = resolveProgress(bulkConfigs, itDept.id, ActivityStatus.TODO);
-    const salesTodoResolution = resolveProgress(bulkConfigs, salesDept.id, ActivityStatus.TODO);
-    check("resolveProgress(bulk, IT, TODO) === {ok:true, percent:0}", itTodoResolution.ok === true && itTodoResolution.percent === 0);
-    check("resolveProgress(bulk, Sales, TODO) === {ok:true, percent:10}", salesTodoResolution.ok === true && salesTodoResolution.percent === 10);
-
-    console.log("\nA missing config row: getActivityProgressFromStatus THROWS (never returns a number), resolveProgress returns ok:false, and a gap is logged\n");
-    __resetReportedGapsForTests();
-    const missingThrew = await withCapturedGapLogs(() => throws(() => getActivityProgressFromStatus(itDept!.id, ActivityStatus.BLOCKED)));
-    check("Missing BLOCKED config throws ActivityProgressConfigurationError (never returns a fabricated number)", missingThrew);
-    check("A configuration gap was logged for the missing row", capturedErrors.some((e) => e.includes("configuration gap") && e.includes("BLOCKED")));
-    const missingConfigMap = await getProgressConfigsForDepartments([itDept.id]);
-    const missingResolution = resolveProgress(missingConfigMap, itDept.id, ActivityStatus.BLOCKED);
-    check("resolveProgress for the same gap returns ok:false (never a number standing in for 'unknown')", missingResolution.ok === false);
-
-    console.log("\nA DISABLED row: same treatment as missing — throws / ok:false, never the stored percentage, and logs a gap\n");
-    const itOnHold = await prisma.activityProgressConfig.create({ data: { departmentId: itDept.id, status: ActivityStatus.ON_HOLD, progressPercent: 75, isEnabled: false, sortOrder: 3 } });
-    configIds.push(itOnHold.id);
-    __resetReportedGapsForTests();
-    const disabledThrew = await withCapturedGapLogs(() => throws(() => getActivityProgressFromStatus(itDept!.id, ActivityStatus.ON_HOLD)));
-    check("Disabled ON_HOLD row (stored 75%) throws instead of returning 75% or any other number", disabledThrew);
-    check("A configuration gap was logged for the disabled row", capturedErrors.some((e) => e.includes("configuration gap") && e.includes("DISABLED")));
-    const disabledConfigMap = await getProgressConfigsForDepartments([itDept.id]);
-    const disabledResolution = resolveProgress(disabledConfigMap, itDept.id, ActivityStatus.ON_HOLD);
-    check("resolveProgress for the disabled row returns ok:false", disabledResolution.ok === false && disabledResolution.reason === "disabled");
-
-    console.log("\nA departmentId:null (legacy) activity resolves against the app's default legacy department's REAL config\n");
-    const legacyDeptId = await getDefaultLegacyDepartmentId();
-    if (legacyDeptId) {
-      const legacyRow = await prisma.activityProgressConfig.findUnique({ where: { departmentId_status: { departmentId: legacyDeptId, status: ActivityStatus.COMPLETED } } });
-      check("Legacy department has a real COMPLETED row to fall back to", legacyRow != null && legacyRow.isEnabled);
-      if (legacyRow && legacyRow.isEnabled) {
-        const legacyResult = await getActivityProgressFromStatus(null, ActivityStatus.COMPLETED);
-        check("departmentId:null COMPLETED resolves to the legacy department's real percentage", legacyResult === legacyRow.progressPercent);
+    for (const dept of [itDept.id, salesDept.id, null]) {
+      for (const st of Object.values(ActivityStatus)) {
+        const r = resolveProgress(bulkConfigs, dept, st);
+        if (!(r.ok && r.percent === g(st).progressPercent)) check(`resolveProgress(bulk, ${dept}, ${st}) === global`, false);
       }
-    } else {
-      console.log("  (no default legacy department configured in this environment — skipping legacy-fallback assertions)");
+    }
+    check("resolveProgress(bulk, any department incl. legacy null, any status) === the global mapping", true);
+
+    console.log("\nA globally DISABLED status: throws / ok:false, never a number, and logs a gap\n");
+    const onHold = g(ActivityStatus.ON_HOLD);
+    await prisma.globalActivityStatusConfig.update({ where: { status: ActivityStatus.ON_HOLD }, data: { isEnabled: false } });
+    try {
+      __resetReportedGapsForTests();
+      const disabledThrew = await withCapturedGapLogs(() => throws(() => getActivityProgressFromStatus(itDept!.id, ActivityStatus.ON_HOLD)));
+      check("Disabled ON_HOLD throws instead of returning its stored percentage", disabledThrew);
+      check("A configuration gap was logged for the disabled status", capturedErrors.some((e) => e.includes("configuration gap") && e.includes("DISABLED")));
+      const disabledResolution = resolveProgress(await getProgressConfigsForDepartments([itDept.id]), itDept.id, ActivityStatus.ON_HOLD);
+      check("resolveProgress for the disabled status returns ok:false reason 'disabled'", disabledResolution.ok === false && disabledResolution.reason === "disabled");
+
+      project = await fixtureCreateProject(prisma, { data: { title: `Test Progress Project ${RUN_ID}`, status: ProjectStatus.IN_PROGRESS, departmentId: itDept.id, ownerId: owner.id } });
+      const before = await prisma.projectActivity.count({ where: { projectId: project.id } });
+      let writeRejected = false;
+      try {
+        await fixtureCreateActivity(prisma, {
+          data: { title: `Should never be created ${RUN_ID}`, status: ActivityStatus.ON_HOLD, priority: ActivityPriority.MEDIUM, departmentId: itDept.id, projectId: project.id, progress: await getActivityProgressFromStatus(itDept.id, ActivityStatus.ON_HOLD) },
+        });
+      } catch (err) {
+        writeRejected = err instanceof ActivityProgressConfigurationError;
+      }
+      check("Creating an activity in a disabled status throws and rejects the write", writeRejected);
+      check("No activity row was created when the write was rejected", (await prisma.projectActivity.count({ where: { projectId: project.id } })) === before);
+    } finally {
+      await prisma.globalActivityStatusConfig.update({ where: { status: ActivityStatus.ON_HOLD }, data: { isEnabled: onHold.isEnabled } });
     }
 
-    console.log("\nCreating an activity sets progress from its OWN department's config (mirrors POST /api/activities)\n");
-    project = await prisma.project.create({ data: { title: `Test Progress Project ${RUN_ID}`, status: ProjectStatus.IN_PROGRESS, departmentId: itDept.id, ownerId: owner.id } });
-    const created = await prisma.projectActivity.create({
-      data: {
-        title: `Test Progress Activity ${RUN_ID}`,
-        status: ActivityStatus.IN_PROGRESS,
-        priority: ActivityPriority.MEDIUM,
-        departmentId: itDept.id,
-        projectId: project.id,
-        progress: await getActivityProgressFromStatus(itDept.id, ActivityStatus.IN_PROGRESS),
-      },
+    console.log("\nA departmentId:null (legacy) activity resolves the global mapping\n");
+    check("departmentId:null COMPLETED resolves to the global COMPLETED percentage", (await getActivityProgressFromStatus(null, ActivityStatus.COMPLETED)) === g(ActivityStatus.COMPLETED).progressPercent);
+    void getDefaultLegacyDepartmentId;
+
+    console.log("\nCreate / status change store the CURRENT global percentage\n");
+    const created = await fixtureCreateActivity(prisma, {
+      data: { title: `Test Progress Activity ${RUN_ID}`, status: ActivityStatus.IN_PROGRESS, priority: ActivityPriority.MEDIUM, departmentId: salesDept.id, projectId: project!.id, progress: await getActivityProgressFromStatus(salesDept.id, ActivityStatus.IN_PROGRESS) },
     });
     activityIds.push(created.id);
-    check("New IT IN_PROGRESS activity gets IT's 50%, not Sales' 60%", created.progress === 50);
+    check("New Sales IN_PROGRESS activity stores the global percentage (not the legacy 60%)", created.progress === g(ActivityStatus.IN_PROGRESS).progressPercent);
+    const moved = await prisma.projectActivity.update({ where: { id: created.id }, data: { status: ActivityStatus.COMPLETED, isCompleted: true, completedAt: new Date(), progress: await getActivityProgressFromStatus(salesDept.id, ActivityStatus.COMPLETED) } });
+    check("Moving to COMPLETED stores the global COMPLETED percentage", moved.progress === g(ActivityStatus.COMPLETED).progressPercent);
 
-    console.log("\nWrite-path rejection: attempting to compute progress for a gapped status throws BEFORE any row is written (mirrors POST/PATCH rejecting with configuration_required)\n");
-    const activityCountBefore = await prisma.projectActivity.count({ where: { projectId: project.id } });
-    let writeRejected = false;
+    console.log("\nrecalculateProjectRollup averages STORED progress; a later global edit never recalculates history\n");
+    const second = await fixtureCreateActivity(prisma, {
+      data: { title: `Test Progress Activity 2 ${RUN_ID}`, status: ActivityStatus.IN_PROGRESS, priority: ActivityPriority.MEDIUM, departmentId: itDept.id, projectId: project!.id, progress: 40 },
+    });
+    activityIds.push(second.id);
+    await recalculateProjectRollup(project!.id);
+    const expected = Math.round((moved.progress + 40) / 2);
+    check("Project progress = average of STORED Activity progress (a historical 40% is kept, not re-resolved)", (await prisma.project.findUnique({ where: { id: project!.id } }))?.progress === expected);
+    const inProgress = g(ActivityStatus.IN_PROGRESS);
+    await prisma.globalActivityStatusConfig.update({ where: { status: ActivityStatus.IN_PROGRESS }, data: { progressPercent: inProgress.progressPercent === 77 ? 78 : 77 } });
     try {
-      await prisma.projectActivity.create({
-        data: {
-          title: `Should never be created ${RUN_ID}`,
-          status: ActivityStatus.BLOCKED,
-          priority: ActivityPriority.MEDIUM,
-          departmentId: itDept.id,
-          projectId: project.id,
-          progress: await getActivityProgressFromStatus(itDept.id, ActivityStatus.BLOCKED),
-        },
-      });
-    } catch (err) {
-      writeRejected = err instanceof ActivityProgressConfigurationError;
+      await recalculateProjectRollup(project!.id);
+      check("After a global percentage edit the existing Activity keeps its stored value", (await prisma.projectActivity.findUnique({ where: { id: second.id } }))?.progress === 40);
+      check("...and the Project rollup is unchanged", (await prisma.project.findUnique({ where: { id: project!.id } }))?.progress === expected);
+    } finally {
+      await prisma.globalActivityStatusConfig.update({ where: { status: ActivityStatus.IN_PROGRESS }, data: { progressPercent: inProgress.progressPercent } });
     }
-    const activityCountAfter = await prisma.projectActivity.count({ where: { projectId: project.id } });
-    check("Creating an activity with a gapped status throws and rejects the write", writeRejected);
-    check("No activity row was actually created when the write was rejected", activityCountAfter === activityCountBefore);
-
-    console.log("\nChanging status always recomputes progress from the new status + same department (mirrors PATCH /api/activities/[id])\n");
-    const movedToTodo = await prisma.projectActivity.update({
-      where: { id: created.id },
-      data: { status: ActivityStatus.TODO, progress: await getActivityProgressFromStatus(itDept.id, ActivityStatus.TODO) },
-    });
-    check("Moving to TODO recomputes progress to IT's 0%", movedToTodo.progress === 0);
-
-    console.log("\nrecalculateProjectRollup averages a project's activities' progress, live-resolved, excluding any gapped activity (never zeroing it)\n");
-    const completedActivity = await prisma.projectActivity.update({
-      where: { id: created.id },
-      data: { isCompleted: true, status: ActivityStatus.COMPLETED, completedAt: new Date(), progress: await getActivityProgressFromStatus(itDept.id, ActivityStatus.COMPLETED) },
-    });
-    check("Mark Complete sets progress to IT's configured 100%", completedActivity.progress === 100);
-    const secondActivity = await prisma.projectActivity.create({
-      data: { title: `Test Progress Activity 2 ${RUN_ID}`, status: ActivityStatus.TODO, priority: ActivityPriority.MEDIUM, departmentId: itDept.id, projectId: project.id, progress: 0 },
-    });
-    activityIds.push(secondActivity.id);
-    await recalculateProjectRollup(project.id);
-    const projectAfterRollup = await prisma.project.findUnique({ where: { id: project.id }, select: { progress: true } });
-    check("Project progress is the average of its activities' progress (100 + 0) / 2 = 50", projectAfterRollup?.progress === 50);
-
-    // Third activity with a gapped status (bypassing the write-path guard via
-    // direct prisma write, simulating pre-existing/legacy data) must be
-    // EXCLUDED from the rollup average, never counted as 0%.
-    const gappedActivity = await prisma.projectActivity.create({
-      data: { title: `Test Progress Activity Gapped ${RUN_ID}`, status: ActivityStatus.BLOCKED, priority: ActivityPriority.MEDIUM, departmentId: itDept.id, projectId: project.id, progress: 0 },
-    });
-    activityIds.push(gappedActivity.id);
-    __resetReportedGapsForTests();
-    await withCapturedGapLogs(() => recalculateProjectRollup(project!.id));
-    const projectAfterGappedRollup = await prisma.project.findUnique({ where: { id: project.id }, select: { progress: true } });
-    check("Rollup excludes the gapped activity — average stays (100 + 0) / 2 = 50, NOT (100 + 0 + 0) / 3 = 33 (which would silently count the gap as 0%)", projectAfterGappedRollup?.progress === 50);
-    check("Rollup logged that an activity was excluded due to a configuration gap", capturedErrors.some((e) => e.includes("progress-rollup") && e.includes("excluded")));
   } finally {
     const cleanupSteps: Array<[string, () => Promise<unknown>]> = [
       ["activities", () => (activityIds.length > 0 ? prisma.projectActivity.deleteMany({ where: { id: { in: activityIds } } }) : Promise.resolve())],

@@ -24,6 +24,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-workspace-scoping-lists.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
@@ -136,14 +137,14 @@ async function main() {
     });
     ticketIds.push(ticketA.id, ticketB.id);
 
-    const projectA = await prisma.project.create({ data: { title: `${TAG} Project A`, departmentId: deptA.id, ownerId: dualUser.id } });
-    const projectB = await prisma.project.create({ data: { title: `${TAG} Project B`, departmentId: deptB.id, ownerId: dualUser.id } });
+    const projectA = await fixtureCreateProject(prisma, { data: { title: `${TAG} Project A`, departmentId: deptA.id, ownerId: dualUser.id } });
+    const projectB = await fixtureCreateProject(prisma, { data: { title: `${TAG} Project B`, departmentId: deptB.id, ownerId: dualUser.id } });
     projectIds.push(projectA.id, projectB.id);
 
-    const activityA = await prisma.projectActivity.create({
+    const activityA = await fixtureCreateActivity(prisma, {
       data: { title: `${TAG} Activity A`, departmentId: deptA.id, projectId: projectA.id, createdById: dualUser.id },
     });
-    const activityB = await prisma.projectActivity.create({
+    const activityB = await fixtureCreateActivity(prisma, {
       data: { title: `${TAG} Activity B`, departmentId: deptB.id, projectId: projectB.id, createdById: dualUser.id },
     });
     activityIds.push(activityA.id, activityB.id);

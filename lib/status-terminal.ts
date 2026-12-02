@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { ProjectStatus, ActivityStatus } from "@prisma/client";
 import { getDefaultLegacyDepartmentId } from "@/lib/services/department-service";
+import { getGlobalActivityStatusRows, getGlobalActivityPriorityRows, getGlobalProjectStatusRows, globalKeyedMap, GLOBAL_CONFIG_KEY } from "@/lib/services/global-lifecycle-config";
 
 /**
  * Fail-safe value used ONLY when a (departmentId, status) row is genuinely
@@ -65,33 +66,19 @@ type ActivityTerminalMap = Record<string, Partial<Record<ActivityStatus, boolean
  * department's configuration instead of immediately failing safe.
  */
 export async function getProjectTerminalConfigsForDepartments(departmentIds: string[]): Promise<ProjectTerminalMap> {
-  const legacyId = await getDefaultLegacyDepartmentId();
-  const uniqueIds = Array.from(new Set([...departmentIds, ...(legacyId ? [legacyId] : [])]));
-  const rows = uniqueIds.length > 0
-    ? await prisma.projectStatusConfig.findMany({ where: { departmentId: { in: uniqueIds } } })
-    : [];
-  const result: ProjectTerminalMap = {};
-  for (const id of uniqueIds) result[id] = {};
-  for (const row of rows) result[row.departmentId][row.status] = row.isTerminal;
-  if (legacyId) result[LEGACY_NULL_KEY] = result[legacyId];
-  return result;
+  const inner: ProjectTerminalMap[string] = {};
+  for (const r of await getGlobalProjectStatusRows()) inner[r.status] = r.isTerminal;
+  return globalKeyedMap(departmentIds, LEGACY_NULL_KEY, inner);
 }
 
 export async function getActivityTerminalConfigsForDepartments(departmentIds: string[]): Promise<ActivityTerminalMap> {
-  const legacyId = await getDefaultLegacyDepartmentId();
-  const uniqueIds = Array.from(new Set([...departmentIds, ...(legacyId ? [legacyId] : [])]));
-  const rows = uniqueIds.length > 0
-    ? await prisma.activityStatusConfig.findMany({ where: { departmentId: { in: uniqueIds } } })
-    : [];
-  const result: ActivityTerminalMap = {};
-  for (const id of uniqueIds) result[id] = {};
-  for (const row of rows) result[row.departmentId][row.status] = row.isTerminal;
-  if (legacyId) result[LEGACY_NULL_KEY] = result[legacyId];
-  return result;
+  const inner: ActivityTerminalMap[string] = {};
+  for (const r of await getGlobalActivityStatusRows()) inner[r.status] = r.isTerminal;
+  return globalKeyedMap(departmentIds, LEGACY_NULL_KEY, inner);
 }
 
 export function resolveProjectTerminal(configMap: ProjectTerminalMap, departmentId: string | null, status: ProjectStatus): boolean {
-  const value = departmentId ? configMap[departmentId]?.[status] : configMap[LEGACY_NULL_KEY]?.[status];
+  const value = ((departmentId ? configMap[departmentId] : configMap[LEGACY_NULL_KEY]) ?? configMap[GLOBAL_CONFIG_KEY])?.[status];
   if (value === undefined) {
     reportConfigGap("project", departmentId, status);
     return FAILSAFE_TERMINAL_ON_MISSING_CONFIG;
@@ -100,7 +87,7 @@ export function resolveProjectTerminal(configMap: ProjectTerminalMap, department
 }
 
 export function resolveActivityTerminal(configMap: ActivityTerminalMap, departmentId: string | null, status: ActivityStatus): boolean {
-  const value = departmentId ? configMap[departmentId]?.[status] : configMap[LEGACY_NULL_KEY]?.[status];
+  const value = ((departmentId ? configMap[departmentId] : configMap[LEGACY_NULL_KEY]) ?? configMap[GLOBAL_CONFIG_KEY])?.[status];
   if (value === undefined) {
     reportConfigGap("activity", departmentId, status);
     return FAILSAFE_TERMINAL_ON_MISSING_CONFIG;
@@ -110,12 +97,7 @@ export function resolveActivityTerminal(configMap: ActivityTerminalMap, departme
 
 /** Single-department convenience wrapper for call sites with exactly one department in scope (a detail page, a single PATCH) — reads the real row directly rather than paying for the bulk-loader/resolve pair. Same fail-safe/gap-logging behavior as the bulk path, including the departmentId:null -> legacy department fallback. */
 export async function isProjectStatusTerminal(departmentId: string | null, status: ProjectStatus): Promise<boolean> {
-  const effectiveDepartmentId = departmentId ?? (await getDefaultLegacyDepartmentId());
-  if (!effectiveDepartmentId) {
-    reportConfigGap("project", departmentId, status);
-    return FAILSAFE_TERMINAL_ON_MISSING_CONFIG;
-  }
-  const row = await prisma.projectStatusConfig.findUnique({ where: { departmentId_status: { departmentId: effectiveDepartmentId, status } } });
+  const row = (await getGlobalProjectStatusRows()).find((r) => r.status === status);
   if (!row) {
     reportConfigGap("project", departmentId, status);
     return FAILSAFE_TERMINAL_ON_MISSING_CONFIG;
@@ -124,12 +106,7 @@ export async function isProjectStatusTerminal(departmentId: string | null, statu
 }
 
 export async function isActivityStatusTerminal(departmentId: string | null, status: ActivityStatus): Promise<boolean> {
-  const effectiveDepartmentId = departmentId ?? (await getDefaultLegacyDepartmentId());
-  if (!effectiveDepartmentId) {
-    reportConfigGap("activity", departmentId, status);
-    return FAILSAFE_TERMINAL_ON_MISSING_CONFIG;
-  }
-  const row = await prisma.activityStatusConfig.findUnique({ where: { departmentId_status: { departmentId: effectiveDepartmentId, status } } });
+  const row = (await getGlobalActivityStatusRows()).find((r) => r.status === status);
   if (!row) {
     reportConfigGap("activity", departmentId, status);
     return FAILSAFE_TERMINAL_ON_MISSING_CONFIG;

@@ -149,6 +149,7 @@
  * both are explicitly out of scope for import (see this feature's own
  * "Explicit exclusions") and this function has no field for either.
  */
+import { initializeProjectWorkspaces, auditActorFor } from "@/lib/services/workspace-assignment-service";
 import { prisma } from "@/lib/prisma";
 import { resolveProjectStatusWrite } from "@/lib/services/project-status-service";
 import { Prisma, type ProjectStatus } from "@prisma/client";
@@ -195,6 +196,10 @@ export interface CreateHistoricalProjectRequestInput {
   // createProjectFromApprovedRequest enforces ("Department is ALWAYS the
   // request's own").
   departmentId: string;
+  /** Implementation Workspaces; omitted → [departmentId] (historical-record rule, audited). */
+  implementationDepartmentIds?: string[];
+  /** The importing user (audit actor). */
+  importedById?: string | null;
 
   // Historical, informational only — existence-checked, never required to
   // be currently active (a departed/historical person is still a real
@@ -277,6 +282,9 @@ export function computeImportPayloadFingerprint(input: CreateHistoricalProjectRe
     replacesExisting: input.replacesExisting ?? false,
     replacementDescription: input.replacesExisting ? input.replacementDescription ?? null : null,
     departmentId: input.departmentId,
+    // Only when explicitly supplied — keeps fingerprints of earlier imports
+    // (which had no such field) stable, so their re-runs stay idempotent.
+    ...(input.implementationDepartmentIds?.length ? { implementationDepartmentIds: normalizeIdSet(input.implementationDepartmentIds) } : {}),
     requesterId: input.requesterId ?? null,
     requesterDepartmentId: input.requesterDepartmentId ?? null,
     submittedAt: normalizeDate(input.submittedAt),
@@ -302,6 +310,7 @@ export function computeImportPayloadFingerprint(input: CreateHistoricalProjectRe
 
 export type CreateHistoricalProjectRequestError =
   | { code: "invalid_department" }
+  | { code: "invalid_workspace" }
   | { code: "invalid_project_owner" }
   | { code: "invalid_audience" }
   | { code: "invalid_audience_department" }
@@ -349,6 +358,12 @@ export async function createHistoricalProjectRequest(
 
   const department = await prisma.department.findUnique({ where: { id: input.departmentId }, select: { id: true, isActive: true } });
   if (!department || !department.isActive) return { ok: false, error: { code: "invalid_department" } };
+  const implementationDepartmentIds = input.implementationDepartmentIds?.length ? Array.from(new Set(input.implementationDepartmentIds)) : [department.id];
+  const workspaceDefaulted = !input.implementationDepartmentIds?.length;
+  if (!workspaceDefaulted) {
+    const active = await prisma.department.count({ where: { id: { in: implementationDepartmentIds }, isActive: true } });
+    if (active !== implementationDepartmentIds.length) return { ok: false, error: { code: "invalid_workspace" } };
+  }
 
   // System-wide, NEVER Department-scoped — same resolver, same rule
   // createProjectFromApprovedRequest/POST /api/projects already use for
@@ -467,6 +482,16 @@ export async function createHistoricalProjectRequest(
       },
       select: { id: true },
     });
+
+    // Multi-Workspace: same transaction, same service as every other
+    // creation path (validation + WORKSPACES_INITIALIZED audit).
+    await initializeProjectWorkspaces(
+      tx,
+      { id: project.id, title: input.projectTitle ?? input.title },
+      implementationDepartmentIds.map((departmentId) => ({ departmentId })),
+      await auditActorFor(input.importedById ?? null),
+      { metadata: { source: "historical_import", defaultedFromRecordedDepartment: workspaceDefaulted } }
+    );
 
     return { projectRequestId: projectRequest.id, projectId: project.id };
   });

@@ -24,6 +24,8 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-project-gantt-filter-performance.ts
  */
+import { fixtureCreateProject, fixtureCreateManyActivities } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { chromium, type Page } from "playwright";
 import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/prisma";
@@ -48,13 +50,14 @@ async function main() {
   const day = (n: number) => new Date(today.getTime() + n * 86400000);
   const projectIds: string[] = [];
   for (let i = 0; i < P; i++) {
-    const p = await prisma.project.create({
+    const p = await fixtureCreateProject(prisma, {
       // Distinct start dates: the Gantt orders Projects by start date, so the
       // row order (P00 … P39) — and every predicted row offset — is deterministic.
       data: { title: `BVGP P${String(i).padStart(2, "0")} ${RUN}`, departmentId: dept.id, ownerId: admin.id, startDate: day(-45 + i), endDate: day(40), expectedStartDate: day(-45 + i), expectedFinishDate: day(40) },
     });
+    await attachOwnDepartmentWorkspaces({ projectIds: [p.id] });
     projectIds.push(p.id);
-    await prisma.projectActivity.createMany({
+    await fixtureCreateManyActivities(prisma, {
       data: Array.from({ length: A }, (_, j) => ({
         title: `BVGP A${i}.${j} ${RUN}`, projectId: p.id, departmentId: dept.id,
         status: j % 2 ? ActivityStatus.IN_PROGRESS : ActivityStatus.TODO, priority: j % 3 ? ActivityPriority.LOW : ActivityPriority.HIGH,
@@ -62,6 +65,8 @@ async function main() {
       })),
     });
   }
+  // Multi-Workspace: the Gantt is implementation-only — every seeded Activity is implemented by its Department (explicit).
+  await attachOwnDepartmentWorkspaces({ activityIds: (await prisma.projectActivity.findMany({ where: { projectId: { in: projectIds } }, select: { id: true } })).map((a) => a.id) });
   const lastTitle = `BVGP P${String(P - 1).padStart(2, "0")} ${RUN}`;
   // Dependencies: one spanning the whole chart (successor far outside the
   // initial window), one between two rows inside it.

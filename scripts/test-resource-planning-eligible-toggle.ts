@@ -24,6 +24,8 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --import tsx scripts/test-resource-planning-eligible-toggle.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { Role, DepartmentRole, AuthProvider, MembershipSource, ProjectStatus, ActivityStatus } from "@prisma/client";
@@ -72,15 +74,18 @@ async function main() {
       await prisma.subDepartmentMembership.create({ data: { userId: u.id, subDepartmentId: sub.id, departmentId: deptA.id, source: MembershipSource.MANUAL } });
     }
 
-    const project = await prisma.project.create({
+    const project = await fixtureCreateProject(prisma, {
       data: { title: `RPET Project ${RUN}`, departmentId: deptA.id, ownerId: partEligible.id, status: ProjectStatus.IN_PROGRESS },
     });
+    await attachOwnDepartmentWorkspaces({ projectIds: [project.id] });
     projectIds.push(project.id);
     const today = new Date(new Date().toISOString().slice(0, 10) + "T00:00:00.000Z");
-    await prisma.projectActivity.create({
+    const rpetActivity = await fixtureCreateActivity(prisma, {
       data: { title: `RPET Activity ${RUN}`, projectId: project.id, departmentId: deptA.id, subDepartmentId: sub.id, status: ActivityStatus.IN_PROGRESS,
         startDate: today, dueDate: today, assignedUsers: { connect: [{ id: partEligible.id }, { id: orphanParticipant.id }] } },
     });
+    // Implemented by deptA, implementation sub-department = sub (the RP sub-department filter reads the association).
+    await attachOwnDepartmentWorkspaces({ activityIds: [rpetActivity.id] });
 
     const ids = (rs: ResourcePlanningResource[]) => rs.map((r) => r.id);
     const find = (rs: ResourcePlanningResource[], id: string) => rs.filter((r) => r.id === id);

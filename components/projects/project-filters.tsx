@@ -25,6 +25,8 @@ import { PROJECT_PRIORITY_LABEL } from "@/lib/project-priority";
 
 export interface ProjectFilterOptions {
   departments: { id: string; name: string }[];
+  /** "Department" (Belongs to) options — business-department filter, independent of the Workspace filter. */
+  businessDepartments?: { id: string; name: string }[];
   /** Distinct Project.owner across the viewer's authorized (and Department-narrowed) scope — see lib/services/project-query-service.ts's getProjectOwnerOptions. Never the same list as `members`. */
   owners: { id: string; name: string | null }[];
   /** Distinct Project.members across the same scope — see getProjectMemberOptions. */
@@ -62,6 +64,7 @@ export function ProjectFilters({ options }: ProjectFiltersProps) {
       searchParams.get("memberId") ||
       searchParams.get("departmentId") ||
       searchParams.get("subDepartmentId") ||
+      searchParams.get("belongsToDepartmentId") ||
       searchParams.get("startDateAfter") ||
       searchParams.get("startDateBefore") ||
       searchParams.get("dueDateAfter") ||
@@ -148,6 +151,7 @@ export function ProjectFilters({ options }: ProjectFiltersProps) {
     get("memberId"),
     get("departmentId"),
     get("subDepartmentId"),
+    get("belongsToDepartmentId"),
     get("startDateAfter"),
     get("startDateBefore"),
     get("dueDateAfter"),
@@ -315,15 +319,31 @@ export function ProjectFilters({ options }: ProjectFiltersProps) {
               </Select>
             </div>
 
-            {/* Department */}
+            {/* Department (Belongs to) — business ownership, independent of the Workspace filter below */}
             <div className="space-y-1">
-              <Label className="text-xs text-muted-foreground">Department</Label>
-              <Select value={get("departmentId") || "all"} onValueChange={handleDepartmentSelect}>
-                <SelectTrigger className="h-8 text-xs">
+              <Label className="text-xs text-muted-foreground" htmlFor="project-filter-belongs-to">Department</Label>
+              <Select value={get("belongsToDepartmentId") || "all"} onValueChange={(v) => handleSelect("belongsToDepartmentId", v)}>
+                <SelectTrigger className="h-8 text-xs" id="project-filter-belongs-to" data-testid="filter-belongs-to">
                   <SelectValue placeholder="Any department" />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="all">Any department</SelectItem>
+                  {(options.businessDepartments ?? options.departments).map((d) => (
+                    <SelectItem key={d.id} value={d.id}>{d.name}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            {/* Workspace — implementation Workspace (Implemented by) */}
+            <div className="space-y-1">
+              <Label className="text-xs text-muted-foreground" htmlFor="project-filter-workspace">Workspace</Label>
+              <Select value={get("departmentId") || "all"} onValueChange={handleDepartmentSelect}>
+                <SelectTrigger className="h-8 text-xs" id="project-filter-workspace" data-testid="filter-workspace">
+                  <SelectValue placeholder="Any workspace" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">Any workspace</SelectItem>
                   {options.departments.map((d) => (
                     <SelectItem key={d.id} value={d.id}>{d.name}</SelectItem>
                   ))}
@@ -333,7 +353,7 @@ export function ProjectFilters({ options }: ProjectFiltersProps) {
 
             {selectedDepartmentId && subDepartments.length > 0 && (
               <div className="space-y-1">
-                <Label className="text-xs text-muted-foreground">Sub-Department</Label>
+                <Label className="text-xs text-muted-foreground">Workspace Sub-Department</Label>
                 <Select value={get("subDepartmentId") || "all"} onValueChange={(v) => handleSelect("subDepartmentId", v)}>
                   <SelectTrigger className="h-8 text-xs">
                     <SelectValue placeholder="Any sub-department" />

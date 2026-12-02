@@ -31,6 +31,7 @@
  * Must run with --experimental-test-module-mocks.
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-activity-quick-status.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import { NextRequest } from "next/server";
@@ -140,7 +141,11 @@ async function main() {
     currentSession = { user: { id: admin.id, role: Role.ADMIN, customRoleId: null } };
 
     // ── 22/25. Department-scoped, ordered status lists never leak across departments ──
-    console.log("\n22/25. Disabling a status in Department A does not affect Department B; ordering follows configured sortOrder ===\n");
+    // Multi-Workspace D1: Activity statuses are ONE global configuration. The
+    // per-department edits below now touch read-only HISTORY rows only and
+    // must change NOTHING at runtime — both departments return the identical
+    // global list.
+    console.log("\n22/25. Legacy department edits never change runtime; every department gets the one global, ordered list ===\n");
     await prisma.activityStatusConfig.update({ where: { departmentId_status: { departmentId: deptA.id, status: ActivityStatus.BLOCKED } }, data: { isEnabled: false } });
     // Swap sortOrder of TODO and IN_PROGRESS in Department A only, so its
     // list order visibly differs from Department B's (still-default) order —
@@ -155,26 +160,27 @@ async function main() {
 
     const deptAStatusesRes = await getDeptActivityStatuses(new NextRequest(`http://localhost/api/departments/${deptA.id}/activity-statuses`), { params: Promise.resolve({ id: deptA.id }) });
     const deptAStatuses: any[] = await deptAStatusesRes.json();
-    check("Department A's list excludes the disabled BLOCKED status", !deptAStatuses.some((s) => s.status === "BLOCKED"));
-    check("Department A's list is ordered by its OWN configured sortOrder (IN_PROGRESS now before TODO)", deptAStatuses.findIndex((s) => s.status === "IN_PROGRESS") < deptAStatuses.findIndex((s) => s.status === "TODO"));
+    const globalEnabled = (await prisma.globalActivityStatusConfig.findMany({ where: { isEnabled: true }, orderBy: { sortOrder: "asc" } })).map((r) => r.status);
+    check("Department A's list is exactly the global enabled list (its legacy BLOCKED disable has no runtime effect)", deptAStatuses.map((s) => s.status).join(",") === globalEnabled.join(","), JSON.stringify(deptAStatuses.map((s) => s.status)) as any);
+    check("Department A's ordering follows the GLOBAL sortOrder (legacy TODO/IN_PROGRESS swap ignored)", deptAStatuses.findIndex((s) => s.status === "TODO") < deptAStatuses.findIndex((s) => s.status === "IN_PROGRESS"));
 
     const deptBStatusesRes = await getDeptActivityStatuses(new NextRequest(`http://localhost/api/departments/${deptB.id}/activity-statuses`), { params: Promise.resolve({ id: deptB.id }) });
     const deptBStatuses: any[] = await deptBStatusesRes.json();
-    check("Department B (untouched) still includes BLOCKED — the disable did not leak across departments", deptBStatuses.some((s) => s.status === "BLOCKED"));
+    check("Department B returns the identical global list", deptBStatuses.map((s) => s.status).join(",") === deptAStatuses.map((s) => s.status).join(","));
     check("Department B's ordering is unaffected (TODO still before IN_PROGRESS, its own default order)", deptBStatuses.findIndex((s) => s.status === "TODO") < deptBStatuses.findIndex((s) => s.status === "IN_PROGRESS"));
 
     // ── Fixtures: a Project with two activities in Department A ──
-    const project = await prisma.project.create({
+    const project = await fixtureCreateProject(prisma, {
       data: { title: `${TAG} Project`, departmentId: deptA.id, ownerId: admin.id },
     });
     projectIds.push(project.id);
 
-    const siblingActivity = await prisma.projectActivity.create({
+    const siblingActivity = await fixtureCreateActivity(prisma, {
       data: { title: `${TAG} Sibling Activity`, departmentId: deptA.id, projectId: project.id, status: ActivityStatus.COMPLETED, progress: 100, isCompleted: true, completedAt: new Date() },
     });
     activityIds.push(siblingActivity.id);
 
-    const activity = await prisma.projectActivity.create({
+    const activity = await fixtureCreateActivity(prisma, {
       data: { title: `${TAG} Activity`, departmentId: deptA.id, projectId: project.id, status: ActivityStatus.TODO },
     });
     activityIds.push(activity.id);
@@ -204,7 +210,7 @@ async function main() {
     // A second, independent activity completed via the OLD mechanism's own
     // literal PATCH body (components/activities/toggle-activity-complete.ts
     // sends exactly {isCompleted:true, status:"COMPLETED"}) — the baseline.
-    const legacyMarkedActivity = await prisma.projectActivity.create({
+    const legacyMarkedActivity = await fixtureCreateActivity(prisma, {
       data: { title: `${TAG} Legacy-marked Activity`, departmentId: deptA.id, status: ActivityStatus.TODO },
     });
     activityIds.push(legacyMarkedActivity.id);

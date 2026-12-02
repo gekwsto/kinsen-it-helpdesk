@@ -30,6 +30,7 @@
  * Must run with --experimental-test-module-mocks (Node 24).
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-note-mentions.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { mock } from "node:test";
 import fs from "fs/promises";
 import path from "path";
@@ -279,9 +280,9 @@ async function main() {
     const inactiveEligible = await makeUser("Konstantinos-Inactive", noopGlobal.id, false);
     await grantManualMembership(inactiveEligible.id, deptA.id, { customRoleId: viewerRole.id });
 
-    const project = await prisma.project.create({ data: { title: `Mention Project ${RUN_ID}`, departmentId: deptA.id, ownerId: author.id } });
+    const project = await fixtureCreateProject(prisma, { data: { title: `Mention Project ${RUN_ID}`, departmentId: deptA.id, ownerId: author.id } });
     projectIds.push(project.id);
-    const activity = await prisma.projectActivity.create({ data: { title: `Mention Activity ${RUN_ID}`, departmentId: deptA.id } });
+    const activity = await fixtureCreateActivity(prisma, { data: { title: `Mention Activity ${RUN_ID}`, departmentId: deptA.id } });
     activityIds.push(activity.id);
     const defaultStatus = await prisma.ticketStatus.findFirst({ where: { isDefault: true } });
     if (!defaultStatus) throw new Error("No default TicketStatus seeded — cannot create a test ticket.");

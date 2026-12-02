@@ -14,6 +14,8 @@
  * Must run with --experimental-test-module-mocks.
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-dashboard-project-cards.ts
  */
+import { fixtureCreateProject } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
 (globalThis as any).React = React;
@@ -105,10 +107,14 @@ async function main() {
 
     // p1: active, not overdue. p2: active, overdue. p3: completed (terminal
     // -> never overdue despite a past date). p4: completed (terminal, no date).
-    const p1 = await prisma.project.create({ data: { title: `Dash Card P1 ${RUN_ID}`, status: ProjectStatus.PLANNING, ownerId: owner.id, departmentId: dept.id, endDate: future } });
-    const p2 = await prisma.project.create({ data: { title: `Dash Card P2 ${RUN_ID}`, status: ProjectStatus.IN_PROGRESS, ownerId: owner.id, departmentId: dept.id, endDate: past } });
-    const p3 = await prisma.project.create({ data: { title: `Dash Card P3 ${RUN_ID}`, status: ProjectStatus.COMPLETED, ownerId: owner.id, departmentId: dept.id, endDate: past } });
-    const p4 = await prisma.project.create({ data: { title: `Dash Card P4 ${RUN_ID}`, status: ProjectStatus.CANCELLED, ownerId: owner.id, departmentId: dept.id } });
+    const p1 = await fixtureCreateProject(prisma, { data: { title: `Dash Card P1 ${RUN_ID}`, status: ProjectStatus.PLANNING, ownerId: owner.id, departmentId: dept.id, endDate: future } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [p1.id] });
+    const p2 = await fixtureCreateProject(prisma, { data: { title: `Dash Card P2 ${RUN_ID}`, status: ProjectStatus.IN_PROGRESS, ownerId: owner.id, departmentId: dept.id, endDate: past } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [p2.id] });
+    const p3 = await fixtureCreateProject(prisma, { data: { title: `Dash Card P3 ${RUN_ID}`, status: ProjectStatus.COMPLETED, ownerId: owner.id, departmentId: dept.id, endDate: past } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [p3.id] });
+    const p4 = await fixtureCreateProject(prisma, { data: { title: `Dash Card P4 ${RUN_ID}`, status: ProjectStatus.CANCELLED, ownerId: owner.id, departmentId: dept.id } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [p4.id] });
     projectIds.push(p1.id, p2.id, p3.id, p4.id);
 
     currentSession = { user: { id: owner.id, role: Role.ADMIN, customRoleId: null } };

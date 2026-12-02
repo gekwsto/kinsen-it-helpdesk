@@ -207,7 +207,20 @@ function projectDurationOverrideSchema(label: string) {
     .optional();
 }
 
+// ─── Multi-Workspace: "Implemented by" ───────────────────────────────────────
+// One or more implementing Departments (implementation Workspaces), each
+// with an optional implementation Sub-department within that Department.
+// Explicit, de-duplicated, >= 1 — validated again (active Departments,
+// Sub-department ownership, subset of the parent Project's) in
+// lib/services/workspace-assignment-service.ts.
+export const implementationWorkspacesSchema = z
+  .array(z.object({ departmentId: z.string().trim().min(1), subDepartmentId: z.string().trim().min(1).nullable().optional() }))
+  .min(1, "Select at least one implementing department.")
+  .refine((rows) => new Set(rows.map((r) => r.departmentId)).size === rows.length, "The same department was selected more than once.");
+
 export const createProjectSchema = z.object({
+  /** "Implemented by" — required for every new Project (route-enforced); optional on update (omit = unchanged). */
+  implementationWorkspaces: implementationWorkspacesSchema.optional(),
   title: z.string().min(3, "Title must be at least 3 characters").max(200),
   description: z.string().optional(),
   // Canonical lifecycle state (legacy enum callers) and/or the configured
@@ -317,12 +330,13 @@ function moneyAmountSchema(label: string) {
 export const createProjectFromRequestSchema = createProjectSchema
   .omit({ departmentId: true })
   .extend({
-    // Destination Workspace for the new Project — optional; omitted means
-    // the Project Request's own department (the previous, unchanged
-    // behaviour). Lets the person completing setup correct a request
-    // submitted under the wrong department. Authorized server-side in
-    // createProjectFromApprovedRequest; the Project Request itself (its
-    // department, approvals, requester) is never modified.
+    // "Department Belongs to" for the new Project — optional; omitted means
+    // the Project Request's own Department (the default shown in the form).
+    // Any active Department (approved); changing it never touches the
+    // Project Request, its approvals or obligations. Implementation
+    // Workspaces ("Implemented by") are separate and REQUIRED — see
+    // implementationWorkspaces (createProjectSchema) and
+    // createProjectFromApprovedRequest.
     departmentId: z.string().trim().min(1).optional(),
     // The approver's own explicit choice of who should own the new
     // Project — one or more, re-verified server-side (every id must be a
@@ -457,6 +471,12 @@ export const createHistoricalProjectRequestSchema = z.object({
   externalSourceId: z.string().trim().min(1, "External source id is required"),
 
   departmentId: z.string().trim().min(1, "Department is required"),
+  // Multi-Workspace: the historical Project's implementation Workspaces.
+  // Explicit when known; omitted → the record is implemented by its own
+  // recorded Department (the same documented rule the multi-workspace
+  // migration applied to every historical record), audited as such.
+  implementationDepartmentIds: z.array(z.string().trim().min(1)).min(1).optional()
+    .refine((ids) => !ids || new Set(ids).size === ids.length, "Each implementing department can be selected only once."),
 
   // All optional/nullable — set ONLY when the source data genuinely
   // supports them. `null` and omission are both "unknown", never a
@@ -616,6 +636,8 @@ export type ReorderActivitiesInput = z.infer<typeof reorderActivitiesSchema>;
 // ─── Activity Schemas ──────────────────────────────────────────────────────────
 
 export const createActivitySchema = z.object({
+  /** "Implemented by" — required for every new Activity (route-enforced); optional on update (omit = unchanged). */
+  implementationWorkspaces: implementationWorkspacesSchema.optional(),
   title: z.string().min(3, "Title must be at least 3 characters").max(200),
   description: z.string().optional(),
   // Nullable (not just optional) so an update can explicitly clear it back
@@ -1173,7 +1195,9 @@ function optionalTrimmedText(max: number, min?: { length: number; message: strin
 export const createProjectRequestSchema = z
   .object({
     title: z.string().trim().min(3, "Title must be at least 3 characters").max(200),
-    description: z.string().trim().min(10, "Description must be at least 10 characters").max(5000),
+    // OPTIONAL (like Team concerned / Expected benefits): omitted, null, empty
+    // or whitespace-only → null; a populated value keeps its length rules.
+    description: optionalTrimmedText(5000, { length: 10, message: "Description must be at least 10 characters" }),
     // Reuses Project's own 1(Low)/2(Medium)/3(High) Int scale — see
     // lib/project-priority.ts. Never a second/independent importance mapping.
     importance: z.number().int().min(1).max(3),
@@ -1207,17 +1231,10 @@ export const createProjectRequestSchema = z
     // memberships; existence + active re-checked server-side
     // (resolveProjectRequestDestinationDepartment).
     departmentId: z.string({ required_error: "Select the department this request is for" }).trim().min(1, "Select the department this request is for"),
-    // The requester's OWN explicit choice among their verified SQLGeneral
-    // direct manager(s) — NOT a free pick among permission-holders any
-    // more. Whether this must be non-empty depends on the requester's own
-    // verified manager status, which only the server can determine (see
-    // resolveIntermediateApproverCandidates/resolveIntermediateApprovers in
-    // lib/services/project-request-service.ts) — a requester with a
-    // verified manager must select them (enforced server-side, never here,
-    // since this schema has no requester context); a requester with a
-    // verified "no manager" must submit an empty array (also enforced
-    // server-side). A forged/stale id here is always rejected, never
-    // silently accepted.
+    // Intermediate Approver(s): ANY active application user (any Company /
+    // Department / Workspace) except the requester — the verified manager is
+    // only the UI's default. Existence, activeness and self-approval are
+    // re-checked server-side (resolveIntermediateApprovers).
     intermediateApproverIds: z
       .array(z.string().min(1))
       .refine((ids) => new Set(ids).size === ids.length, "The same approver was selected more than once"),
@@ -1279,7 +1296,9 @@ export const projectRequestAdminActionSchema = z.discriminatedUnion("action", [
     action: z.literal("edit"),
     reason: adminReasonSchema,
     title: z.string().trim().min(3, "Title must be at least 3 characters").max(200),
-    description: z.string().trim().min(10, "Description must be at least 10 characters").max(5000),
+    // OPTIONAL (like Team concerned / Expected benefits): omitted, null, empty
+    // or whitespace-only → null; a populated value keeps its length rules.
+    description: optionalTrimmedText(5000, { length: 10, message: "Description must be at least 10 characters" }),
     importance: z.number().int().min(1).max(3),
     teamConcerned: optionalTrimmedText(200, { length: 2, message: "Team concerned must be at least 2 characters" }),
     expectedBenefits: optionalTrimmedText(5000, { length: 10, message: "Expected benefits must be at least 10 characters" }),

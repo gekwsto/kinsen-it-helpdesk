@@ -27,6 +27,7 @@
  * Must run with --experimental-test-module-mocks.
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-activity-legacy-department-status.ts
  */
+import { fixtureCreateActivity } from "./workspace-test-fixture";
 import { mock } from "node:test";
 import { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
@@ -101,7 +102,7 @@ async function main() {
     currentSession = { user: { id: admin.id, role: Role.ADMIN, customRoleId: null } };
 
     console.log("\n=== Fixture: a legacy Activity (departmentId: null), mirroring real pre-existing rows like mock-act-010 ===\n");
-    const legacyActivity = await prisma.projectActivity.create({
+    const legacyActivity = await fixtureCreateActivity(prisma, {
       data: { title: `${TAG} Legacy Activity`, departmentId: null, projectId: null, status: ActivityStatus.IN_PROGRESS, progress: 50 },
     });
     activityIds.push(legacyActivity.id);

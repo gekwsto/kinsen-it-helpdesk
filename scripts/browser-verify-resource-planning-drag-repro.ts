@@ -15,6 +15,8 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-resource-planning-drag-repro.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { chromium, type Page } from "playwright";
 import { PrismaClient, Role, AuthProvider, DepartmentRole, MembershipSource, ProjectStatus, ActivityStatus, ActivityPriority } from "@prisma/client";
@@ -91,7 +93,7 @@ async function main() {
       ],
     });
 
-    project = await prisma.project.create({
+    project = await fixtureCreateProject(prisma, {
       // The pad agents participate (responsible people): Resource Planning rows
       // are participation-based, and the padding must keep producing rows.
       data: {
@@ -99,6 +101,7 @@ async function main() {
         responsiblePeople: { connect: extraAgentIds.map((id) => ({ id })) },
       },
     });
+    await attachOwnDepartmentWorkspaces({ projectIds: [project.id] });
 
     // Scheduling dates are date-only values stored at UTC midnight, and the
     // board's week is computed on UTC calendar dates. Anchor everything to the
@@ -114,7 +117,7 @@ async function main() {
     const wed = new Date(monday);
     wed.setUTCDate(wed.getUTCDate() + 2);
 
-    const activity1 = await prisma.projectActivity.create({
+    const activity1 = await fixtureCreateActivity(prisma, {
       data: {
         title: `Drag Test Activity 1 (${RUN_ID})`,
         projectId: project.id,
@@ -126,10 +129,11 @@ async function main() {
         assignedUsers: { connect: [{ id: agent1.id }] },
       },
     });
+    await attachOwnDepartmentWorkspaces({ activityIds: [activity1.id] });
     activityIds.push(activity1.id);
 
     const oneDay = new Date(monday);
-    const activity2 = await prisma.projectActivity.create({
+    const activity2 = await fixtureCreateActivity(prisma, {
       data: {
         title: `Drag Test Activity 2 One-Day (${RUN_ID})`,
         projectId: project.id,
@@ -141,6 +145,7 @@ async function main() {
         assignedUsers: { connect: [{ id: agent2.id }] },
       },
     });
+    await attachOwnDepartmentWorkspaces({ activityIds: [activity2.id] });
     activityIds.push(activity2.id);
 
     console.log(`Fixture ready: dept=${dept.id} agent1=${agent1.id} agent2=${agent2.id} activity1=${activity1.id} activity2=${activity2.id}`);

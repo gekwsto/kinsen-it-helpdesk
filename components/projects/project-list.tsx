@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import { WorkspaceBadges, type WorkspaceBadgeItem } from "@/components/shared/workspace-badges";
 import { useSearchParams } from "next/navigation";
 import {
   Table,
@@ -50,6 +51,8 @@ export interface ProjectListItem {
   /** Derived server-side via lib/overdue.ts — never a stored/stale flag. */
   overdue: boolean;
   department: { id: string; name: string } | null;
+  /** "Workspace" column — the Project's implementation Workspaces. */
+  implementationWorkspaces?: WorkspaceBadgeItem[];
   members: { id: string; name: string | null; image: string | null }[];
   _count: { activities: number };
   /** The single canonical primary Owner — always a member of `owners` below. Preview-only field; the list's own rows never rendered it before. */
@@ -127,6 +130,7 @@ export function ProjectList({ projects, defaultView = "grid" }: ProjectListProps
             <TableRow className="bg-muted/50">
               <SortableTableHead sortKey="title">Name</SortableTableHead>
               <SortableTableHead sortKey="department">Department</SortableTableHead>
+              <TableHead>Workspace</TableHead>
               <SortableTableHead sortKey="status">Status</SortableTableHead>
               <SortableTableHead sortKey="priority">Priority</SortableTableHead>
               <SortableTableHead sortKey="startDate">Date range</SortableTableHead>
@@ -147,6 +151,9 @@ export function ProjectList({ projects, defaultView = "grid" }: ProjectListProps
                 </TableCell>
                 <TableCell className="text-sm text-muted-foreground">
                   {project.department?.name ?? "—"}
+                </TableCell>
+                <TableCell className="text-sm">
+                  <WorkspaceBadges workspaces={project.implementationWorkspaces ?? []} />
                 </TableCell>
                 <TableCell>
                   <ProjectStatusBadge status={project.statusDefinition} />
@@ -271,8 +278,9 @@ export function ProjectList({ projects, defaultView = "grid" }: ProjectListProps
               <CardContent className="space-y-3">
                 <div className="flex items-center gap-4 text-xs text-muted-foreground">
                   {project.department && (
-                    <span>{project.department.name}</span>
+                    <span title="Department Belongs to">{project.department.name}</span>
                   )}
+                  <WorkspaceBadges workspaces={project.implementationWorkspaces ?? []} />
                   <Badge variant="outline" className="text-xs">
                     Priority {PRIORITY_LABELS[project.priority]}
                   </Badge>
@@ -326,8 +334,12 @@ export function ProjectList({ projects, defaultView = "grid" }: ProjectListProps
                   <ProjectStatusBadge status={previewTarget.statusDefinition} />
                 </div>
                 <div>
-                  <span className="text-muted-foreground">Workspace: </span>
+                  <span className="text-muted-foreground">Department Belongs to: </span>
                   <span className="font-medium">{previewTarget.department?.name ?? "—"}</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1">
+                  <span className="text-muted-foreground">Implemented by: </span>
+                  <WorkspaceBadges workspaces={previewTarget.implementationWorkspaces ?? []} max={6} />
                 </div>
                 <div>
                   <span className="text-muted-foreground">Progress: </span>

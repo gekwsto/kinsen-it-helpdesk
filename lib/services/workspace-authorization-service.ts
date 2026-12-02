@@ -1,0 +1,139 @@
+/**
+ * Shared-record (multi-Workspace) authorization for Projects and Activities —
+ * the ONE server-side implementation of the approved matrix. Every Project /
+ * Activity API route and page calls these instead of checking a single
+ * department.
+ *
+ * Notation: B = "Department Belongs to" (record.departmentId); W = the
+ * record's OWN implementation Workspaces. `perm@D` = the existing
+ * department-scoped check (hasEffectiveEntityPermission): a global role /
+ * custom-role grant, ADMIN, the existing Director bypass (canViewAllDepartments
+ * passes every department check, edit included — preserved), or an active
+ * DepartmentMembership in D whose role grants the permission.
+ *
+ * Projects                                  Activities (independent)
+ *  view          project.view@B or @any W    view          activity.view@B or @any of ITS W
+ *                + audience / request-owner  create        activity.create@every selected W
+ *  shared fields project.edit@B              edit/complete activity.edit@B or @any of its W
+ *  financial     project.edit@B              cost drivers  activity.edit@any of its W
+ *  change B      project.edit@B + create@B'  add W X       edit + activity.create@X
+ *  add W X       project.edit@B + create@X   remove W X    activity.edit@X
+ *  remove W X    project.edit@X              impl. sub X   activity.edit@X
+ *  impl. sub X   project.edit@X              assign user   activity.edit@W' where user is assignable@W'
+ *  delete        project.delete@B            delete        activity.delete@B
+ *
+ * Project rights never confer Activity rights (and vice versa); audience,
+ * ownership and participation never confer Workspace management authority.
+ * Mutation routes re-read the current associations inside their transaction
+ * (see workspace-assignment-service.ts) before relying on these answers.
+ */
+import type { Prisma, Role } from "@prisma/client";
+import { prisma } from "@/lib/prisma";
+import { hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
+import { userHasAssignablePermissionForEntity } from "@/lib/services/assignment-eligibility-service";
+import { canTransferProjectToDepartment } from "@/lib/services/project-workspace-transfer-service";
+
+export interface Actor {
+  userId: string;
+  role: Role;
+  customRoleId?: string | null;
+}
+
+type Db = Prisma.TransactionClient | typeof prisma;
+
+export const permAt = (a: Actor, departmentId: string | null, key: string) => hasEffectiveEntityPermission(a.userId, a.role, a.customRoleId ?? null, departmentId, key);
+
+async function permAtAny(a: Actor, departmentIds: (string | null)[], key: string): Promise<boolean> {
+  for (const d of new Set(departmentIds)) if (await permAt(a, d, key)) return true;
+  return false;
+}
+
+export async function getProjectWorkspaceIds(projectId: string, db: Db = prisma): Promise<string[]> {
+  const rows = await db.projectImplementationWorkspace.findMany({ where: { projectId }, select: { departmentId: true } });
+  return rows.map((r) => r.departmentId);
+}
+
+export async function getActivityWorkspaceIds(activityId: string, db: Db = prisma): Promise<string[]> {
+  const rows = await db.activityImplementationWorkspace.findMany({ where: { activityId }, select: { departmentId: true } });
+  return rows.map((r) => r.departmentId);
+}
+
+// ─── Projects ───────────────────────────────────────────────────────────────
+
+export interface ProjectRef {
+  id: string;
+  departmentId: string | null;
+  workspaceIds: string[];
+}
+
+/** Department-based part of Project visibility (audience/owner rules are added by hasProjectViewAccess). */
+export const canViewProjectByDepartment = (a: Actor, p: ProjectRef) => permAtAny(a, [p.departmentId, ...p.workspaceIds], "project.view");
+export const canEditProjectFields = (a: Actor, p: ProjectRef) => permAt(a, p.departmentId, "project.edit");
+export const canEditProjectFinancials = canEditProjectFields;
+export const canDeleteProject = (a: Actor, p: ProjectRef) => permAt(a, p.departmentId, "project.delete");
+
+export async function canChangeProjectBusinessDepartment(a: Actor, p: ProjectRef, newDepartmentId: string): Promise<boolean> {
+  return (await permAt(a, p.departmentId, "project.edit")) && (await canTransferProjectToDepartment(a.userId, a.role, newDepartmentId));
+}
+export async function canAddProjectWorkspace(a: Actor, p: ProjectRef, departmentId: string): Promise<boolean> {
+  return (await permAt(a, p.departmentId, "project.edit")) && (await permAt(a, departmentId, "project.create"));
+}
+export const canRemoveProjectWorkspace = (a: Actor, _p: ProjectRef, departmentId: string) => permAt(a, departmentId, "project.edit");
+export const canEditProjectWorkspaceSubDepartment = (a: Actor, _p: ProjectRef, departmentId: string) => permAt(a, departmentId, "project.edit");
+
+/** Creating a Project: implementation requires project.create in EVERY selected Workspace (Department Belongs to may be any active Department — approved). */
+export async function canCreateProjectInWorkspaces(a: Actor, workspaceIds: string[]): Promise<{ ok: true } | { ok: false; departmentId: string }> {
+  for (const d of new Set(workspaceIds)) if (!(await permAt(a, d, "project.create"))) return { ok: false, departmentId: d };
+  return { ok: true };
+}
+
+// ─── Activities ─────────────────────────────────────────────────────────────
+
+export interface ActivityRef {
+  id: string;
+  departmentId: string | null;
+  workspaceIds: string[];
+}
+
+export const canViewActivity = (a: Actor, x: ActivityRef) => permAtAny(a, [x.departmentId, ...x.workspaceIds], "activity.view");
+export const canEditActivity = (a: Actor, x: ActivityRef) => permAtAny(a, [x.departmentId, ...x.workspaceIds], "activity.edit");
+export const canEditActivityCostDrivers = (a: Actor, x: ActivityRef) => permAtAny(a, x.workspaceIds, "activity.edit");
+export const canDeleteActivity = (a: Actor, x: ActivityRef) => permAt(a, x.departmentId, "activity.delete");
+export const canManageActivityDependencies = (a: Actor, x: ActivityRef) => permAtAny(a, [x.departmentId, ...x.workspaceIds], "activity.dependency.manage");
+
+export async function canCreateActivityInWorkspaces(a: Actor, workspaceIds: string[]): Promise<{ ok: true } | { ok: false; departmentId: string }> {
+  for (const d of new Set(workspaceIds)) if (!(await permAt(a, d, "activity.create"))) return { ok: false, departmentId: d };
+  return { ok: true };
+}
+export async function canAddActivityWorkspace(a: Actor, x: ActivityRef, departmentId: string): Promise<boolean> {
+  return (await canEditActivity(a, x)) && (await permAt(a, departmentId, "activity.create"));
+}
+export const canRemoveActivityWorkspace = (a: Actor, _x: ActivityRef, departmentId: string) => permAt(a, departmentId, "activity.edit");
+export const canEditActivityWorkspaceSubDepartment = (a: Actor, _x: ActivityRef, departmentId: string) => permAt(a, departmentId, "activity.edit");
+
+/** Assigning `targetUserId`: the caller must hold activity.edit in an Activity Workspace where the target is activity.assignable. */
+export async function canAssignActivityUser(a: Actor, workspaceIds: string[], targetUserId: string): Promise<boolean> {
+  for (const d of new Set(workspaceIds)) {
+    if ((await permAt(a, d, "activity.edit")) && (await userHasAssignablePermissionForEntity(targetUserId, "activity", d))) return true;
+  }
+  return false;
+}
+
+/** Is `userId` eligible as an Activity assignee/owner in ANY of the Workspaces (no caller check)? */
+export async function isAssignableInAnyWorkspace(userId: string, workspaceIds: string[]): Promise<boolean> {
+  for (const d of new Set(workspaceIds)) if (await userHasAssignablePermissionForEntity(userId, "activity", d)) return true;
+  return false;
+}
+
+/** Activity view/edit for an already-fetched Activity row ({ id, departmentId }) — loads its Workspaces. */
+export async function activityAccess(a: Actor, activity: { id: string; departmentId: string | null }, key: "activity.view" | "activity.edit" | "activity.dependency.manage"): Promise<boolean> {
+  const ref = { id: activity.id, departmentId: activity.departmentId, workspaceIds: await getActivityWorkspaceIds(activity.id) };
+  if (key === "activity.view") return canViewActivity(a, ref);
+  if (key === "activity.edit") return canEditActivity(a, ref);
+  return canManageActivityDependencies(a, ref);
+}
+
+/** Project department-based view for an already-fetched Project row (audience/owner rules: hasProjectViewAccess). */
+export async function projectViewByDepartment(a: Actor, project: { id: string; departmentId: string | null }): Promise<boolean> {
+  return canViewProjectByDepartment(a, { id: project.id, departmentId: project.departmentId, workspaceIds: await getProjectWorkspaceIds(project.id) });
+}

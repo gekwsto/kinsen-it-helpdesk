@@ -234,7 +234,10 @@ export interface ProjectListFilterParams {
   origin?: string;
   ownerId?: string;
   memberId?: string;
+  /** Implementation sub-department WITHIN the selected Workspace (the ProjectImplementationWorkspace association's own sub-department). */
   subDepartmentId?: string;
+  /** "Department" (Belongs to) filter — business ownership; independent of the Workspace scope and only ever narrows already-authorized rows. */
+  belongsToDepartmentId?: string;
   startDateAfter?: string;
   startDateBefore?: string;
   dueDateAfter?: string;
@@ -281,7 +284,12 @@ export async function buildProjectListQuery(
 
   const andConditions: Record<string, unknown>[] = [scope as Record<string, unknown>];
 
-  if (params.subDepartmentId) andConditions.push({ subDepartmentId: params.subDepartmentId });
+  if (params.subDepartmentId) {
+    andConditions.push({
+      implementationWorkspaces: { some: { ...(effectiveDepartmentId ? { departmentId: effectiveDepartmentId } : {}), subDepartmentId: params.subDepartmentId } },
+    });
+  }
+  if (params.belongsToDepartmentId) andConditions.push({ departmentId: params.belongsToDepartmentId });
   if (params.search) andConditions.push(buildProjectSearchCondition(params.search));
 
   // `status` = CANONICAL lifecycle state (unchanged; legacy links/drill-

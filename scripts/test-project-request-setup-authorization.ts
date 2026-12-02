@@ -53,6 +53,9 @@ async function makeApproverCustomRole(label: string) {
     data: { key: `${label}-${RUN_ID}`, name: `${label} ${RUN_ID}`, scope: RoleScope.DEPARTMENT, isActive: true },
   });
   await prisma.rolePermission.create({ data: { roleKey: role.key, permissionId: permission.id } });
+  // Multi-Workspace Decision 2: completing setup also needs project.create in the implementing Department.
+  const create = await prisma.permission.findUniqueOrThrow({ where: { key: "project.create" } });
+  await prisma.rolePermission.create({ data: { roleKey: role.key, permissionId: create.id } });
   return role;
 }
 
@@ -144,6 +147,7 @@ async function main() {
       description: "Test",
       status: "PLANNING" as const,
       priority: 2,
+      implementationWorkspaces: [{ departmentId: dept.id }],
       subDepartmentId: null,
       ownerIds: [requester.id],
       audienceIds: [],

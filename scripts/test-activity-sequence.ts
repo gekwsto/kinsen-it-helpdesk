@@ -11,6 +11,9 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-activity-sequence.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
+import { withImplementedBy } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import { prisma } from "@/lib/prisma";
@@ -74,14 +77,14 @@ async function main() {
   const jsonReq = (body?: unknown, method = "POST") =>
     new NextRequest("http://localhost/x", { method, headers: body ? { "content-type": "application/json" } : undefined, body: body ? JSON.stringify(body) : undefined });
 
-  const activitiesPOST = (await import("@/app/api/activities/route")).POST;
+  const activitiesPOST = withImplementedBy("activity", (await import("@/app/api/activities/route")).POST);
   const activitiesPATCH = (await import("@/app/api/activities/[id]/route")).PATCH;
   const activitiesDELETE = (await import("@/app/api/activities/[id]/route")).DELETE;
   const reorderPATCH = (await import("@/app/api/projects/[id]/activities/order/route")).PATCH;
   const requestsPOST = (await import("@/app/api/project-requests/route")).POST;
   const intermediateApprovalPOST = (await import("@/app/api/project-requests/[id]/intermediate-approval/route")).POST;
   const approvalPOST = (await import("@/app/api/project-requests/[id]/approval/route")).POST;
-  const setupPOST = (await import("@/app/api/project-requests/[id]/project/route")).POST;
+  const setupPOST = withImplementedBy("setup", (await import("@/app/api/project-requests/[id]/project/route")).POST);
   const taskTypesAdminPOST = (await import("@/app/api/admin/task-sub-types/route")).POST;
   const { computeProjectFinancials } = await import("@/lib/services/project-financials-service");
 
@@ -187,7 +190,8 @@ async function main() {
       return activity;
     }
 
-    const manualProject = await prisma.project.create({ data: { title: `${TAG} manual project`, departmentId: dept.id, ownerId: adminUser.id } });
+    const manualProject = await fixtureCreateProject(prisma, { data: { title: `${TAG} manual project`, departmentId: dept.id, ownerId: adminUser.id } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [manualProject.id] });
     projectIds.push(manualProject.id);
 
     // ══════════════════════ 1-3. SCOPE ══════════════════════
@@ -221,9 +225,11 @@ async function main() {
     // deterministic (sequence ASC NULLS LAST, createdAt ASC) fallback must
     // still render them in a stable order.
     const legacyProject = await makeRequestOriginProject("legacy");
-    const legacy1 = await prisma.projectActivity.create({ data: { title: `${TAG} Legacy1`, projectId: legacyProject, departmentId: dept.id, createdById: worker1.id, sequence: null } });
+    const legacy1 = await fixtureCreateActivity(prisma, { data: { title: `${TAG} Legacy1`, projectId: legacyProject, departmentId: dept.id, createdById: worker1.id, sequence: null } });
+    await attachOwnDepartmentWorkspaces({ activityIds: [legacy1.id] });
     await new Promise((r) => setTimeout(r, 10));
-    const legacy2 = await prisma.projectActivity.create({ data: { title: `${TAG} Legacy2`, projectId: legacyProject, departmentId: dept.id, createdById: worker1.id, sequence: null } });
+    const legacy2 = await fixtureCreateActivity(prisma, { data: { title: `${TAG} Legacy2`, projectId: legacyProject, departmentId: dept.id, createdById: worker1.id, sequence: null } });
+    await attachOwnDepartmentWorkspaces({ activityIds: [legacy2.id] });
     activityIds.push(legacy1.id, legacy2.id);
     const allLegacyActivities = await prisma.projectActivity.findMany({ where: { projectId: legacyProject }, orderBy: [{ sequence: "asc" }, { createdAt: "asc" }, { id: "asc" }] });
     check("4. Legacy (null-sequence) Activities render deterministically, in createdAt order", allLegacyActivities[0].id === legacy1.id && allLegacyActivities[1].id === legacy2.id);

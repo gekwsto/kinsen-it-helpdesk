@@ -94,6 +94,7 @@ export async function POST(
     const reminderUserIds = await filterReminderEligibleUserIds({
       entityType: "project",
       entityDepartmentId: project.departmentId,
+      entityId: project.id,
       authorId: session.user.id,
       mentionedUserIds: eligibleMentions.map((m) => m.id),
     });

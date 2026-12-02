@@ -8,6 +8,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-project-owner-editing.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import fs from "fs/promises";
@@ -72,11 +73,11 @@ async function main() {
     const approvedAt = new Date("2026-11-01T10:00:00Z");
     const request = await prisma.projectRequest.create({ data: { title: `OE Request ${RUN_ID}`, departmentId: dept.id, requesterId: requester.id, status: "APPROVED", approverId: approver.id, approvedAt, businessAssessment: "approved", source: "STANDARD" } });
     ids.requests.push(request.id);
-    const ro = await prisma.project.create({ data: { title: `OE Request-origin ${RUN_ID}`, departmentId: dept.id, ownerId: o1.id, owners: { connect: [{ id: o1.id }] }, projectRequestId: request.id } });
+    const ro = await fixtureCreateProject(prisma, { data: { title: `OE Request-origin ${RUN_ID}`, departmentId: dept.id, ownerId: o1.id, owners: { connect: [{ id: o1.id }] }, projectRequestId: request.id } });
     ids.projects.push(ro.id);
-    const act = await prisma.projectActivity.create({ data: { title: `OE Activity ${RUN_ID}`, departmentId: dept.id, projectId: ro.id, ownerId: o1.id } });
+    const act = await fixtureCreateActivity(prisma, { data: { title: `OE Activity ${RUN_ID}`, departmentId: dept.id, projectId: ro.id, ownerId: o1.id } });
     ids.activities.push(act.id);
-    const standalone = await prisma.project.create({ data: { title: `OE Standalone ${RUN_ID}`, departmentId: dept.id, ownerId: editor.id, owners: { connect: [{ id: editor.id }] } } });
+    const standalone = await fixtureCreateProject(prisma, { data: { title: `OE Standalone ${RUN_ID}`, departmentId: dept.id, ownerId: editor.id, owners: { connect: [{ id: editor.id }] } } });
     ids.projects.push(standalone.id);
     const view = (u: { id: string; customRoleId?: string | null }, p: { id: string; departmentId: string | null; projectRequestId: string | null }) => hasProjectViewAccess(u.id, Role.USER, u.customRoleId ?? null, p as any);
 

@@ -123,7 +123,10 @@ export interface ProjectExportRow {
   status: string;
   priority: number;
   origin: "From Request" | "Manual";
+  /** "Department" — Department Belongs to (business ownership). */
   departmentName: string | null;
+  /** "Workspace" — every implementation Workspace (Implemented by). */
+  workspaceNames?: string[];
   owners: string[];
   members: string[];
   activitiesCount: number;
@@ -195,7 +198,8 @@ export async function buildProjectsListWorkbook(rows: ProjectExportRow[]): Promi
     { header: "Status", key: "status", width: 14 },
     { header: "Priority", key: "priority", width: 10 },
     { header: "Origin", key: "origin", width: 14 },
-    { header: "Workspace", key: "departmentName", width: 20 },
+    { header: "Department", key: "departmentName", width: 20 },
+    { header: "Workspace", key: "workspaceNames", width: 28 },
     { header: "Owner(s)", key: "owners", width: 30 },
     { header: "Members", key: "members", width: 30 },
     { header: "Activities", key: "activitiesCount", width: 11 },
@@ -233,6 +237,7 @@ export async function buildProjectsListWorkbook(rows: ProjectExportRow[]): Promi
         priority: PROJECT_PRIORITY_LABEL[r.priority] ?? r.priority,
         origin: r.origin,
         departmentName: r.departmentName ?? "—",
+        workspaceNames: r.workspaceNames && r.workspaceNames.length > 0 ? r.workspaceNames.join(", ") : "—",
         owners: r.owners.length > 0 ? r.owners.join(", ") : "—",
         members: r.members.length > 0 ? r.members.join(", ") : "—",
         activitiesCount: r.activitiesCount,
@@ -282,7 +287,10 @@ export interface ProjectDetailExportData {
   priority: number;
   origin: "From Request" | "Manual";
   projectRequestTitle: string | null;
+  /** "Department" — Department Belongs to. */
   departmentName: string | null;
+  /** "Workspace" — every implementation Workspace (Implemented by). */
+  workspaceNames?: string[];
   businessUnitName: string | null;
   owners: string[];
   audience: string[];
@@ -361,7 +369,8 @@ export async function buildProjectDetailWorkbook(data: ProjectDetailExportData):
   addKeyValueRow(detailsSheet, "Priority", PROJECT_PRIORITY_LABEL[data.priority] ?? data.priority);
   addKeyValueRow(detailsSheet, "Origin", data.origin);
   if (data.projectRequestTitle) addKeyValueRow(detailsSheet, "Project Request", data.projectRequestTitle);
-  addKeyValueRow(detailsSheet, "Workspace", data.departmentName);
+  addKeyValueRow(detailsSheet, "Department", data.departmentName);
+  addKeyValueRow(detailsSheet, "Workspace", data.workspaceNames && data.workspaceNames.length > 0 ? data.workspaceNames.join(", ") : "—");
   addKeyValueRow(detailsSheet, "Business Unit", data.businessUnitName);
   addKeyValueRow(detailsSheet, "Owner(s)", data.owners.length > 0 ? data.owners.join(", ") : "—");
   if (data.audience.length > 0) addKeyValueRow(detailsSheet, "Audience", data.audience.join(", "));

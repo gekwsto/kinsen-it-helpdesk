@@ -14,6 +14,7 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-project-parents.ts
  */
+import { fixtureCreateProject } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { chromium, type Page } from "playwright";
 import bcrypt from "bcryptjs";
@@ -53,7 +54,7 @@ async function main() {
     const pr = fromRequest
       ? await prisma.projectRequest.create({ data: { title: `${TAG} ${t}`, description: "x", importance: 2, teamConcerned: "IT", expectedBenefits: "x", requesterId: admin.id, departmentId: deptId, status: ProjectRequestStatus.APPROVED } })
       : null;
-    return prisma.project.create({ data: { title: `${TAG} ${t}`, ownerId: admin.id, departmentId: deptId, status: ProjectStatus.IN_PROGRESS, projectRequestId: pr?.id ?? null } });
+    return fixtureCreateProject(prisma, { data: { title: `${TAG} ${t}`, ownerId: admin.id, departmentId: deptId, status: ProjectStatus.IN_PROGRESS, projectRequestId: pr?.id ?? null } });
   };
   const reqA = await mkProject(deptA.id, "Req A", true);
   const reqB = await mkProject(deptB.id, "Req B", true);

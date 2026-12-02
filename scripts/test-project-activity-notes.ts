@@ -39,6 +39,7 @@
  * Must run with --experimental-test-module-mocks.
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-project-activity-notes.ts
  */
+import { withImplementedBy } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import { NextRequest } from "next/server";
@@ -98,8 +99,8 @@ async function main() {
   // scripts/test-ticket-notes-regression-boundary.ts for the same reason.
   mock.module("@/lib/web-push", { namedExports: { sendPushNotificationsToUser: async () => ({ subscriptionCount: 0, sentCount: 0 }) } });
 
-  const { POST: createProjectPOST } = await import("@/app/api/projects/route");
-  const { POST: createActivityPOST } = await import("@/app/api/activities/route");
+  const createProjectPOST = withImplementedBy("project", (await import("@/app/api/projects/route")).POST);
+  const createActivityPOST = withImplementedBy("activity", (await import("@/app/api/activities/route")).POST);
   const { GET: getProjectNotes, POST: postProjectNote } = await import("@/app/api/projects/[id]/notes/route");
   const { GET: getActivityNotes, POST: postActivityNote } = await import("@/app/api/activities/[id]/notes/route");
 

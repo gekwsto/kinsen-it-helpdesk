@@ -1,4 +1,5 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
+import { getAccessibleDepartmentSummaries } from "@/lib/services/department-scope-service";
 import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/permissions";
 import { unauthorizedResponse, internalErrorResponse } from "@/lib/api-errors";
@@ -19,9 +20,22 @@ import { unauthorizedResponse, internalErrorResponse } from "@/lib/api-errors";
  * permission, and /api/departments/[id]/* sub-resources scoped to one
  * already-known department).
  */
-export async function GET() {
+const CREATE_PERMISSIONS = new Set(["activity.create", "project.create"]);
+
+/**
+ * `?permission=activity.create|project.create` (Multi-Workspace "Implemented
+ * by" pickers): only the Departments where the caller holds that permission
+ * (getAccessibleDepartmentSummaries; ADMIN/Director: all active). A picker
+ * aid only — every create/edit re-authorizes per Workspace server-side.
+ */
+export async function GET(req: NextRequest) {
   try {
-    await requireAuth();
+    const session = await requireAuth();
+    const permission = req.nextUrl.searchParams.get("permission");
+    if (permission && CREATE_PERMISSIONS.has(permission)) {
+      const accessible = await getAccessibleDepartmentSummaries(session.user.id, session.user.role, permission);
+      return NextResponse.json(accessible.map((d) => ({ id: d.id, name: d.name })));
+    }
     const departments = await prisma.department.findMany({
       where: { isActive: true },
       select: { id: true, name: true },

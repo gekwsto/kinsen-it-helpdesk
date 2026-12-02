@@ -10,6 +10,9 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-activity-request-origin.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
+import { withImplementedBy } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import { prisma } from "@/lib/prisma";
@@ -73,13 +76,13 @@ async function main() {
   const jsonReq = (body?: unknown, method = "POST") =>
     new NextRequest("http://localhost/x", { method, headers: { "content-type": "application/json" }, body: body !== undefined ? JSON.stringify(body) : undefined });
 
-  const activitiesPOST = (await import("@/app/api/activities/route")).POST;
+  const activitiesPOST = withImplementedBy("activity", (await import("@/app/api/activities/route")).POST);
   const activitiesPATCH = (await import("@/app/api/activities/[id]/route")).PATCH;
   const activitiesGET = (await import("@/app/api/activities/[id]/route")).GET;
   const requestsPOST = (await import("@/app/api/project-requests/route")).POST;
   const intermediateApprovalPOST = (await import("@/app/api/project-requests/[id]/intermediate-approval/route")).POST;
   const approvalPOST = (await import("@/app/api/project-requests/[id]/approval/route")).POST;
-  const setupPOST = (await import("@/app/api/project-requests/[id]/project/route")).POST;
+  const setupPOST = withImplementedBy("setup", (await import("@/app/api/project-requests/[id]/project/route")).POST);
   const taskTypesAdminPOST = (await import("@/app/api/admin/task-sub-types/route")).POST;
   const taskTypesAdminPATCH = (await import("@/app/api/admin/task-sub-types/[id]/route")).PATCH;
   const taskTypesAdminDELETE = (await import("@/app/api/admin/task-sub-types/[id]/route")).DELETE;
@@ -170,7 +173,8 @@ async function main() {
     projectIds.push(requestOriginProject.id);
 
     // A plain manual Project, for every "manual stays unchanged" check.
-    const manualProject = await prisma.project.create({ data: { title: `${TAG} manual project`, departmentId: dept.id, ownerId: adminUser.id } });
+    const manualProject = await fixtureCreateProject(prisma, { data: { title: `${TAG} manual project`, departmentId: dept.id, ownerId: adminUser.id } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [manualProject.id] });
     projectIds.push(manualProject.id);
 
     // ══════════════════════ Task Type fixtures ══════════════════════
@@ -343,9 +347,10 @@ async function main() {
     // legacy case instead via direct DB write (pre-feature row), matching
     // every other legacy-safety test in this suite.
     check("(sanity) Creating without dates is still rejected — legacy rows never come from this path", legacyNoStartRes.status === 400);
-    const legacyActivity = await prisma.projectActivity.create({
+    const legacyActivity = await fixtureCreateActivity(prisma, {
       data: { title: `${TAG} Legacy RO Activity`, projectId: requestOriginProject.id, departmentId: dept.id, createdById: adminUser.id, progress: 0 },
     });
+    await attachOwnDepartmentWorkspaces({ activityIds: [legacyActivity.id] });
     activityIds.push(legacyActivity.id);
     currentSession = { user: { id: adminUser.id, role: Role.ADMIN, customRoleId: null } };
     const legacyCompleteRes = await activitiesPATCH(jsonReq({ status: "COMPLETED", isCompleted: true }, "PATCH"), { params: Promise.resolve({ id: legacyActivity.id }) });
@@ -486,9 +491,10 @@ async function main() {
 
     // ══════════════════════ 52-54. Legacy Activity readability/editability ══════════════════════
     console.log("\n=== 52-54. Legacy Activities with no new fields remain readable/editable/completable ═══\n");
-    const legacyManual = await prisma.projectActivity.create({
+    const legacyManual = await fixtureCreateActivity(prisma, {
       data: { title: `${TAG} Legacy Manual`, projectId: manualProject.id, departmentId: dept.id, createdById: adminUser.id, progress: 0 },
     });
+    await attachOwnDepartmentWorkspaces({ activityIds: [legacyManual.id] });
     activityIds.push(legacyManual.id);
     check("52. A legacy Activity (null new fields) is readable via GET", (await activitiesGET(jsonReq(undefined, "GET"), { params: Promise.resolve({ id: legacyManual.id }) })).status === 200);
     const legacyEditRes = await activitiesPATCH(jsonReq({ title: `${TAG} Legacy Manual Renamed` }, "PATCH"), { params: Promise.resolve({ id: legacyManual.id }) });

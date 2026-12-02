@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { ActivityStatus } from "@prisma/client";
 import { getDefaultLegacyDepartmentId } from "@/lib/services/department-service";
+import { getGlobalActivityStatusRows, getGlobalActivityPriorityRows, getGlobalProjectStatusRows, globalKeyedMap, GLOBAL_CONFIG_KEY } from "@/lib/services/global-lifecycle-config";
 import { ACTIVITY_STATUS_KEYS } from "@/components/gantt/status-colors";
 
 /**
@@ -50,18 +51,10 @@ type DisplayMap = Record<string, Partial<Record<ActivityStatus, ActivityStatusDi
 
 /** Bulk loader — one query for N departments, matching the established getProgressConfigsForDepartments/getActivityTerminalConfigsForDepartments precedent. Also resolves the legacy department's own rows under LEGACY_NULL_KEY for departmentId:null activities. */
 export async function getActivityStatusDisplayConfigsForDepartments(departmentIds: string[]): Promise<DisplayMap> {
-  const legacyId = await getDefaultLegacyDepartmentId();
-  const uniqueIds = Array.from(new Set([...departmentIds, ...(legacyId ? [legacyId] : [])]));
-  const rows = uniqueIds.length > 0
-    ? await prisma.activityStatusConfig.findMany({ where: { departmentId: { in: uniqueIds } } })
-    : [];
-  const result: DisplayMap = {};
-  for (const id of uniqueIds) result[id] = {};
-  for (const row of rows) {
-    result[row.departmentId][row.status] = { status: row.status, label: row.label, color: row.color, sortOrder: row.sortOrder, isEnabled: row.isEnabled, isTerminal: row.isTerminal };
-  }
-  if (legacyId) result[LEGACY_NULL_KEY] = result[legacyId];
-  return result;
+  // GLOBAL configuration — every key of the map holds the same rows.
+  const inner: DisplayMap[string] = {};
+  for (const r of await getGlobalActivityStatusRows()) inner[r.status] = { status: r.status, label: r.label, color: r.color, sortOrder: r.sortOrder, isEnabled: r.isEnabled, isTerminal: r.isTerminal };
+  return globalKeyedMap(departmentIds, LEGACY_NULL_KEY, inner);
 }
 
 /**
@@ -73,7 +66,7 @@ export async function getActivityStatusDisplayConfigsForDepartments(departmentId
  * see getEnabledActivityStatusesForDepartment below).
  */
 export function resolveActivityStatusDisplay(configMap: DisplayMap, departmentId: string | null, status: ActivityStatus): ActivityStatusDisplayRow {
-  const row = departmentId ? configMap[departmentId]?.[status] : configMap[LEGACY_NULL_KEY]?.[status];
+  const row = ((departmentId ? configMap[departmentId] : configMap[LEGACY_NULL_KEY]) ?? configMap[GLOBAL_CONFIG_KEY])?.[status];
   if (!row) {
     reportConfigGap(departmentId, status);
     const fallbackSortOrder = ACTIVITY_STATUS_KEYS.indexOf(status);
@@ -84,13 +77,7 @@ export function resolveActivityStatusDisplay(configMap: DisplayMap, departmentId
 
 /** Single-department convenience wrapper — reads the real row directly. Same gap-logging/legacy-fallback behavior as the bulk path. */
 export async function getActivityStatusDisplay(departmentId: string | null, status: ActivityStatus): Promise<ActivityStatusDisplayRow> {
-  const effectiveDepartmentId = departmentId ?? (await getDefaultLegacyDepartmentId());
-  if (!effectiveDepartmentId) {
-    reportConfigGap(departmentId, status);
-    const fallbackSortOrder = ACTIVITY_STATUS_KEYS.indexOf(status);
-    return { status, label: status, color: FAILSAFE_COLOR, sortOrder: fallbackSortOrder >= 0 ? fallbackSortOrder : 99, isEnabled: true, isTerminal: true };
-  }
-  const row = await prisma.activityStatusConfig.findUnique({ where: { departmentId_status: { departmentId: effectiveDepartmentId, status } } });
+  const row = (await getGlobalActivityStatusRows()).find((r) => r.status === status);
   if (!row) {
     reportConfigGap(departmentId, status);
     const fallbackSortOrder = ACTIVITY_STATUS_KEYS.indexOf(status);
@@ -107,8 +94,10 @@ export async function getDepartmentActivityStatusRows(departmentId: string): Pro
 
 /** Only ENABLED rows, sorted — what a "New Activity" status dropdown must offer (a disabled status is never selectable for new activities, even though existing ones keep displaying it normally via resolveActivityStatusDisplay above). */
 export async function getEnabledActivityStatusesForDepartment(departmentId: string): Promise<ActivityStatusDisplayRow[]> {
-  const rows = await prisma.activityStatusConfig.findMany({ where: { departmentId, isEnabled: true }, orderBy: { sortOrder: "asc" } });
-  return rows.map((r) => ({ status: r.status, label: r.label, color: r.color, sortOrder: r.sortOrder, isEnabled: r.isEnabled, isTerminal: r.isTerminal }));
+  void departmentId; // global lifecycle — same statuses for every Department/Workspace
+  return (await getGlobalActivityStatusRows())
+    .filter((r) => r.isEnabled)
+    .map((r) => ({ status: r.status, label: r.label, color: r.color, sortOrder: r.sortOrder, isEnabled: r.isEnabled, isTerminal: r.isTerminal }));
 }
 
 /** Test-only: clears the gap-log dedupe set. Never called from application code. */

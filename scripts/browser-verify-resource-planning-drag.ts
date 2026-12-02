@@ -14,6 +14,8 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-resource-planning-drag.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { chromium, type Page } from "playwright";
 import { PrismaClient, Role, AuthProvider, DepartmentRole, MembershipSource, ProjectStatus, ActivityStatus, ActivityPriority } from "@prisma/client";
@@ -116,11 +118,12 @@ async function main() {
         { departmentId: dept.id, status: ActivityStatus.IN_PROGRESS, progressPercent: 50, sortOrder: 1 },
       ],
     });
-    project = await prisma.project.create({
+    project = await fixtureCreateProject(prisma, {
       // Agent Two participates (responsible person): Resource Planning rows are
       // participation-based, and a cross-row reassignment needs a target row.
       data: { title: `RP Verify Project ${RUN_ID}`, ownerId: agent1.id, departmentId: dept.id, status: ProjectStatus.IN_PROGRESS, responsiblePeople: { connect: [{ id: agent2.id }] } },
     });
+    await attachOwnDepartmentWorkspaces({ projectIds: [project.id] });
 
     // Canonical date-only values (UTC midnight, lib/date-only.ts) — the
     // convention the board's week range and every drag write use — for this
@@ -131,7 +134,7 @@ async function main() {
     const wed = new Date(monday.getTime() + 2 * 86400000);
 
     async function makeActivity(title: string, agentId: string, start: Date, end: Date) {
-      const a = await prisma.projectActivity.create({
+      const a = await fixtureCreateActivity(prisma, {
         data: {
           title,
           projectId: project!.id,
@@ -143,6 +146,7 @@ async function main() {
           assignedUsers: { connect: [{ id: agentId }] },
         },
       });
+      await attachOwnDepartmentWorkspaces({ activityIds: [a.id] });
       activityIds.push(a.id);
       return a;
     }

@@ -315,7 +315,7 @@ export function AdminManagementPanel(props: AdminManagementPanelProps) {
                   </Select>
                 </div>
                 <div className="space-y-1">
-                  <Label htmlFor="pr-admin-description">Description</Label>
+                  <Label htmlFor="pr-admin-description">Description <span className="text-xs font-normal text-muted-foreground">(optional)</span></Label>
                   <Textarea id="pr-admin-description" rows={4} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} disabled={submitting} />
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

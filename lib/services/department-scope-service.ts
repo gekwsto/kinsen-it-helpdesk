@@ -800,7 +800,7 @@ export function buildCreatedByMeWhere(userId: string, requestedDepartmentId?: st
  * separate, narrower ask this function does not attempt.
  */
 export async function buildProjectListWhere(userId: string, role: Role, requestedDepartmentId?: string | null) {
-  const scoped = await buildEntityListWhere(userId, role, "project.view", requestedDepartmentId);
+  const scoped = await buildWorkspaceAwareListWhere(userId, role, "project.view", requestedDepartmentId);
   if (canViewAllDepartments(role) || requestedDepartmentId || "denied" in scoped) return scoped;
   // Owners of a Request-origin Project (the canonical Project.owners
   // relation, co-owners included) — the SAME rule hasProjectViewAccess
@@ -810,7 +810,53 @@ export async function buildProjectListWhere(userId: string, role: Role, requeste
 }
 
 export async function buildActivityListWhere(userId: string, role: Role, requestedDepartmentId?: string | null) {
-  return buildEntityListWhere(userId, role, "activity.view", requestedDepartmentId);
+  return buildWorkspaceAwareListWhere(userId, role, "activity.view", requestedDepartmentId);
+}
+
+// ─── Multi-Workspace scoping (Projects & Activities) ────────────────────────
+// A Project/Activity has ONE business Department ("Department Belongs to",
+// record.departmentId) and one or more IMPLEMENTATION Workspaces
+// (implementationWorkspaces). "Workspace" everywhere means implementation.
+
+/** The Departments a user may scope to with `permissionKey`: every Department (view-all roles), the requested one, or their accessible set. */
+export async function resolveWorkspaceScopeDepartments(
+  userId: string,
+  role: Role,
+  permissionKey: string,
+  requestedDepartmentId?: string | null
+): Promise<{ all: true } | { ids: string[] } | ScopeDenial> {
+  if (canViewAllDepartments(role)) return requestedDepartmentId ? { ids: [requestedDepartmentId] } : { all: true };
+  const accessible = await getDepartmentIdsWithPermission(userId, permissionKey);
+  if (requestedDepartmentId) return accessible.includes(requestedDepartmentId) ? { ids: [requestedDepartmentId] } : { denied: "invalid_department" };
+  return { ids: accessible };
+}
+
+/**
+ * List scoping for Projects/Activities: an explicitly selected Workspace means
+ * records IMPLEMENTED by it; the unscoped view is the union of records the
+ * user can reach through their business Department OR any implementation
+ * Workspace — one EXISTS predicate, so a multi-Workspace record appears once.
+ */
+async function buildWorkspaceAwareListWhere(userId: string, role: Role, permissionKey: string, requestedDepartmentId?: string | null): Promise<Record<string, unknown> | ScopeDenial> {
+  const scope = await resolveWorkspaceScopeDepartments(userId, role, permissionKey, requestedDepartmentId);
+  if ("denied" in scope) return scope;
+  if ("all" in scope) return {};
+  if (requestedDepartmentId) return { implementationWorkspaces: { some: { departmentId: requestedDepartmentId } } };
+  if (scope.ids.length === 0) return NO_MATCH_WHERE;
+  return { OR: [{ departmentId: { in: scope.ids } }, { implementationWorkspaces: { some: { departmentId: { in: scope.ids } } } }] };
+}
+
+/**
+ * IMPLEMENTATION-only scope (Project Gantt, Resource Planning, Activity Gantt):
+ * records whose implementation Workspaces intersect the scope. Business
+ * Department, audience and ownership never put a record into a Workspace view.
+ */
+export async function buildImplementationScopeWhere(userId: string, role: Role, permissionKey: string, requestedDepartmentId?: string | null): Promise<Record<string, unknown> | ScopeDenial> {
+  const scope = await resolveWorkspaceScopeDepartments(userId, role, permissionKey, requestedDepartmentId);
+  if ("denied" in scope) return scope;
+  if ("all" in scope) return {};
+  if (scope.ids.length === 0) return NO_MATCH_WHERE;
+  return { implementationWorkspaces: { some: { departmentId: { in: scope.ids } } } };
 }
 
 /**
@@ -1070,17 +1116,22 @@ export async function validateTicketProjectActivityLink(
   activityId: string | null
 ): Promise<TicketLinkValidation> {
   if (projectId) {
-    const project = await prisma.project.findUnique({ where: { id: projectId }, select: { departmentId: true } });
+    // Multi-Workspace (justified, minimal): a Ticket's single Department may
+    // link to a Project it either owns ("Department Belongs to") or
+    // implements (any implementation Workspace) — Tickets stay
+    // single-Department; for single-Workspace Projects this is the previous
+    // same-Department rule exactly.
+    const project = await prisma.project.findUnique({ where: { id: projectId }, select: { departmentId: true, implementationWorkspaces: { select: { departmentId: true } } } });
     if (!project) return { ok: false, code: "project_not_found", message: "Project not found." };
-    if (project.departmentId !== departmentId) {
+    if (project.departmentId !== departmentId && !project.implementationWorkspaces.some((w) => w.departmentId === departmentId)) {
       return { ok: false, code: "invalid_project_scope", message: "The selected project belongs to a different department." };
     }
   }
 
   if (activityId) {
-    const activity = await prisma.projectActivity.findUnique({ where: { id: activityId }, select: { departmentId: true, projectId: true } });
+    const activity = await prisma.projectActivity.findUnique({ where: { id: activityId }, select: { departmentId: true, projectId: true, implementationWorkspaces: { select: { departmentId: true } } } });
     if (!activity) return { ok: false, code: "activity_not_found", message: "Activity not found." };
-    if (activity.departmentId && activity.departmentId !== departmentId) {
+    if (activity.departmentId && activity.departmentId !== departmentId && !activity.implementationWorkspaces.some((w) => w.departmentId === departmentId)) {
       return { ok: false, code: "invalid_activity_scope", message: "The selected activity belongs to a different department." };
     }
     if (activity.projectId && activity.projectId !== projectId) {

@@ -21,6 +21,7 @@ import {
 import { WorkspaceCombobox } from "@/components/projects/workspace-combobox";
 import { Loader2 } from "lucide-react";
 import { PROJECT_PRIORITY_LABEL } from "@/lib/project-priority";
+import { defaultIntermediateApproverIds } from "@/lib/project-request-approver-defaults";
 
 interface DepartmentOption {
   id: string;
@@ -32,6 +33,14 @@ interface IntermediateApproverOption {
   email: string;
   /** Real hierarchy depth in the requester's verified SQLGeneral manager chain — 1 = direct manager, 2 = that manager's own manager, etc. (see resolveIntermediateApproverCandidates). Already in ascending hierarchy order as given. */
   level: number;
+}
+
+interface ApproverUserOption {
+  id: string;
+  name: string | null;
+  email: string;
+  companyName: string | null;
+  departmentName: string | null;
 }
 
 interface ProjectRequestFormProps {
@@ -46,6 +55,13 @@ interface ProjectRequestFormProps {
    * managerStatus === "has_candidates".
    */
   intermediateApproverOptions: IntermediateApproverOption[];
+  /**
+   * Every ACTIVE application user except the requester (any Company /
+   * Department / Workspace) — the Intermediate Approver picker's options.
+   * The verified manager(s) above are only the default selection; the server
+   * re-validates every selected id (active, not the requester).
+   */
+  approverUsers: ApproverUserOption[];
   /**
    * The page's own resolution of the requester's manager chain:
    * "has_candidates" (normal Intermediate Approval offered), "no_manager"
@@ -67,7 +83,11 @@ interface ProjectRequestFormProps {
 
 const IMPORTANCE_LEVELS = [1, 2, 3] as const;
 
-export function ProjectRequestForm({ departments, defaultDepartmentId, intermediateApproverOptions, managerStatus, managerUnavailableMessage, skipFinalDepartmentIds }: ProjectRequestFormProps) {
+export function ProjectRequestForm({ departments, defaultDepartmentId, intermediateApproverOptions, approverUsers, managerStatus, managerUnavailableMessage, skipFinalDepartmentIds }: ProjectRequestFormProps) {
+  // Default selection: the verified DIRECT manager(s) (level 1), when
+  // available — removable / replaceable like any other selection.
+  const defaultApproverIds = defaultIntermediateApproverIds(managerStatus, intermediateApproverOptions);
+  const managerLevelById = new Map(intermediateApproverOptions.map((u) => [u.id, u.level]));
   const router = useRouter();
   const [submitting, setSubmitting] = useState(false);
 
@@ -85,7 +105,7 @@ export function ProjectRequestForm({ departments, defaultDepartmentId, intermedi
       importance: 2,
       replacesExisting: false,
       departmentId: defaultDepartmentId,
-      intermediateApproverIds: [],
+      intermediateApproverIds: defaultApproverIds,
       skipIntermediateApproval: false,
       skipFinalApproval: false,
     },
@@ -105,7 +125,7 @@ export function ProjectRequestForm({ departments, defaultDepartmentId, intermedi
   }, [canSkipFinalHere, skipFinalApproval, setValue]);
   // A verified "no manager" requester skips Intermediate Approval
   // automatically (unchanged behaviour).
-  const intermediateRequired = managerStatus !== "no_manager" && !skipIntermediateApproval;
+  const intermediateRequired = !skipIntermediateApproval && (managerStatus !== "no_manager" || intermediateApproverIds.length > 0);
   const finalRequired = !skipFinalApproval;
   const workflowSummary = [intermediateRequired ? "Intermediate Approval" : null, finalRequired ? "Final Approval" : null, "Approved"].filter(Boolean).join(" → ");
 
@@ -123,11 +143,19 @@ export function ProjectRequestForm({ departments, defaultDepartmentId, intermedi
   // `checked` state below is always read from the UNFILTERED
   // `intermediateApproverIds`, not from this filtered display list.
   const [approverSearch, setApproverSearch] = useState("");
+  const userById = useMemo(() => new Map(approverUsers.map((u) => [u.id, u])), [approverUsers]);
+  const describeUser = (u: ApproverUserOption) => [u.companyName, u.departmentName].filter(Boolean).join(" · ");
   const approverSearchResults = useMemo(() => {
     const q = approverSearch.trim().toLowerCase();
-    if (!q) return intermediateApproverOptions;
-    return intermediateApproverOptions.filter((u) => (u.name ?? "").toLowerCase().includes(q) || u.email.toLowerCase().includes(q));
-  }, [intermediateApproverOptions, approverSearch]);
+    // Verified managers first, then everyone else; capped for rendering —
+    // search narrows the full list of active users.
+    const ordered = [...approverUsers].sort((a, b) => (managerLevelById.get(a.id) ?? 99) - (managerLevelById.get(b.id) ?? 99));
+    const matches = !q
+      ? ordered
+      : ordered.filter((u) => [u.name ?? "", u.email, u.companyName ?? "", u.departmentName ?? ""].some((t) => t.toLowerCase().includes(q)));
+    return matches.slice(0, 50);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [approverUsers, approverSearch]);
 
   const onSubmit = async (data: CreateProjectRequestInput) => {
     // Client-side mirror of the server's own rule (never the authoritative
@@ -135,12 +163,8 @@ export function ProjectRequestForm({ departments, defaultDepartmentId, intermedi
     // regardless): when a verified manager candidate exists, explicit
     // selection is required — never auto-selected, never skippable just
     // because there's only one option to pick.
-    if (!data.skipIntermediateApproval && managerStatus === "has_candidates" && data.intermediateApproverIds.length === 0) {
-      setError("intermediateApproverIds", { type: "manual", message: "Select your manager as the intermediate approver, or tick Skip Intermediate Approval." });
-      return;
-    }
-    if (!data.skipIntermediateApproval && managerStatus === "unresolved") {
-      setError("intermediateApproverIds", { type: "manual", message: "Your manager could not be verified — tick Skip Intermediate Approval to submit this request." });
+    if (!data.skipIntermediateApproval && managerStatus !== "no_manager" && data.intermediateApproverIds.length === 0) {
+      setError("intermediateApproverIds", { type: "manual", message: "Select at least one intermediate approver, or tick Skip Intermediate Approval." });
       return;
     }
     if (data.skipIntermediateApproval) data = { ...data, intermediateApproverIds: [] };
@@ -198,7 +222,7 @@ export function ProjectRequestForm({ departments, defaultDepartmentId, intermedi
               emptyText="No departments found"
               noMatchText="No departments found"
             />
-            <p className="text-xs text-muted-foreground">The department this request is for — any active department.</p>
+            <p className="text-xs text-muted-foreground">Department Belongs to</p>
             {errors.departmentId && <p className="text-xs text-destructive">{errors.departmentId.message}</p>}
           </div>
 
@@ -212,7 +236,7 @@ export function ProjectRequestForm({ departments, defaultDepartmentId, intermedi
 
           <div className="space-y-2">
             <Label htmlFor="description">
-              Description <span className="text-destructive">*</span>
+              Description <span className="text-xs font-normal text-muted-foreground">(optional)</span>
             </Label>
             <Textarea id="description" rows={4} placeholder="Describe the proposed project" {...register("description")} />
             {errors.description && <p className="text-xs text-destructive">{errors.description.message}</p>}
@@ -255,40 +279,57 @@ export function ProjectRequestForm({ departments, defaultDepartmentId, intermedi
 
           <div className="space-y-3 rounded-md border p-3" id="approval-workflow">
             <p className="text-sm font-medium">Approval</p>
-            {managerStatus === "no_manager" ? (
-              <p className="text-xs text-muted-foreground">You have no manager on record — Intermediate Approval is skipped for this request.</p>
-            ) : (
-              <label className="flex items-start gap-2 text-sm">
-                <input
-                  type="checkbox"
-                  id="skipIntermediateApproval"
-                  className="h-4 w-4 mt-0.5 rounded border-input"
-                  checked={skipIntermediateApproval}
-                  onChange={(e) => {
-                    setValue("skipIntermediateApproval", e.target.checked);
-                    clearErrors("intermediateApproverIds");
-                  }}
-                />
-                <span>
-                  Skip Intermediate Approval
-                  <span className="block text-xs text-muted-foreground">Send this request on without your manager&apos;s approval.</span>
-                </span>
-              </label>
-            )}
+            <label className="flex items-start gap-2 text-sm">
+              <input
+                type="checkbox"
+                id="skipIntermediateApproval"
+                className="h-4 w-4 mt-0.5 rounded border-input"
+                checked={skipIntermediateApproval}
+                onChange={(e) => {
+                  setValue("skipIntermediateApproval", e.target.checked);
+                  clearErrors("intermediateApproverIds");
+                }}
+              />
+              <span>
+                Skip Intermediate Approval
+                <span className="block text-xs text-muted-foreground">Send this request on without intermediate approval.</span>
+              </span>
+            </label>
 
-            {managerStatus === "has_candidates" && !skipIntermediateApproval && (
-            <div className="space-y-2">
+            {!skipIntermediateApproval && (
+            <div className="space-y-2" data-testid="intermediate-approver-picker">
               <Label htmlFor="intermediateApproverIds">
-                Intermediate Approver(s) <span className="text-destructive">*</span>
+                Intermediate Approver(s) {managerStatus !== "no_manager" && <span className="text-destructive">*</span>}
               </Label>
               <p id="intermediateApproverIds-helper" className="text-xs text-muted-foreground">
-                Select one or more of your verified managers to intermediate-approve this request — all selected must approve before it goes to final approval.
+                {managerStatus === "has_candidates"
+                  ? "Your manager is selected by default. You can remove them or choose any other active user(s) — all selected must approve before it goes to final approval."
+                  : managerStatus === "no_manager"
+                    ? "You have no manager on record. Select any active user(s) to intermediate-approve this request, or leave it empty to skip Intermediate Approval."
+                    : `${managerUnavailableMessage ?? "Your manager could not be verified."} Select any active user(s) to intermediate-approve this request, or tick Skip Intermediate Approval.`}
               </p>
+              {intermediateApproverIds.length > 0 && (
+                <div className="flex flex-wrap gap-1" data-testid="selected-intermediate-approvers">
+                  {intermediateApproverIds.map((id) => {
+                    const u = userById.get(id);
+                    return (
+                      <span key={id} className="inline-flex items-center gap-1 rounded-full border bg-muted/50 px-2 py-0.5 text-xs" data-testid="intermediate-approver-chip">
+                        {u ? u.name ?? u.email : id}
+                        {managerLevelById.get(id) === 1 && <span className="text-muted-foreground">(your manager)</span>}
+                        <button type="button" aria-label={`Remove ${u ? u.name ?? u.email : id}`} className="rounded-full text-muted-foreground hover:text-foreground" onClick={() => toggleIntermediateApprover(id, false)}>
+                          ×
+                        </button>
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
               <Input
-                placeholder="Search by name or email..."
+                placeholder="Search all users by name, email, company or department..."
                 value={approverSearch}
                 onChange={(e) => setApproverSearch(e.target.value)}
                 className="h-8 text-sm"
+                aria-label="Search intermediate approvers"
               />
               <div
                 id="intermediateApproverIds"
@@ -297,21 +338,23 @@ export function ProjectRequestForm({ departments, defaultDepartmentId, intermedi
                 className="max-h-48 overflow-y-auto rounded-md border divide-y"
               >
                 {approverSearchResults.map((u) => (
-                  <label key={u.id} className="flex items-center justify-between gap-2 px-3 py-2 text-sm cursor-pointer hover:bg-muted/50">
-                    <span className="flex items-center gap-2">
+                  <label key={u.id} className="flex items-center justify-between gap-2 px-3 py-2 text-sm cursor-pointer hover:bg-muted/50" data-testid="intermediate-approver-option">
+                    <span className="flex items-center gap-2 min-w-0">
                       <input
                         type="checkbox"
                         className="h-4 w-4 rounded border-input"
                         checked={intermediateApproverIds.includes(u.id)}
                         onChange={(e) => toggleIntermediateApprover(u.id, e.target.checked)}
                       />
-                      <span>{u.name ?? u.email}</span>
+                      <span className="truncate">{u.name ?? u.email}</span>
                     </span>
-                    <span className="shrink-0 text-xs text-muted-foreground">{u.level === 1 ? "Level 1 — your manager" : `Level ${u.level}`}</span>
+                    <span className="shrink-0 text-xs text-muted-foreground">
+                      {managerLevelById.has(u.id) ? (managerLevelById.get(u.id) === 1 ? "Your manager" : `Manager · level ${managerLevelById.get(u.id)}`) : describeUser(u)}
+                    </span>
                   </label>
                 ))}
                 {approverSearchResults.length === 0 && (
-                  <p className="text-xs text-muted-foreground px-3 py-2">No approvers match &quot;{approverSearch}&quot;.</p>
+                  <p className="text-xs text-muted-foreground px-3 py-2">No users match &quot;{approverSearch}&quot;.</p>
                 )}
               </div>
               {errors.intermediateApproverIds && (
@@ -320,17 +363,6 @@ export function ProjectRequestForm({ departments, defaultDepartmentId, intermedi
                 </p>
               )}
             </div>
-            )}
-            {managerStatus === "unresolved" && !skipIntermediateApproval && (
-              <div className="space-y-1">
-                <p className="text-xs text-muted-foreground">{managerUnavailableMessage}</p>
-                <p className="text-xs text-muted-foreground">To submit now, tick Skip Intermediate Approval.</p>
-                {errors.intermediateApproverIds && (
-                  <p id="intermediateApproverIds-error" className="text-xs text-destructive">
-                    {errors.intermediateApproverIds.message as string}
-                  </p>
-                )}
-              </div>
             )}
 
             {canSkipFinalHere && (

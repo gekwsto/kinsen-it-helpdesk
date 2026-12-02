@@ -13,6 +13,8 @@
  *
  * Usage: npx tsx scripts/test-department-manager-scope.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { AuthProvider, DepartmentRole, MembershipSource, Role } from "@prisma/client";
@@ -126,14 +128,18 @@ async function main() {
     });
     ticketIds.push(ticketB.id);
 
-    const projectA = await prisma.project.create({ data: { title: `Test dept A project ${RUN_ID}`, ownerId: otherUser.id, departmentId: deptA.id } });
+    const projectA = await fixtureCreateProject(prisma, { data: { title: `Test dept A project ${RUN_ID}`, ownerId: otherUser.id, departmentId: deptA.id } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [projectA.id] });
     projectIds.push(projectA.id);
-    const projectB = await prisma.project.create({ data: { title: `Test dept B project ${RUN_ID}`, ownerId: otherUser.id, departmentId: deptB.id } });
+    const projectB = await fixtureCreateProject(prisma, { data: { title: `Test dept B project ${RUN_ID}`, ownerId: otherUser.id, departmentId: deptB.id } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [projectB.id] });
     projectIds.push(projectB.id);
 
-    const activityA = await prisma.projectActivity.create({ data: { title: `Test dept A activity ${RUN_ID}`, departmentId: deptA.id } });
+    const activityA = await fixtureCreateActivity(prisma, { data: { title: `Test dept A activity ${RUN_ID}`, departmentId: deptA.id } });
+    await attachOwnDepartmentWorkspaces({ activityIds: [activityA.id] });
     activityIds.push(activityA.id);
-    const activityB = await prisma.projectActivity.create({ data: { title: `Test dept B activity ${RUN_ID}`, departmentId: deptB.id } });
+    const activityB = await fixtureCreateActivity(prisma, { data: { title: `Test dept B activity ${RUN_ID}`, departmentId: deptB.id } });
+    await attachOwnDepartmentWorkspaces({ activityIds: [activityB.id] });
     activityIds.push(activityB.id);
 
     console.log("Testing Department Manager ticket scope...\n");

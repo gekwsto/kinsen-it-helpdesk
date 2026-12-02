@@ -36,6 +36,7 @@
  *
  * Usage: npx tsx scripts/test-activity-status-department-isolation.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { AuthProvider, ActivityStatus, ActivityPriority, ProjectStatus, Role } from "@prisma/client";
 import {
@@ -109,8 +110,8 @@ async function main() {
 
     console.log("\nTest 5-6: Disabling a status removes it from 'new activity' options but existing activities keep reading its real historical label/color\n");
     owner = await prisma.user.create({ data: { email: `test-status-iso-${RUN_ID}@kinsen.gr`, authProvider: AuthProvider.CREDENTIALS, role: Role.USER } });
-    project = await prisma.project.create({ data: { title: `Test Status Iso Project ${RUN_ID}`, status: ProjectStatus.IN_PROGRESS, departmentId: itDept.id, ownerId: owner.id } });
-    const blockedActivity = await prisma.projectActivity.create({
+    project = await fixtureCreateProject(prisma, { data: { title: `Test Status Iso Project ${RUN_ID}`, status: ProjectStatus.IN_PROGRESS, departmentId: itDept.id, ownerId: owner.id } });
+    const blockedActivity = await fixtureCreateActivity(prisma, {
       data: { title: `Test BLOCKED Activity ${RUN_ID}`, status: ActivityStatus.BLOCKED, priority: ActivityPriority.MEDIUM, departmentId: itDept.id, projectId: project.id, progress: await getActivityProgressFromStatus(itDept.id, ActivityStatus.BLOCKED) },
     });
     activityIds.push(blockedActivity.id);
@@ -123,8 +124,12 @@ async function main() {
     // prove the DISPLAY resolver still reads it correctly; the actual
     // guard behavior is proven separately in test 7 below via the shared
     // countActivitiesUsingStatus function the route itself calls.
-    const blockedRowLabel = (await prisma.activityStatusConfig.findUniqueOrThrow({ where: { departmentId_status: { departmentId: itDept.id, status: ActivityStatus.BLOCKED } } })).label;
+    // Multi-Workspace D1: runtime reads the ONE global row — disable THAT
+    // (restored immediately below); a legacy department row has no effect.
+    const blockedRowLabel = (await prisma.globalActivityStatusConfig.findUniqueOrThrow({ where: { status: ActivityStatus.BLOCKED } })).label;
     await prisma.activityStatusConfig.update({ where: { departmentId_status: { departmentId: itDept.id, status: ActivityStatus.BLOCKED } }, data: { isEnabled: false } });
+    check("Disabling only the LEGACY department row leaves BLOCKED offered (history only)", (await getEnabledActivityStatusesForDepartment(itDept.id)).some((r) => r.status === "BLOCKED"));
+    await prisma.globalActivityStatusConfig.update({ where: { status: ActivityStatus.BLOCKED }, data: { isEnabled: false } });
 
     const enabledAfter = await getEnabledActivityStatusesForDepartment(itDept.id);
     check("BLOCKED is NOT offered for new activities after disabling", !enabledAfter.some((r) => r.status === "BLOCKED"));
@@ -134,7 +139,8 @@ async function main() {
     check("The existing BLOCKED activity's status still resolves its REAL historical label (never hidden/hardcoded)", blockedDisplay.label === blockedRowLabel);
     check("resolveActivityStatusDisplay's isEnabled correctly reports false (disabled) without hiding label/color", blockedDisplay.isEnabled === false);
 
-    // Restore for the delete-guard test below.
+    // Restore (global + legacy) for the delete-guard test below.
+    await prisma.globalActivityStatusConfig.update({ where: { status: ActivityStatus.BLOCKED }, data: { isEnabled: true } });
     await prisma.activityStatusConfig.update({ where: { departmentId_status: { departmentId: itDept.id, status: ActivityStatus.BLOCKED } }, data: { isEnabled: true } });
 
     console.log("\nTest 7: Delete is blocked while an activity uses the status (usage-analysis guard, shared with Activity Progress); allowed once unused\n");
@@ -152,10 +158,17 @@ async function main() {
     console.log("\nTest 8: Terminal resolution reads the SAME ActivityStatusConfig row this admin UI edits — no second mechanism\n");
     const completedTerminalBefore = await isActivityStatusTerminal(itDept.id, ActivityStatus.COMPLETED);
     check("COMPLETED starts terminal (starter default)", completedTerminalBefore === true);
+    // Multi-Workspace D1: the admin UI now edits the ONE global row.
     await prisma.activityStatusConfig.update({ where: { departmentId_status: { departmentId: itDept.id, status: ActivityStatus.COMPLETED } }, data: { isTerminal: false } });
-    const completedTerminalAfter = await isActivityStatusTerminal(itDept.id, ActivityStatus.COMPLETED);
-    check("Editing isTerminal via the SAME row the admin UI writes is immediately reflected by the terminal resolver", completedTerminalAfter === false);
+    check("Editing a LEGACY department row's isTerminal has no runtime effect", (await isActivityStatusTerminal(itDept.id, ActivityStatus.COMPLETED)) === true);
     await prisma.activityStatusConfig.update({ where: { departmentId_status: { departmentId: itDept.id, status: ActivityStatus.COMPLETED } }, data: { isTerminal: true } });
+    await prisma.globalActivityStatusConfig.update({ where: { status: ActivityStatus.COMPLETED }, data: { isTerminal: false } });
+    try {
+      const completedTerminalAfter = await isActivityStatusTerminal(itDept.id, ActivityStatus.COMPLETED);
+      check("Editing isTerminal on the GLOBAL row the admin UI writes is immediately reflected by the terminal resolver", completedTerminalAfter === false);
+    } finally {
+      await prisma.globalActivityStatusConfig.update({ where: { status: ActivityStatus.COMPLETED }, data: { isTerminal: true } });
+    }
 
     console.log("\nTest 9: A new department gets independent starter rows — editing it never touches IT/Sales\n");
     newDept = await createDepartment({ name: `Test New Dept Status Isolation ${RUN_ID}` });

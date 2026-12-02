@@ -1,14 +1,10 @@
 import { resolveProjectStatusWrite } from "@/lib/services/project-status-service";
 import { NextRequest, NextResponse } from "next/server";
+import { canCreateProjectInWorkspaces } from "@/lib/services/workspace-authorization-service";
+import { initializeProjectWorkspaces, auditActorFor, WorkspaceRuleError } from "@/lib/services/workspace-assignment-service";
 import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/permissions";
-import {
-  buildProjectListWhere,
-  resolveDepartmentForCreate,
-  departmentDenialMessage,
-  departmentDenialStatus,
-} from "@/lib/services/department-scope-service";
-import { getActiveWorkspace } from "@/lib/services/workspace-service";
+import { buildProjectListWhere } from "@/lib/services/department-scope-service";
 import { userHasAssignablePermissionForEntity } from "@/lib/services/assignment-eligibility-service";
 import { resolveActiveDepartmentMemberIds } from "@/lib/services/department-membership-service";
 import { resolveProjectAudienceOrganizationalIds, resolveSystemWideActiveUserIds } from "@/lib/services/project-audience-service";
@@ -76,6 +72,9 @@ export async function GET(req: NextRequest) {
         include: {
           owner: { select: { id: true, name: true, email: true, image: true } },
           department: { select: { id: true, name: true } },
+          // "Implemented by" — lets the Activity form restrict an Activity's
+          // Workspaces to its Project's.
+          implementationWorkspaces: { select: { departmentId: true, department: { select: { id: true, name: true, isActive: true, company: { select: { name: true } } } } } },
           businessUnit: { select: { id: true, name: true } },
           members: { select: { id: true, name: true, image: true } },
           _count: { select: { activities: true } },
@@ -103,27 +102,28 @@ export async function POST(req: NextRequest) {
     const data = createProjectSchema.merge(facilitiesProjectFieldsSchema).parse(body);
     const { memberEligibilitySource } = createProjectMemberEligibilitySchema.parse(body);
 
-    // No explicit departmentId in the body — fall back to the caller's
-    // active workspace (Phase 2B) before resolveDepartmentForCreate's own
-    // primary/sole-membership fallback.
-    let effectiveRequestedDepartmentId = data.departmentId;
-    if (!effectiveRequestedDepartmentId) {
-      const activeWorkspace = await getActiveWorkspace(session.user.id, session.user.role);
-      effectiveRequestedDepartmentId = activeWorkspace.departmentId ?? undefined;
+    // Multi-Workspace: two independent, REQUIRED concepts —
+    //  - "Department Belongs to" (departmentId): any ACTIVE Department
+    //    (approved; business ownership is not implementation authority);
+    //  - "Implemented by" (implementationWorkspaces): explicit, >= 1; the
+    //    caller needs project.create in EVERY selected Workspace
+    //    (workspace-authorization-service). Neither is derived from the other.
+    if (!data.departmentId) {
+      return NextResponse.json({ error: "Select the department this project belongs to.", code: "department_required", field: "departmentId" }, { status: 400 });
     }
-
-    const deptResolution = await resolveDepartmentForCreate(
-      session.user.id,
-      session.user.role,
-      effectiveRequestedDepartmentId,
-      "project.create"
-    );
-    if ("denied" in deptResolution) {
-      return NextResponse.json(
-        { error: departmentDenialMessage(deptResolution.denied) },
-        { status: departmentDenialStatus(deptResolution.denied) }
-      );
+    if (!data.implementationWorkspaces?.length) {
+      return NextResponse.json({ error: "Select at least one implementing department.", code: "workspace_required", field: "implementationWorkspaces" }, { status: 400 });
     }
+    const belongsTo = await prisma.department.findUnique({ where: { id: data.departmentId }, select: { id: true, isActive: true } });
+    if (!belongsTo || !belongsTo.isActive) {
+      return NextResponse.json({ error: "Select an active department this project belongs to.", code: "invalid_department", field: "departmentId" }, { status: 400 });
+    }
+    const workspaceIds = data.implementationWorkspaces.map((w) => w.departmentId);
+    const createAuth = await canCreateProjectInWorkspaces({ userId: session.user.id, role: session.user.role, customRoleId: session.user.customRoleId }, workspaceIds);
+    if (!createAuth.ok) {
+      return NextResponse.json({ error: "You can't create projects implemented by one of the selected departments.", code: "forbidden_workspace", field: "implementationWorkspaces" }, { status: 403 });
+    }
+    const deptResolution = { departmentId: belongsTo.id };
 
     const {
       memberIds,
@@ -131,6 +131,7 @@ export async function POST(req: NextRequest) {
       endDate,
       actualTotalDaysOverride,
       departmentId: _ignoredDepartmentId,
+      implementationWorkspaces: _implementationWorkspaces,
       facilitiesCompany,
       facilitiesLocation,
       facilitiesStartPrecision,
@@ -201,7 +202,9 @@ export async function POST(req: NextRequest) {
     // against the RAW body (not `data`) so an attempt is caught even if
     // Zod would otherwise have rejected/stripped the value.
     const facilitiesServicesDepartmentId = await getFacilitiesServicesDepartmentId();
-    const isFacilitiesWorkspace = !!facilitiesServicesDepartmentId && deptResolution.departmentId === facilitiesServicesDepartmentId;
+    // Facilities-specific fields apply when Facilities Services is one of the
+    // Project's IMPLEMENTATION Workspaces (approved).
+    const isFacilitiesWorkspace = !!facilitiesServicesDepartmentId && workspaceIds.includes(facilitiesServicesDepartmentId);
     if (!isFacilitiesWorkspace && hasFacilitiesFieldsPresent(body)) {
       return NextResponse.json(
         { error: "Facilities-specific fields can only be set for a Project in the Facilities Services workspace.", code: "facilities_fields_not_allowed" },
@@ -248,7 +251,15 @@ export async function POST(req: NextRequest) {
     // never whether one runs at all.
     if (memberIds.length > 0) {
       if (memberEligibilitySource === "workspaceMembership") {
-        const validatedMemberIds = await resolveActiveDepartmentMemberIds(deptResolution.departmentId, memberIds);
+        // Active member of ANY implementation Workspace.
+        let validatedMemberIds: string[] | null = null;
+        const remaining = new Set(memberIds);
+        for (const w of workspaceIds) {
+          const ok = await resolveActiveDepartmentMemberIds(w, [...remaining].filter(Boolean));
+          if (ok) { remaining.clear(); validatedMemberIds = memberIds; break; }
+          for (const id of [...remaining]) if ((await resolveActiveDepartmentMemberIds(w, [id])) !== null) remaining.delete(id);
+        }
+        if (remaining.size === 0) validatedMemberIds = memberIds;
         if (validatedMemberIds === null) {
           return NextResponse.json(
             { error: "One or more selected members are not active members of this workspace.", code: "assignee_not_assignable" },
@@ -257,7 +268,8 @@ export async function POST(req: NextRequest) {
         }
       } else {
         for (const userId of memberIds) {
-          const assignable = await userHasAssignablePermissionForEntity(userId, "project", deptResolution.departmentId);
+          let assignable = false;
+          for (const w of workspaceIds) if (await userHasAssignablePermissionForEntity(userId, "project", w)) { assignable = true; break; }
           if (!assignable) {
             return NextResponse.json(
               { error: "One or more selected members cannot be assigned to projects in this department.", code: "assignee_not_assignable" },
@@ -276,7 +288,9 @@ export async function POST(req: NextRequest) {
       override: actualTotalDaysOverride ?? undefined,
     });
 
-    const project = await prisma.project.create({
+    const actor = await auditActorFor(session.user.id);
+    const project = await prisma.$transaction(async (tx) => {
+    const created = await tx.project.create({
       data: {
         ...rest,
         status: statusWrite.status,
@@ -336,6 +350,9 @@ export async function POST(req: NextRequest) {
         _count: { select: { activities: true } },
       },
     });
+    await initializeProjectWorkspaces(tx, { id: created.id, title: created.title }, data.implementationWorkspaces!, actor);
+    return created;
+    });
 
     // Published only after the create has actually committed above — the
     // new project needs to appear in every open, matching Project list.
@@ -343,6 +360,9 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json(project, { status: 201 });
   } catch (error: any) {
+    if (error instanceof WorkspaceRuleError) {
+      return NextResponse.json({ error: error.message, code: error.code, field: "implementationWorkspaces", details: error.details }, { status: 400 });
+    }
     const statusRejection = projectStatusTriggerRejection(error);
     if (statusRejection) return statusRejection;
     if (error.name === "ZodError") {

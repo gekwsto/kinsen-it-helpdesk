@@ -18,6 +18,8 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-resource-planning-filter-navigation.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { chromium, type Page } from "playwright";
 import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/prisma";
@@ -49,9 +51,10 @@ async function main() {
   const nowLocal = new Date();
   const ymd = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, "0")}-${String(nowLocal.getDate()).padStart(2, "0")}`;
   const today = new Date(`${ymd}T00:00:00.000Z`);
-  const project = await prisma.project.create({ data: { title: `BVRF Project ${RUN}`, departmentId: dept.id, ownerId: admin.id } });
-  await prisma.projectActivity.create({ data: { title: `BVRF TodoHigh ${RUN}`, projectId: project.id, departmentId: dept.id, status: ActivityStatus.TODO, priority: ActivityPriority.HIGH, startDate: today, dueDate: today, assignedUsers: { connect: [{ id: todoHigh.id }] } } });
-  await prisma.projectActivity.create({ data: { title: `BVRF ProgLow ${RUN}`, projectId: project.id, departmentId: dept.id, status: ActivityStatus.IN_PROGRESS, priority: ActivityPriority.LOW, startDate: today, dueDate: today, assignedUsers: { connect: [{ id: progLow.id }] } } });
+  const project = await fixtureCreateProject(prisma, { data: { title: `BVRF Project ${RUN}`, departmentId: dept.id, ownerId: admin.id } });
+  await attachOwnDepartmentWorkspaces({ projectIds: [project.id] });
+  await attachOwnDepartmentWorkspaces({ activityIds: [(await fixtureCreateActivity(prisma, { data: { title: `BVRF TodoHigh ${RUN}`, projectId: project.id, departmentId: dept.id, status: ActivityStatus.TODO, priority: ActivityPriority.HIGH, startDate: today, dueDate: today, assignedUsers: { connect: [{ id: todoHigh.id }] } } })).id] });
+  await attachOwnDepartmentWorkspaces({ activityIds: [(await fixtureCreateActivity(prisma, { data: { title: `BVRF ProgLow ${RUN}`, projectId: project.id, departmentId: dept.id, status: ActivityStatus.IN_PROGRESS, priority: ActivityPriority.LOW, startDate: today, dueDate: today, assignedUsers: { connect: [{ id: progLow.id }] } } })).id] });
   const boardUrl = `${BASE}/projects/resource-planning?departmentId=${dept.id}&view=week&from=${ymd}`;
 
   const browser = await chromium.launch();

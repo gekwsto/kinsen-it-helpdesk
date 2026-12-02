@@ -6,6 +6,7 @@ import { getActiveWorkspace } from "@/lib/services/workspace-service";
 import { getFacilitiesServicesDepartmentId } from "@/lib/services/project-facilities-service";
 import { Button } from "@/components/ui/button";
 import { ProjectForm } from "@/components/projects/project-form";
+import { listProjectRequestDestinationDepartments } from "@/lib/services/project-request-service";
 import { ChevronLeft } from "lucide-react";
 import Link from "next/link";
 
@@ -72,10 +73,11 @@ export default async function NewProjectPage({
       getFacilitiesServicesDepartmentId(),
       getAccessibleDepartmentSummaries(session.user.id, session.user.role, "project.create"),
     ]);
-    const setupDepartments = [
-      { id: request.department.id, name: request.department.name },
-      ...creatableDepartments.filter((d) => d.id !== request.department.id).map((d) => ({ id: d.id, name: d.name })),
-    ];
+    // "Implemented by" options: ONLY Departments where the user holds
+    // project.create (Decision 2 — the request's own Department is not
+    // exempt; request approval authority never grants implementation
+    // authority). Server-enforced again in createProjectFromApprovedRequest.
+    const setupDepartments = creatableDepartments.map((d) => ({ id: d.id, name: d.name }));
 
     return (
       // No max-width cap (previously max-w-2xl, then max-w-4xl) — a fixed
@@ -106,6 +108,7 @@ export default async function NewProjectPage({
             back to, never a fabricated historical fact. */}
         <ProjectForm
           departments={setupDepartments}
+          businessDepartments={await listProjectRequestDestinationDepartments()}
           editableDepartmentIds={[]}
           mode="fromRequest"
           fromRequestId={request.id}
@@ -193,6 +196,7 @@ export default async function NewProjectPage({
 
       <ProjectForm
         departments={departments}
+        businessDepartments={await listProjectRequestDestinationDepartments()}
         editableDepartmentIds={editableDepartmentIds}
         defaultDepartmentId={defaultDepartmentId}
         facilitiesServicesDepartmentId={facilitiesServicesDepartmentId}

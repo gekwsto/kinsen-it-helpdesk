@@ -18,6 +18,8 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-detail-pages-responsive.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { chromium, type Page } from "playwright";
 import { mkdirSync } from "node:fs";
 import { prisma } from "@/lib/prisma";
@@ -120,7 +122,7 @@ async function main() {
     });
     projectRequestIds.push(pr.id);
 
-    const project = await prisma.project.create({
+    const project = await fixtureCreateProject(prisma, {
       data: {
         title: `${TAG} Dense Project`,
         description: "A fixture project exercising every card on the Project Details page at once.",
@@ -141,6 +143,7 @@ async function main() {
         members: { connect: [{ id: admin.id }] },
       },
     });
+    await attachOwnDepartmentWorkspaces({ projectIds: [project.id] });
     projectIds.push(project.id);
 
     const goal = await prisma.yearlyGoal.create({
@@ -149,7 +152,7 @@ async function main() {
     yearlyGoalIds.push(goal.id);
 
     for (let i = 0; i < 3; i++) {
-      const a = await prisma.projectActivity.create({
+      const a = await fixtureCreateActivity(prisma, {
         data: {
           title: `${TAG} Project Activity ${i}`,
           projectId: project.id,
@@ -163,6 +166,7 @@ async function main() {
           sequence: i,
         },
       });
+      await attachOwnDepartmentWorkspaces({ activityIds: [a.id] });
       activityIds.push(a.id);
     }
 
@@ -179,13 +183,15 @@ async function main() {
     ticketIds.push(projectTicket.id);
 
     // ══════════════════════ Dense Activity fixture (Dependencies + Related Tickets) ══════════════════════
-    const activityA = await prisma.projectActivity.create({
+    const activityA = await fixtureCreateActivity(prisma, {
       data: { title: `${TAG} Dense Activity`, departmentId: dept.id, description: "A fixture standalone Activity exercising Dependencies + Related Tickets side by side." },
     });
+    await attachOwnDepartmentWorkspaces({ activityIds: [activityA.id] });
     activityIds.push(activityA.id);
-    const activityB = await prisma.projectActivity.create({
+    const activityB = await fixtureCreateActivity(prisma, {
       data: { title: `${TAG} Dependency Activity`, departmentId: dept.id },
     });
+    await attachOwnDepartmentWorkspaces({ activityIds: [activityB.id] });
     activityIds.push(activityB.id);
 
     const dependency = await prisma.activityDependency.create({

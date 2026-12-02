@@ -43,6 +43,7 @@
  *          unauthorized user's id can therefore never turn them into an
  *          authorized viewer, or even into a recorded mention.
  */
+import { getActivityWorkspaceIds, getProjectWorkspaceIds } from "@/lib/services/workspace-authorization-service";
 import { prisma } from "@/lib/prisma";
 import { Role, DepartmentRole } from "@prisma/client";
 import { canViewTicket, hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
@@ -146,10 +147,17 @@ async function loadActivityDepartmentId(activityId: string): Promise<string | nu
   return activity?.departmentId;
 }
 
+async function loadWorkspaceIds(entityType: "project" | "activity", entityId: string): Promise<string[]> {
+  return entityType === "project" ? getProjectWorkspaceIds(entityId) : getActivityWorkspaceIds(entityId);
+}
+
 /** Broad, cheap candidate pool for a project/activity — a superset of who hasEffectiveEntityPermission(..., viewKey) could possibly say yes to (built-in/global-custom-role grants AND department-scoped grants for this entity's own department alike). */
-async function buildProjectOrActivityOrConditions(viewKey: string, departmentId: string | null): Promise<Record<string, unknown>[]> {
+async function buildProjectOrActivityOrConditions(viewKey: string, departmentId: string | null, workspaceIds: string[] = []): Promise<Record<string, unknown>[]> {
   const { departmentRoles, globalRoles, allRoleKeys } = await getRoleKeysWithPermission(viewKey);
-  const effectiveDeptId = departmentId ?? (await getDefaultLegacyDepartmentId());
+  const businessDeptId = departmentId ?? (await getDefaultLegacyDepartmentId());
+  // Multi-Workspace: viewers come from Department Belongs to OR any implementation Workspace.
+  const scopeIds = Array.from(new Set([businessDeptId, ...workspaceIds].filter((d): d is string => !!d)));
+  const effectiveDeptId = scopeIds.length > 0 ? { in: scopeIds } : null;
 
   const orConditions: Record<string, unknown>[] = [{ role: { in: globalRoles } }];
   if (allRoleKeys.length > 0) {
@@ -186,7 +194,7 @@ async function buildTicketOrConditions(ticket: TicketViewContext): Promise<Recor
   return orConditions;
 }
 
-async function candidateCanView(entityType: MentionEntityType, candidate: CandidateRow, ctx: { ticket?: TicketViewContext; departmentId?: string | null }): Promise<boolean> {
+async function candidateCanView(entityType: MentionEntityType, candidate: CandidateRow, ctx: { ticket?: TicketViewContext; departmentId?: string | null; workspaceIds?: string[] }): Promise<boolean> {
   if (entityType === "ticket") {
     return canViewTicket(candidate.id, candidate.role, ctx.ticket!);
   }
@@ -209,7 +217,11 @@ async function candidateCanView(entityType: MentionEntityType, candidate: Candid
   // must stay scoped to THIS entity's own department, exactly like the
   // ticket.linkProjectActivity fix.
   const permKey = entityType === "project" ? "project.view" : "activity.view";
-  return hasEffectiveEntityPermission(candidate.id, candidate.role, candidate.customRoleId, ctx.departmentId ?? null, permKey);
+  // Multi-Workspace: view in Department Belongs to OR any implementation Workspace (same rule as canViewProjectByDepartment / canViewActivity).
+  for (const d of new Set<string | null>([ctx.departmentId ?? null, ...(ctx.workspaceIds ?? [])])) {
+    if (await hasEffectiveEntityPermission(candidate.id, candidate.role, candidate.customRoleId, d, permKey)) return true;
+  }
+  return false;
 }
 
 export interface SearchMentionCandidatesParams {
@@ -233,7 +245,7 @@ export async function searchMentionCandidates(params: SearchMentionCandidatesPar
   const poolSize = limit * 4;
 
   let orConditions: Record<string, unknown>[];
-  let ctx: { ticket?: TicketViewContext; departmentId?: string | null };
+  let ctx: { ticket?: TicketViewContext; departmentId?: string | null; workspaceIds?: string[] };
 
   if (params.entityType === "ticket") {
     const ticket = await loadTicketContext(params.entityId);
@@ -246,8 +258,9 @@ export async function searchMentionCandidates(params: SearchMentionCandidatesPar
       : await loadActivityDepartmentId(params.entityId);
     if (departmentId === undefined) return []; // entity not found
     const viewKey = params.entityType === "project" ? "project.view" : "activity.view";
-    orConditions = await buildProjectOrActivityOrConditions(viewKey, departmentId);
-    ctx = { departmentId };
+    const workspaceIds = await loadWorkspaceIds(params.entityType, params.entityId);
+    orConditions = await buildProjectOrActivityOrConditions(viewKey, departmentId, workspaceIds);
+    ctx = { departmentId, workspaceIds };
   }
 
   const pool = await fetchCandidatePool(orConditions, params.query, poolSize);
@@ -282,7 +295,7 @@ export async function resolveEligibleMentionUsers(params: ResolveEligibleMention
   const uniqueIds = Array.from(new Set(params.requestedUserIds.filter((id) => typeof id === "string" && id.length > 0)));
   if (uniqueIds.length === 0) return [];
 
-  let ctx: { ticket?: TicketViewContext; departmentId?: string | null };
+  let ctx: { ticket?: TicketViewContext; departmentId?: string | null; workspaceIds?: string[] };
   if (params.entityType === "ticket") {
     const ticket = await loadTicketContext(params.entityId);
     if (!ticket) return [];
@@ -292,7 +305,7 @@ export async function resolveEligibleMentionUsers(params: ResolveEligibleMention
       ? await loadProjectDepartmentId(params.entityId)
       : await loadActivityDepartmentId(params.entityId);
     if (departmentId === undefined) return [];
-    ctx = { departmentId };
+    ctx = { departmentId, workspaceIds: await loadWorkspaceIds(params.entityType, params.entityId) };
   }
 
   const candidates = await prisma.user.findMany({

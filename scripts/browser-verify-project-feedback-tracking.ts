@@ -11,6 +11,8 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-project-feedback-tracking.ts
  */
+import { fixtureCreateProject } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { chromium, type Browser, type Page } from "playwright";
 import { prisma } from "@/lib/prisma";
 import { createDepartment } from "@/lib/services/department-service";
@@ -95,7 +97,8 @@ async function main() {
     const mkProject = async (tag: string, rps: { id: string }[], status: ProjectStatus = ProjectStatus.IN_PROGRESS) => {
       const pr = await prisma.projectRequest.create({ data: { title: `${TAG} ${tag}`, departmentId: dept.id, requesterId: owner.id, approverId: admin.id, approvedAt: new Date(), status: "APPROVED", source: "STANDARD" } });
       ids.requests.push(pr.id);
-      const p = await prisma.project.create({ data: { title: `${TAG} ${tag}`, departmentId: dept.id, ownerId: owner.id, owners: { connect: [{ id: owner.id }] }, projectRequestId: pr.id, status, responsiblePeople: { connect: rps.map((r) => ({ id: r.id })) } } });
+      const p = await fixtureCreateProject(prisma, { data: { title: `${TAG} ${tag}`, departmentId: dept.id, ownerId: owner.id, owners: { connect: [{ id: owner.id }] }, projectRequestId: pr.id, status, responsiblePeople: { connect: rps.map((r) => ({ id: r.id })) } } });
+      await attachOwnDepartmentWorkspaces({ projectIds: [p.id] });
       ids.projects.push(p.id);
       return p.id;
     };

@@ -34,6 +34,7 @@
  * Must run with --experimental-test-module-mocks.
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-project-member-eligibility-reconciliation.ts
  */
+import { withImplementedBy } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import { NextRequest } from "next/server";
@@ -84,7 +85,7 @@ async function main() {
   const realNextServer = await import("next/server");
   mock.module("next/server", { namedExports: { ...realNextServer, after: (_cb: () => unknown) => {} } });
 
-  const { POST: postProjects } = await import("@/app/api/projects/route");
+  const postProjects = withImplementedBy("project", (await import("@/app/api/projects/route")).POST);
 
   const jsonReq = (body: unknown) =>
     new NextRequest("http://localhost/api/projects", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });

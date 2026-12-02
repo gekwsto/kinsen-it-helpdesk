@@ -23,6 +23,7 @@
 const serverOnlyPath = require.resolve("server-only");
 require.cache[serverOnlyPath] = { id: serverOnlyPath, filename: serverOnlyPath, loaded: true, exports: {} } as NodeModule;
 
+import { fixtureCreateProject } from "./workspace-test-fixture";
 import { addMonths } from "date-fns";
 import { prisma } from "@/lib/prisma";
 import { Role, RoleScope, DepartmentRole, MembershipSource } from "@prisma/client";
@@ -83,6 +84,9 @@ async function main() {
     const role = await prisma.customRole.create({ data: { key: `SR_${label}-${RUN_ID}`, name: `${label} ${RUN_ID}`, scope: RoleScope.DEPARTMENT, isActive: true } });
     customRoleIds.push(role.id);
     await prisma.rolePermission.create({ data: { roleKey: role.key, permissionId: permission.id } });
+    // Multi-Workspace Decision 2: completing setup also needs project.create in every implementing Department.
+    const create = await prisma.permission.findUniqueOrThrow({ where: { key: "project.create" } });
+    await prisma.rolePermission.create({ data: { roleKey: role.key, permissionId: create.id } });
     return role;
   }
   async function makeUser(local: string) {
@@ -134,6 +138,7 @@ async function main() {
       description: "Test",
       status: "PLANNING" as const,
       priority: 2,
+      implementationWorkspaces: [{ departmentId: dept.id }],
       subDepartmentId: null,
       ownerIds: [requester.id],
       audienceIds: [],
@@ -306,7 +311,7 @@ async function main() {
     await prisma.projectRequestSetupReminder.update({ where: { id: reminder8.id }, data: { status: "PROCESSING", claimedAt: afterDue(reminder8), claimToken: token8 } });
     const outcome8 = await svc.processClaimedSetupReminder(reminder8.id, token8, afterDue(reminder8), {
       beforeFinalTransaction: async () => {
-        await prisma.project.create({ data: { title: `Race Project ${RUN_ID}`, ownerId: requester.id, projectRequestId: r8.id } });
+        await fixtureCreateProject(prisma, { data: { title: `Race Project ${RUN_ID}`, ownerId: requester.id, projectRequestId: r8.id } });
       },
     });
     check(

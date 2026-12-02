@@ -11,6 +11,9 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/browser-verify-activity-request-origin-ui.ts
  */
+import { fixtureCreateProject } from "./workspace-test-fixture";
+import { withImplementedBy } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import { chromium, type Page } from "playwright";
@@ -113,7 +116,7 @@ async function main() {
     const requestsPOST = (await import("@/app/api/project-requests/route")).POST;
     const intermediateApprovalPOST = (await import("@/app/api/project-requests/[id]/intermediate-approval/route")).POST;
     const approvalPOST = (await import("@/app/api/project-requests/[id]/approval/route")).POST;
-    const setupPOST = (await import("@/app/api/project-requests/[id]/project/route")).POST;
+    const setupPOST = withImplementedBy("setup", (await import("@/app/api/project-requests/[id]/project/route")).POST);
     const { NextRequest } = await import("next/server");
     const jsonReq = (body: unknown) => new NextRequest("http://localhost/x", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 
@@ -154,7 +157,8 @@ async function main() {
     const requestOriginProject = await setupRes.json();
     projectIds.push(requestOriginProject.id);
 
-    const manualProject = await prisma.project.create({ data: { title: `${TAG} manual project`, departmentId: dept.id, ownerId: admin.id } });
+    const manualProject = await fixtureCreateProject(prisma, { data: { title: `${TAG} manual project`, departmentId: dept.id, ownerId: admin.id } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [manualProject.id] });
     projectIds.push(manualProject.id);
     fixtureSession = null;
 
@@ -221,6 +225,12 @@ async function main() {
     await page.waitForTimeout(150);
     check("Task Sub Type cost shown as informational text after selecting", (await page.getByText(/Cost: 77\.00 EUR/).count()) > 0);
 
+    // Multi-Workspace: "Implemented by" is required and starts empty — pick one implementing Department.
+    await page.locator('[data-testid="activity-implemented-by-multiselect"][data-hydrated="true"]').waitFor({ timeout: 30000 });
+    await page.locator("#activity-implemented-by").click();
+    await page.getByTestId("workspace-option").first().waitFor({ timeout: 30000 });
+    await page.getByTestId("workspace-option").first().click();
+    await page.keyboard.press("Escape");
     await page.locator("#owner").click();
     await page.getByRole("option", { name: "System Administrator" }).first().click();
 

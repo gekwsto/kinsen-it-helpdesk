@@ -49,6 +49,7 @@
  * Usage: npx tsx scripts/test-ticket-project-activity-link.ts
  * Requires a reachable DATABASE_URL — reports clearly and exits if unreachable.
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { AuthProvider, ProjectStatus, ActivityStatus, ActivityPriority, Role, RoleScope, DepartmentRole, MembershipSource } from "@prisma/client";
@@ -218,26 +219,26 @@ async function main() {
       await prisma.user.delete({ where: { id: simpleUser.id } });
     }
 
-    const projectA = await prisma.project.create({ data: { title: `Test Link Project A ${RUN_ID}`, status: ProjectStatus.IN_PROGRESS, departmentId: deptA.id, ownerId: owner.id } });
+    const projectA = await fixtureCreateProject(prisma, { data: { title: `Test Link Project A ${RUN_ID}`, status: ProjectStatus.IN_PROGRESS, departmentId: deptA.id, ownerId: owner.id } });
     projectIds.push(projectA.id);
-    const projectA2 = await prisma.project.create({ data: { title: `Test Link Project A2 ${RUN_ID}`, status: ProjectStatus.IN_PROGRESS, departmentId: deptA.id, ownerId: owner.id } });
+    const projectA2 = await fixtureCreateProject(prisma, { data: { title: `Test Link Project A2 ${RUN_ID}`, status: ProjectStatus.IN_PROGRESS, departmentId: deptA.id, ownerId: owner.id } });
     projectIds.push(projectA2.id);
-    const projectB = await prisma.project.create({ data: { title: `Test Link Project B ${RUN_ID}`, status: ProjectStatus.IN_PROGRESS, departmentId: deptB.id, ownerId: owner.id } });
+    const projectB = await fixtureCreateProject(prisma, { data: { title: `Test Link Project B ${RUN_ID}`, status: ProjectStatus.IN_PROGRESS, departmentId: deptB.id, ownerId: owner.id } });
     projectIds.push(projectB.id);
 
-    const activityInProjectA = await prisma.projectActivity.create({
+    const activityInProjectA = await fixtureCreateActivity(prisma, {
       data: { title: `Test Link Activity in A ${RUN_ID}`, status: ActivityStatus.TODO, priority: ActivityPriority.MEDIUM, departmentId: deptA.id, projectId: projectA.id },
     });
     activityIds.push(activityInProjectA.id);
-    const standaloneActivityDeptA = await prisma.projectActivity.create({
+    const standaloneActivityDeptA = await fixtureCreateActivity(prisma, {
       data: { title: `Test Link Standalone Activity A ${RUN_ID}`, status: ActivityStatus.TODO, priority: ActivityPriority.MEDIUM, departmentId: deptA.id },
     });
     activityIds.push(standaloneActivityDeptA.id);
-    const activityDeptB = await prisma.projectActivity.create({
+    const activityDeptB = await fixtureCreateActivity(prisma, {
       data: { title: `Test Link Activity B ${RUN_ID}`, status: ActivityStatus.TODO, priority: ActivityPriority.MEDIUM, departmentId: deptB.id },
     });
     activityIds.push(activityDeptB.id);
-    const legacyActivityNoDept = await prisma.projectActivity.create({
+    const legacyActivityNoDept = await fixtureCreateActivity(prisma, {
       data: { title: `Test Link Legacy Activity ${RUN_ID}`, status: ActivityStatus.TODO, priority: ActivityPriority.MEDIUM },
     });
     activityIds.push(legacyActivityNoDept.id);

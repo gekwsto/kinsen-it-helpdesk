@@ -12,6 +12,8 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-participation-visibility.ts [screenshotDir]
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { chromium, type Page } from "playwright";
 import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/prisma";
@@ -50,17 +52,20 @@ async function main() {
   const eligibleIdle = await mk("EligibleIdle");
   await membershipFixture.create({ data: { userId: eligibleIdle.id, departmentId: dept.id, role: DepartmentRole.AGENT_ASSIGNEE, source: "MANUAL" } });
   await membershipFixture.create({ data: { userId: assignee.id, departmentId: dept.id, role: DepartmentRole.AGENT_ASSIGNEE, source: "MANUAL" } });
-  const p1 = await prisma.project.create({
+  const p1 = await fixtureCreateProject(prisma, {
     data: { title: `BVPV Project ${RUN}`, departmentId: dept.id, ownerId: owner.id, owners: { connect: [{ id: owner.id }, { id: adminPart.id }] }, responsiblePeople: { connect: [{ id: assignee.id }] },
       startDate: utc(-3), endDate: utc(10), expectedStartDate: utc(-3), expectedFinishDate: utc(10) },
   });
-  const a1 = await prisma.projectActivity.create({
+  await attachOwnDepartmentWorkspaces({ projectIds: [p1.id] });
+  const a1 = await fixtureCreateActivity(prisma, {
     data: { title: `BVPV Scheduled ${RUN}`, projectId: p1.id, departmentId: dept.id, status: ActivityStatus.IN_PROGRESS, ownerId: actOwner.id,
       startDate: utc(0), dueDate: utc(1), expectedStartDate: utc(0), expectedFinishDate: utc(1), assignedUsers: { connect: [{ id: assignee.id }] } },
   });
-  const a2 = await prisma.projectActivity.create({
+  await attachOwnDepartmentWorkspaces({ activityIds: [a1.id] });
+  const a2 = await fixtureCreateActivity(prisma, {
     data: { title: `BVPV Unscheduled ${RUN}`, projectId: p1.id, departmentId: dept.id, status: ActivityStatus.TODO, assignedUsers: { connect: [{ id: assignee.id }] } },
   });
+  await attachOwnDepartmentWorkspaces({ activityIds: [a2.id] });
   const names = { adminIdle: adminIdle.name!, adminPart: adminPart.name!, owner: owner.name!, actOwner: actOwner.name!, assignee: assignee.name!, eligibleIdle: eligibleIdle.name!, viewer: viewer.name! };
 
   const browser = await chromium.launch();

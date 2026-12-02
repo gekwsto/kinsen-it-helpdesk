@@ -8,6 +8,7 @@
  * Must run with --experimental-test-module-mocks (Node 24).
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-mention-reminder-response-race.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import { NextRequest } from "next/server";
@@ -103,11 +104,11 @@ async function main() {
     type Kind = "project" | "activity";
     const newEntity = async (kind: Kind) => {
       if (kind === "project") {
-        const p = await prisma.project.create({ data: { title: `RR project ${RUN_ID}-${projectIds.length}`, departmentId: dept.id, ownerId: author.id } });
+        const p = await fixtureCreateProject(prisma, { data: { title: `RR project ${RUN_ID}-${projectIds.length}`, departmentId: dept.id, ownerId: author.id } });
         projectIds.push(p.id);
         return p.id;
       }
-      const a = await prisma.projectActivity.create({ data: { title: `RR activity ${RUN_ID}-${activityIds.length}`, departmentId: dept.id } });
+      const a = await fixtureCreateActivity(prisma, { data: { title: `RR activity ${RUN_ID}-${activityIds.length}`, departmentId: dept.id } });
       activityIds.push(a.id);
       return a.id;
     };

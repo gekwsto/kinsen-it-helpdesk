@@ -35,6 +35,14 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
           return forbiddenResponse("You need final-approval rights for this department to complete this Project Request's setup.");
         case "forbidden_destination":
           return forbiddenResponse("You can't create a Project in the selected Workspace. Choose the request's Workspace or one where you're allowed to create Projects.");
+        case "invalid_department":
+          return NextResponse.json(apiError("invalid_department", "Select an active department this project belongs to.", { field: "departmentId" }), { status: 400 });
+        case "workspace_required":
+          return NextResponse.json(apiError("workspace_required", "Select at least one implementing department.", { field: "implementationWorkspaces" }), { status: 400 });
+        case "forbidden_workspace":
+          return NextResponse.json(apiError("forbidden_workspace", "You can't create projects implemented by one of the selected departments. Choose the request's department or one where you're allowed to create Projects.", { field: "implementationWorkspaces" }), { status: 403 });
+        case "invalid_workspace":
+          return NextResponse.json(apiError("invalid_workspace", result.error.message, { field: "implementationWorkspaces" }), { status: 400 });
         case "invalid_status":
           return NextResponse.json(
             apiError("invalid_status", "This Project Request must be APPROVED before its Project can be set up.", { field: "status" }),

@@ -21,6 +21,8 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-activity-completion-and-member-preview.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { chromium, type Page, type ConsoleMessage } from "playwright";
 import { prisma } from "@/lib/prisma";
 import { Role, AuthProvider } from "@prisma/client";
@@ -113,16 +115,19 @@ async function main() {
     }
     userIds.push(...members.map((m) => m.id));
 
-    const project = await prisma.project.create({
+    const project = await fixtureCreateProject(prisma, {
       data: { title: `BV Project ${RUN_ID}`, departmentId: dept.id, ownerId: admin.id, members: { connect: members.map((m) => ({ id: m.id })) } },
     });
+    await attachOwnDepartmentWorkspaces({ projectIds: [project.id] });
     projectIds.push(project.id);
-    const activityToToggle = await prisma.projectActivity.create({
+    const activityToToggle = await fixtureCreateActivity(prisma, {
       data: { title: `BV Activity Toggle ${RUN_ID}`, projectId: project.id, departmentId: dept.id, status: "IN_PROGRESS", isCompleted: false, assignedUsers: { connect: members.map((m) => ({ id: m.id })) } },
     });
-    const otherActivity = await prisma.projectActivity.create({
+    await attachOwnDepartmentWorkspaces({ activityIds: [activityToToggle.id] });
+    const otherActivity = await fixtureCreateActivity(prisma, {
       data: { title: `BV Activity Other ${RUN_ID}`, projectId: project.id, departmentId: dept.id, status: "TODO", isCompleted: false },
     });
+    await attachOwnDepartmentWorkspaces({ activityIds: [otherActivity.id] });
     activityIds.push(activityToToggle.id, otherActivity.id);
 
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });

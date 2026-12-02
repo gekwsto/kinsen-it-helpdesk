@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { ActivityPriority } from "@prisma/client";
 import { ACTIVITY_PRIORITY_LABEL } from "@/lib/activity-priority";
+import { getGlobalActivityStatusRows, getGlobalActivityPriorityRows, getGlobalProjectStatusRows, globalKeyedMap, GLOBAL_CONFIG_KEY } from "@/lib/services/global-lifecycle-config";
 
 /**
  * Department-scoped enablement + display order for ActivityPriority
@@ -36,14 +37,10 @@ type PriorityConfigMap = Record<string, Partial<Record<ActivityPriority, Priorit
 
 /** Bulk loader — same shape as getActivityTerminalConfigsForDepartments (lib/status-terminal.ts): one query for N departments, no pre-filled defaults. */
 export async function getActivityPriorityConfigsForDepartments(departmentIds: string[]): Promise<PriorityConfigMap> {
-  const uniqueIds = Array.from(new Set(departmentIds));
-  const rows = uniqueIds.length > 0
-    ? await prisma.activityPriorityConfig.findMany({ where: { departmentId: { in: uniqueIds } } })
-    : [];
-  const result: PriorityConfigMap = {};
-  for (const id of uniqueIds) result[id] = {};
-  for (const row of rows) result[row.departmentId][row.priority] = { sortOrder: row.sortOrder, isEnabled: row.isEnabled };
-  return result;
+  // GLOBAL Activity priority order/enablement — every key holds the same rows.
+  const inner: PriorityConfigMap[string] = {};
+  for (const r of await getGlobalActivityPriorityRows()) inner[r.priority] = { sortOrder: r.sortOrder, isEnabled: r.isEnabled };
+  return globalKeyedMap(departmentIds, "__no_department__", inner);
 }
 
 export function resolvePriorityConfigEntry(
@@ -51,7 +48,7 @@ export function resolvePriorityConfigEntry(
   departmentId: string | null,
   priority: ActivityPriority
 ): PriorityConfigEntry {
-  const value = departmentId ? configMap[departmentId]?.[priority] : undefined;
+  const value = ((departmentId ? configMap[departmentId] : undefined) ?? configMap[GLOBAL_CONFIG_KEY])?.[priority];
   if (value === undefined) {
     reportConfigGap(departmentId, priority);
     return { sortOrder: FAILSAFE_SORT_ORDER_ON_MISSING_CONFIG, isEnabled: FAILSAFE_ENABLED_ON_MISSING_CONFIG };

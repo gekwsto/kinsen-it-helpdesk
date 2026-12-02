@@ -18,6 +18,8 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-project-export.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { chromium, type Page } from "playwright";
 import ExcelJS from "exceljs";
 import { readFileSync } from "node:fs";
@@ -92,7 +94,7 @@ async function main() {
     const costSubType = await prisma.taskSubType.create({ data: { name: `${TAG}-cost-subtype`, cost: 150 } });
     taskSubTypeIds.push(costSubType.id);
 
-    const manualProject = await prisma.project.create({
+    const manualProject = await fixtureCreateProject(prisma, {
       data: {
         title: `${TAG} Manual Project`,
         status: ProjectStatus.PLANNING,
@@ -103,9 +105,10 @@ async function main() {
         endDate: new Date("2026-04-15"),
       },
     });
+    await attachOwnDepartmentWorkspaces({ projectIds: [manualProject.id] });
     projectIds.push(manualProject.id);
 
-    const inProgressProject = await prisma.project.create({
+    const inProgressProject = await fixtureCreateProject(prisma, {
       data: {
         title: `${TAG} In Progress Project`,
         status: ProjectStatus.IN_PROGRESS,
@@ -114,13 +117,14 @@ async function main() {
         departmentId: dept.id,
       },
     });
+    await attachOwnDepartmentWorkspaces({ projectIds: [inProgressProject.id] });
     projectIds.push(inProgressProject.id);
 
     // Activities on manualProject for the detail export's Financials sheet:
     // 150/day * 4 expected = 600 estimated, 150 * 2 actual = 300 actual.
-    await prisma.projectActivity.create({
+    await attachOwnDepartmentWorkspaces({ activityIds: [(await fixtureCreateActivity(prisma, {
       data: { title: `${TAG} Activity A`, projectId: manualProject.id, departmentId: dept.id, taskSubTypeId: costSubType.id, taskSubTypeCost: 150, expectedDays: 4, actualDays: 2 },
-    });
+    })).id] });
 
     const browserContext = await browser.newContext({ viewport: { width: 1440, height: 1000 }, acceptDownloads: true });
     const page = await browserContext.newPage();
@@ -187,7 +191,7 @@ async function main() {
     let startDateCell: ExcelJS.Cell | undefined;
     unfilteredSheet!.eachRow((row, rowNumber) => {
       if (rowNumber === 1) return;
-      if (row.getCell(1).value === manualProject.title) startDateCell = row.getCell(13);
+      if (row.getCell(1).value === manualProject.title) startDateCell = row.getCell(14); // Multi-Workspace: + "Workspace" column after "Department"
     });
     check(
       "9. Manual Project's Start Date cell is a real Date value with a date number format",

@@ -26,6 +26,8 @@
  * Server-time-zone independence: run it under TZ=UTC, TZ=Europe/Athens and
  * TZ=America/New_York — every assertion must pass unchanged.
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
 import fs from "node:fs/promises";
@@ -149,13 +151,17 @@ async function main() {
     ids.users.push(admin.id, agent.id);
 
     // P1: Actual in January, Expected in March. P2: Actual in March, no Expected at all.
-    const p1 = await prisma.project.create({ data: { title: `TL P1 ${RUN_ID}`, ownerId: admin.id, departmentId: dept.id, status: ProjectStatus.IN_PROGRESS, startDate: D("2027-01-04"), endDate: D("2027-01-24"), expectedStartDate: D("2027-03-01"), expectedFinishDate: D("2027-03-14") } });
-    const p2 = await prisma.project.create({ data: { title: `TL P2 ${RUN_ID}`, ownerId: admin.id, departmentId: dept.id, status: ProjectStatus.PLANNING, startDate: D("2027-03-15"), endDate: D("2027-03-20") } });
+    const p1 = await fixtureCreateProject(prisma, { data: { title: `TL P1 ${RUN_ID}`, ownerId: admin.id, departmentId: dept.id, status: ProjectStatus.IN_PROGRESS, startDate: D("2027-01-04"), endDate: D("2027-01-24"), expectedStartDate: D("2027-03-01"), expectedFinishDate: D("2027-03-14") } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [p1.id] });
+    const p2 = await fixtureCreateProject(prisma, { data: { title: `TL P2 ${RUN_ID}`, ownerId: admin.id, departmentId: dept.id, status: ProjectStatus.PLANNING, startDate: D("2027-03-15"), endDate: D("2027-03-20") } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [p2.id] });
     // P3: half-dated in both modes (start only) — never "in" a range it has no interval for.
-    const p3 = await prisma.project.create({ data: { title: `TL P3 ${RUN_ID}`, ownerId: admin.id, departmentId: dept.id, status: ProjectStatus.PLANNING, startDate: D("2027-01-10"), expectedStartDate: D("2027-03-02") } });
+    const p3 = await fixtureCreateProject(prisma, { data: { title: `TL P3 ${RUN_ID}`, ownerId: admin.id, departmentId: dept.id, status: ProjectStatus.PLANNING, startDate: D("2027-01-10"), expectedStartDate: D("2027-03-02") } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [p3.id] });
     ids.projects.push(p1.id, p2.id, p3.id);
     const mk = async (title: string, data: Record<string, unknown>) => {
-      const a = await prisma.projectActivity.create({ data: { title: `${title} ${RUN_ID}`, projectId: p1.id, departmentId: dept.id, status: ActivityStatus.IN_PROGRESS, priority: ActivityPriority.MEDIUM, assignedUsers: { connect: [{ id: agent.id }] }, ...data } });
+      const a = await fixtureCreateActivity(prisma, { data: { title: `${title} ${RUN_ID}`, projectId: p1.id, departmentId: dept.id, status: ActivityStatus.IN_PROGRESS, priority: ActivityPriority.MEDIUM, assignedUsers: { connect: [{ id: agent.id }] }, ...data } });
+      await attachOwnDepartmentWorkspaces({ activityIds: [a.id] });
       ids.activities.push(a.id);
       return a;
     };
@@ -386,9 +392,11 @@ async function main() {
     // Request-origin Activity: manual Expected Days survive every date-only mutation path.
     {
       const pr = await prisma.projectRequest.create({ data: { title: `TL RO Request ${RUN_ID}`, departmentId: dept.id, requesterId: admin.id, status: "APPROVED", source: "STANDARD" } });
-      const roProject = await prisma.project.create({ data: { title: `TL RO Project ${RUN_ID}`, ownerId: admin.id, departmentId: dept.id, status: ProjectStatus.IN_PROGRESS, projectRequestId: pr.id } });
+      const roProject = await fixtureCreateProject(prisma, { data: { title: `TL RO Project ${RUN_ID}`, ownerId: admin.id, departmentId: dept.id, status: ProjectStatus.IN_PROGRESS, projectRequestId: pr.id } });
+      await attachOwnDepartmentWorkspaces({ projectIds: [roProject.id] });
       ids.projects.push(roProject.id);
-      const ro = await prisma.projectActivity.create({ data: { title: `TL RO Activity ${RUN_ID}`, projectId: roProject.id, departmentId: dept.id, status: ActivityStatus.IN_PROGRESS, priority: ActivityPriority.MEDIUM, assignedUsers: { connect: [{ id: agent.id }] }, startDate: D("2027-01-04"), dueDate: D("2027-01-08"), expectedStartDate: D("2027-03-01"), expectedFinishDate: D("2027-03-05"), expectedDays: 4, taskSubTypeCost: "250.00", actualDays: null } });
+      const ro = await fixtureCreateActivity(prisma, { data: { title: `TL RO Activity ${RUN_ID}`, projectId: roProject.id, departmentId: dept.id, status: ActivityStatus.IN_PROGRESS, priority: ActivityPriority.MEDIUM, assignedUsers: { connect: [{ id: agent.id }] }, startDate: D("2027-01-04"), dueDate: D("2027-01-08"), expectedStartDate: D("2027-03-01"), expectedFinishDate: D("2027-03-05"), expectedDays: 4, taskSubTypeCost: "250.00", actualDays: null } });
+      await attachOwnDepartmentWorkspaces({ activityIds: [ro.id] });
       ids.activities.push(ro.id);
       // The user's manual estimate (differs from the 4 working days the dates imply).
       const manual = await patchActivity(ro.id, { expectedDaysOverride: 11 });

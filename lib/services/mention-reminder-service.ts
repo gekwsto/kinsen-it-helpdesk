@@ -18,10 +18,10 @@
  * retry/second worker can never create a second Notification; realtime + Web
  * Push run after commit through the existing dispatchCreatedNotification.
  */
+import { canEditActivity, canEditProjectFields, canViewActivity, canViewProjectByDepartment, getActivityWorkspaceIds, getProjectWorkspaceIds } from "@/lib/services/workspace-authorization-service";
 import { randomUUID } from "crypto";
 import type { Prisma, Role } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
 import { dispatchCreatedNotification } from "@/lib/notifications/create-notification";
 import {
   DEFAULT_MENTION_REMINDER_DELAY_MINUTES,
@@ -30,9 +30,6 @@ import {
 
 export type ReminderEntityType = "project" | "activity";
 
-const VIEW_KEY = { project: "project.view", activity: "activity.view" } as const;
-/** The permission that lets a user create a Note on that entity — the same key the Note-create routes enforce. */
-const NOTE_KEY = { project: "project.edit", activity: "activity.edit" } as const;
 
 export const DEFAULT_BATCH_SIZE = 50;
 export const MAX_BATCHES_PER_RUN = 10;
@@ -97,6 +94,8 @@ export async function updateMentionReminderDelay(minutes: number, updatedById: s
 export async function filterReminderEligibleUserIds(params: {
   entityType: ReminderEntityType;
   entityDepartmentId: string | null;
+  /** The Project/Activity id — when given, its implementation Workspaces are included (Multi-Workspace view/note rule). */
+  entityId?: string;
   authorId: string;
   mentionedUserIds: string[];
 }): Promise<string[]> {
@@ -106,9 +105,10 @@ export async function filterReminderEligibleUserIds(params: {
     where: { id: { in: ids }, isActive: true, mentionRemindersEnabled: true },
     select: { id: true, role: true, customRoleId: true },
   });
+  const workspaceIds = params.entityId ? await loadWorkspaceIds(params.entityType, params.entityId) : [];
   const eligible: string[] = [];
   for (const u of users) {
-    if (await userCanViewAndNote(u, params.entityType, params.entityDepartmentId)) eligible.push(u.id);
+    if (await userCanViewAndNote(u, params.entityType, params.entityDepartmentId, workspaceIds)) eligible.push(u.id);
   }
   return eligible;
 }
@@ -116,11 +116,18 @@ export async function filterReminderEligibleUserIds(params: {
 async function userCanViewAndNote(
   u: { id: string; role: Role; customRoleId: string | null },
   entityType: ReminderEntityType,
-  departmentId: string | null
+  departmentId: string | null,
+  workspaceIds: string[] = []
 ): Promise<boolean> {
-  if (!(await hasEffectiveEntityPermission(u.id, u.role, u.customRoleId, departmentId, VIEW_KEY[entityType]))) return false;
-  if (!(await hasEffectiveEntityPermission(u.id, u.role, u.customRoleId, departmentId, NOTE_KEY[entityType]))) return false;
-  return true;
+  const a = { userId: u.id, role: u.role, customRoleId: u.customRoleId };
+  const ref = { id: "", departmentId, workspaceIds };
+  // Multi-Workspace matrix: view = B or any own Workspace; note = project.edit@B (Projects) / activity.edit in B or any own Workspace (Activities).
+  if (entityType === "project") return (await canViewProjectByDepartment(a, ref)) && (await canEditProjectFields(a, ref));
+  return (await canViewActivity(a, ref)) && (await canEditActivity(a, ref));
+}
+
+async function loadWorkspaceIds(entityType: ReminderEntityType, entityId: string): Promise<string[]> {
+  return entityType === "project" ? getProjectWorkspaceIds(entityId) : getActivityWorkspaceIds(entityId);
 }
 
 /**
@@ -281,8 +288,14 @@ async function processOne(id: string, token: string, now: Date, hooks: ProcessHo
     return (await finalize(id, token, { status: "RESPONDED", respondedAt: now }, now)) ? "responded" : "lost_claim";
   }
 
-  if (!(await hasEffectiveEntityPermission(user.id, user.role, user.customRoleId, entity.departmentId, VIEW_KEY[entityType]))) return cancel("lost_view_access");
-  if (!(await hasEffectiveEntityPermission(user.id, user.role, user.customRoleId, entity.departmentId, NOTE_KEY[entityType]))) return cancel("lost_note_permission");
+  {
+    const a = { userId: user.id, role: user.role, customRoleId: user.customRoleId };
+    const ref = { id: entity.id, departmentId: entity.departmentId, workspaceIds: await loadWorkspaceIds(entityType, entity.id) };
+    const canView = entityType === "project" ? await canViewProjectByDepartment(a, ref) : await canViewActivity(a, ref);
+    if (!canView) return cancel("lost_view_access");
+    const canNote = entityType === "project" ? await canEditProjectFields(a, ref) : await canEditActivity(a, ref);
+    if (!canNote) return cancel("lost_note_permission");
+  }
 
   await hooks.beforeFinalTransaction?.();
 

@@ -120,7 +120,7 @@ export default async function ProjectsPage({
   // parallel, but NOT inside the array-form $transaction, which requires
   // every element to be a raw PrismaPromise (getAccessibleDepartmentSummaries
   // is a composed service call, not one, and would break at runtime there).
-  const [[projects, totalCount], departments, owners, members, projectStatuses] = await Promise.all([
+  const [[projects, totalCount], departments, owners, members, projectStatuses, businessDepartments] = await Promise.all([
     prisma.$transaction([
       prisma.project.findMany({
         where,
@@ -146,6 +146,7 @@ export default async function ProjectsPage({
           owners: { select: { id: true, name: true, image: true } },
           audience: { select: { id: true, name: true, image: true } },
           department: { select: { id: true, name: true } },
+          implementationWorkspaces: { select: { departmentId: true, department: { select: { name: true, isActive: true, company: { select: { name: true } } } } }, orderBy: { department: { name: "asc" } } },
           members: { select: { id: true, name: true, image: true } },
           // Cheap nullable to-one relation — lets the list preview link
           // back to the originating Project Request without a second
@@ -167,6 +168,8 @@ export default async function ProjectsPage({
     getProjectOwnerOptions(scope),
     getProjectMemberOptions(scope),
     listProjectStatusDefinitions(),
+    // "Department" (Belongs to) filter options — any active Department may own a Project (approved); the filter only narrows authorized rows.
+    prisma.department.findMany({ where: { isActive: true }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
   ]);
 
   const pagination = computePagination(totalCount, requestedPage, pageSize);
@@ -197,7 +200,7 @@ export default async function ProjectsPage({
   // the Decimal-crossing-the-RSC-boundary conversion this spread used to
   // need for them is gone along with the columns themselves.
   const projectsWithOverdue = projects.map((p) => {
-    const isFacilitiesServicesWorkspace = !!facilitiesServicesDepartmentId && p.departmentId === facilitiesServicesDepartmentId;
+    const isFacilitiesServicesWorkspace = !!facilitiesServicesDepartmentId && p.implementationWorkspaces.some((w) => w.departmentId === facilitiesServicesDepartmentId);
     return {
       ...p,
       overdue: isProjectOverdue(p.endDate, resolveProjectTerminal(terminalConfigs, p.departmentId, p.status), now),
@@ -246,7 +249,7 @@ export default async function ProjectsPage({
         </div>
       </div>
 
-      <ProjectFilters options={{ departments, owners, members, statuses: projectStatuses }} />
+      <ProjectFilters options={{ departments, businessDepartments, owners, members, statuses: projectStatuses }} />
 
       {projects.length === 0 ? (
         <div className="text-center py-20">

@@ -21,6 +21,8 @@
  * Must run with --experimental-test-module-mocks.
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-project-quick-status.ts
  */
+import { fixtureCreateProject } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import { NextRequest } from "next/server";
@@ -124,7 +126,7 @@ async function main() {
     });
     membershipIds.push(fixtureMemberMembership.id);
 
-    const project = await prisma.project.create({
+    const project = await fixtureCreateProject(prisma, {
       data: {
         title: `${TAG} Project`,
         description: `${TAG} original description`,
@@ -136,6 +138,7 @@ async function main() {
         members: { connect: [{ id: fixtureMember.id }] },
       },
     });
+    await attachOwnDepartmentWorkspaces({ projectIds: [project.id] });
     projectIds.push(project.id);
 
     // ── 5. Selecting another status persists it ──

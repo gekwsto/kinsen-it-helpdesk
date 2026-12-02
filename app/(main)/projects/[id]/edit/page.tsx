@@ -20,6 +20,7 @@ import { ChevronRight, Loader2, Building2, Briefcase } from "lucide-react";
 import { FacilitiesDateField, facilitiesBoundaryPreview } from "@/components/projects/facilities-date-field";
 import { ProjectOwnersPicker } from "@/components/projects/project-owners-picker";
 import { WorkspaceCombobox } from "@/components/projects/workspace-combobox";
+import { WorkspaceMultiSelect } from "@/components/projects/workspace-multi-select";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ProjectDurationField, parseDurationOverride } from "@/components/projects/project-duration-field";
 import { calculateProjectDurationDays } from "@/lib/project-duration";
@@ -59,6 +60,16 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
   const [confirmTransferOpen, setConfirmTransferOpen] = useState(false);
   const transferConfirmedRef = useRef(false);
   const formRef = useRef<HTMLFormElement>(null);
+  // ─── "Implemented by" (implementation Workspaces) — independent of the
+  // business Department above. Workspaces still referenced by Activities are
+  // locked (the server refuses removing them anyway).
+  const [persistedWorkspaces, setPersistedWorkspaces] = useState<{ departmentId: string; subDepartmentId: string | null; name: string; companyName: string | null; inactive: boolean }[]>([]);
+  const [selectedWorkspaceIds, setSelectedWorkspaceIds] = useState<string[]>([]);
+  const [implementationOptions, setImplementationOptions] = useState<{ id: string; name: string }[]>([]);
+  const [workspaceActivityCounts, setWorkspaceActivityCounts] = useState<Record<string, number>>({});
+  const [facilitiesServicesDepartmentId, setFacilitiesServicesDepartmentId] = useState<string | null>(null);
+  const [businessChangePreview, setBusinessChangePreview] = useState<{ follow: { id: string; title: string; clearsSubDepartment: string | null; subDepartmentDepartmentId?: string | null }[]; kept: { id: string; title: string }[] } | null>(null);
+  const workspacesChanged = selectedWorkspaceIds.slice().sort().join(",") !== persistedWorkspaces.map((w) => w.departmentId).sort().join(",");
   const workspaceChanged = !!selectedDepartmentId && !!persistedDepartmentId && selectedDepartmentId !== persistedDepartmentId;
   const workspaceName = (deptId: string) => workspaceOptions.find((w) => w.id === deptId)?.name ?? "this Workspace";
   const [selectedMemberIds, setSelectedMemberIds] = useState<Set<string>>(new Set());
@@ -150,7 +161,9 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
   // Facilities Services fields/date mode apply to the persisted Workspace;
   // while a transfer is pending they're neither shown nor sent (the server
   // keeps historical Facilities metadata untouched either way).
-  const facilitiesActive = isFacilitiesServicesWorkspace && !(!!selectedDepartmentId && !!persistedDepartmentId && selectedDepartmentId !== persistedDepartmentId);
+  // Facilities fields apply while Facilities Services is among the selected
+  // IMPLEMENTATION Workspaces (removing it never erases stored values).
+  const facilitiesActive = isFacilitiesServicesWorkspace && !!facilitiesServicesDepartmentId && selectedWorkspaceIds.includes(facilitiesServicesDepartmentId);
   const [facilitiesCompany, setFacilitiesCompany] = useState("");
   const [facilitiesLocation, setFacilitiesLocation] = useState("");
   const [facilitiesCategory, setFacilitiesCategory] = useState("");
@@ -202,6 +215,13 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
           setPersistedDepartmentId(p.departmentId ?? "");
           setSelectedDepartmentId(p.departmentId ?? "");
           setWorkspaceOptions(p.workspaceTransfer?.options ?? (p.department ? [{ id: p.department.id, name: p.department.name }] : []));
+          setBusinessChangePreview(p.workspaceTransfer?.businessDepartmentChange ?? null);
+          const ws = (p.implementationWorkspaces ?? []).map((w: any) => ({ departmentId: w.departmentId, subDepartmentId: w.subDepartment?.id ?? null, name: w.department.name, companyName: w.department.company?.name ?? null, inactive: !w.department.isActive }));
+          setPersistedWorkspaces(ws);
+          setSelectedWorkspaceIds(ws.map((w: { departmentId: string }) => w.departmentId));
+          setImplementationOptions(p.implementationOptions ?? []);
+          setWorkspaceActivityCounts(p.workspaceActivityCounts ?? {});
+          setFacilitiesServicesDepartmentId(p.facilitiesServicesDepartmentId ?? null);
           setTransferCounts({ activityCount: p.workspaceTransfer?.activityCount ?? 0, linkedTicketCount: p.workspaceTransfer?.linkedTicketCount ?? 0 });
           setExistingMembers((p.members ?? []).map((m: AssignableUser) => ({ id: m.id, name: m.name ?? null, email: m.email })));
           setFacilitiesCompany(p.facilitiesCompany ?? "");
@@ -278,9 +298,14 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
           // destination when the Workspace selector changes, see
           // handleWorkspaceChange).
           if (p.departmentId) {
-            fetch(`/api/users?assignableFor=project&departmentId=${p.departmentId}`)
-              .then((r) => (r.ok ? r.json() : []))
-              .then((users) => setAssignableUsers(Array.isArray(users) ? users : []));
+            // Eligible Members: assignable in ANY implementation Workspace.
+            const wsIds: string[] = (p.implementationWorkspaces ?? []).map((w: any) => w.departmentId);
+            Promise.all(wsIds.map((w) => fetch(`/api/users?assignableFor=project&departmentId=${w}`).then((r) => (r.ok ? r.json() : [])).catch(() => [])))
+              .then((lists) => {
+                const byId = new Map<string, AssignableUser>();
+                for (const l of lists) if (Array.isArray(l)) for (const u of l) if (!byId.has(u.id)) byId.set(u.id, u);
+                setAssignableUsers([...byId.values()]);
+              });
             fetch(`/api/departments/${p.departmentId}/sub-departments`)
               .then((r) => (r.ok ? r.json() : []))
               .then((options) => setSubDepartments(Array.isArray(options) ? options : []));
@@ -395,13 +420,8 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
     fetch(`/api/departments/${deptId}/sub-departments`)
       .then((r) => (r.ok ? r.json() : []))
       .then((options) => setSubDepartments(Array.isArray(options) ? options : []));
-    fetch(`/api/users?assignableFor=project&departmentId=${deptId}`)
-      .then((r) => (r.ok ? r.json() : []))
-      .then((users: AssignableUser[]) => {
-        const list = Array.isArray(users) ? users : [];
-        const missingExisting = existingMembers.filter((m) => !list.some((u) => u.id === m.id));
-        setAssignableUsers([...missingExisting, ...list]);
-      });
+    // Members are drawn from the implementation Workspaces — unchanged by a
+    // business-Department change.
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -458,6 +478,10 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
     }
     // A Workspace change transfers the Project and all its Activities —
     // confirmed explicitly first (the dialog re-submits this same form).
+    if (selectedWorkspaceIds.length === 0) {
+      toast.error("Select at least one implementing department.");
+      return;
+    }
     if (workspaceChanged && !transferConfirmedRef.current) {
       setConfirmTransferOpen(true);
       return;
@@ -474,6 +498,11 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
           // Only sent when it actually changes — an unchanged Workspace
           // keeps the exact previous PATCH payload.
           ...(workspaceChanged ? { departmentId: selectedDepartmentId } : {}),
+          // "Implemented by" — only when it changes; existing associations keep
+          // their implementation Sub-department.
+          ...(workspacesChanged
+            ? { implementationWorkspaces: selectedWorkspaceIds.map((departmentId) => ({ departmentId, subDepartmentId: persistedWorkspaces.find((w) => w.departmentId === departmentId)?.subDepartmentId ?? null })) }
+            : {}),
           // Re-sending the current (possibly inactive) status is a no-op server-side.
           ...(statusDefinitionId ? { statusDefinitionId } : {}),
           priority: parseInt(priority),
@@ -615,12 +644,32 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
             </div>
 
             <div className="space-y-2" data-testid="project-workspace-field">
-              <Label>Workspace</Label>
-              <WorkspaceCombobox workspaces={workspaceOptions} value={selectedDepartmentId} onChange={handleWorkspaceChange} disabled={saving || workspaceOptions.length <= 1} />
+              <Label htmlFor="project-belongs-to">Department Belongs to</Label>
+              <WorkspaceCombobox id="project-belongs-to" workspaces={workspaceOptions} value={selectedDepartmentId} onChange={handleWorkspaceChange} disabled={saving || workspaceOptions.length <= 1} placeholder="Select a department" searchPlaceholder="Search departments…" emptyText="No departments available." noMatchText="No departments match your search." />
               <p className="text-xs text-muted-foreground">
                 {workspaceChanged
-                  ? `Moving from ${workspaceName(persistedDepartmentId)} — the Project and its ${transferCounts.activityCount} Activit${transferCounts.activityCount === 1 ? "y" : "ies"} will be transferred on save.`
-                  : "The Workspace this Project belongs to. Changing it transfers the Project and all its Activities."}
+                  ? `Changing from ${workspaceName(persistedDepartmentId)} — implementing departments are not changed. You'll confirm which activities follow before saving.`
+                  : "The department to which this project belongs."}
+              </p>
+            </div>
+
+            <div className="space-y-2" data-testid="project-implemented-by-field">
+              <Label htmlFor="project-implemented-by">Implemented by</Label>
+              <WorkspaceMultiSelect
+                id="project-implemented-by"
+                options={[
+                  ...persistedWorkspaces.map((w) => ({ id: w.departmentId, name: w.name, companyName: w.companyName, inactive: w.inactive })),
+                  ...implementationOptions.filter((o) => !persistedWorkspaces.some((w) => w.departmentId === o.id)),
+                ]}
+                value={selectedWorkspaceIds}
+                onChange={setSelectedWorkspaceIds}
+                disabled={saving}
+                lockedIds={Object.fromEntries(Object.entries(workspaceActivityCounts).filter(([, n]) => n > 0).map(([d, n]) => [d, `${n} activit${n === 1 ? "y is" : "ies are"} implemented by this department — reassign ${n === 1 ? "it" : "them"} first`]))}
+                invalid={selectedWorkspaceIds.length === 0}
+                aria-describedby="project-implemented-by-help"
+              />
+              <p id="project-implemented-by-help" className={selectedWorkspaceIds.length === 0 ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
+                {selectedWorkspaceIds.length === 0 ? "Select at least one implementing department." : "Select the department(s) responsible for implementing this project."}
               </p>
             </div>
 
@@ -1221,18 +1270,35 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
       <Dialog open={confirmTransferOpen} onOpenChange={setConfirmTransferOpen}>
         <DialogContent data-testid="workspace-transfer-dialog">
           <DialogHeader>
-            <DialogTitle>Transfer Project to another Workspace?</DialogTitle>
+            <DialogTitle>Change the department this project belongs to?</DialogTitle>
             <DialogDescription>
-              The Project and all of its Activities move together. Owners, Members, Responsible People, Activity assignees and Audience selections are kept.
+              Activities that inherited the current department follow it; historical exceptions keep their own department. Implementing departments
+              (the project&apos;s and every activity&apos;s) are not changed. A business sub-department that does not belong to the new department is cleared.
             </DialogDescription>
           </DialogHeader>
+          {businessChangePreview && businessChangePreview.follow.length + businessChangePreview.kept.length > 0 && (
+            <div className="max-h-48 overflow-y-auto rounded-md border text-sm divide-y" data-testid="business-change-activities">
+              {businessChangePreview.follow.map((a) => (
+                <p key={a.id} className="px-3 py-1.5">
+                  {a.title} <span className="text-xs text-muted-foreground">— follows{a.clearsSubDepartment && a.subDepartmentDepartmentId !== selectedDepartmentId ? `; sub-department “${a.clearsSubDepartment}” cleared` : ""}</span>
+                </p>
+              ))}
+              {businessChangePreview.kept.map((a) => (
+                <p key={a.id} className="px-3 py-1.5">
+                  {a.title} <span className="text-xs text-muted-foreground">— keeps its own department (historical exception)</span>
+                </p>
+              ))}
+            </div>
+          )}
           <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
             <dt className="text-muted-foreground">From</dt>
             <dd className="font-medium" data-testid="transfer-source">{workspaceName(persistedDepartmentId)}</dd>
             <dt className="text-muted-foreground">To</dt>
             <dd className="font-medium" data-testid="transfer-destination">{workspaceName(selectedDepartmentId)}</dd>
-            <dt className="text-muted-foreground">Activities transferred</dt>
-            <dd className="font-medium" data-testid="transfer-activity-count">{transferCounts.activityCount}</dd>
+            <dt className="text-muted-foreground">Activities that follow</dt>
+            <dd className="font-medium" data-testid="transfer-activity-count">{businessChangePreview?.follow.length ?? transferCounts.activityCount}</dd>
+            <dt className="text-muted-foreground">Kept (historical exceptions)</dt>
+            <dd className="font-medium" data-testid="transfer-kept-count">{businessChangePreview?.kept.length ?? 0}</dd>
             <dt className="text-muted-foreground">Linked Tickets</dt>
             <dd className="font-medium" data-testid="transfer-ticket-count">
               {transferCounts.linkedTicketCount} — stay in their current Workspaces, links kept
@@ -1250,7 +1316,7 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
                 formRef.current?.requestSubmit();
               }}
             >
-              Transfer and save
+              Change and save
             </Button>
           </DialogFooter>
         </DialogContent>

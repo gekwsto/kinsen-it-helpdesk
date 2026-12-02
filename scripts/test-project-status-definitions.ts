@@ -16,6 +16,9 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-project-status-definitions.ts
  */
+import { fixtureCreateProject } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
+import { withImplementedBy } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import ExcelJS from "exceljs";
@@ -45,7 +48,7 @@ async function main() {
   const adminList = await import("@/app/api/admin/project-statuses/route");
   const adminItem = await import("@/app/api/admin/project-statuses/[id]/route");
   const readList = await import("@/app/api/project-statuses/route");
-  const projectsPOST = (await import("@/app/api/projects/route")).POST;
+  const projectsPOST = withImplementedBy("project", (await import("@/app/api/projects/route")).POST);
   const projectPATCH = (await import("@/app/api/projects/[id]/route")).PATCH;
   const feedbackPOST = (await import("@/app/api/projects/[id]/feedback/route")).POST;
   const listExportGET = (await import("@/app/api/projects/export/route")).GET;
@@ -196,7 +199,8 @@ async function main() {
     let rejected = false;
     try { await prisma.project.update({ where: { id: createdDefault.id }, data: { status: ProjectStatus.PLANNING, statusDefinitionId: review.id } }); } catch (e: any) { rejected = String(e.message).includes("project_status_mismatch"); }
     check("7.3 A contradictory direct write is rejected by the database", rejected);
-    const direct = await prisma.project.create({ data: { title: `${TAG} direct`, departmentId: dept.id, ownerId: admin.id, status: ProjectStatus.COMPLETED } });
+    const direct = await fixtureCreateProject(prisma, { data: { title: `${TAG} direct`, departmentId: dept.id, ownerId: admin.id, status: ProjectStatus.COMPLETED } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [direct.id] });
     ids.projects.push(direct.id);
     check("7.4 A direct create with only the canonical status gets that state's system status", direct.statusDefinitionId === systemDefs.COMPLETED.id);
 
@@ -204,7 +208,8 @@ async function main() {
     console.log("\n=== 8. Lifecycle depends only on the canonical state ===\n");
     const pr = await prisma.projectRequest.create({ data: { title: `${TAG} request`, departmentId: dept.id, requesterId: admin.id, approverId: admin.id, approvedAt: new Date(), status: "APPROVED", source: "STANDARD" } });
     ids.requests.push(pr.id);
-    const ro = await prisma.project.create({ data: { title: `${TAG} request-origin`, departmentId: dept.id, ownerId: admin.id, owners: { connect: [{ id: admin.id }] }, projectRequestId: pr.id, status: ProjectStatus.IN_PROGRESS, responsiblePeople: { connect: [{ id: rp.id }] } } });
+    const ro = await fixtureCreateProject(prisma, { data: { title: `${TAG} request-origin`, departmentId: dept.id, ownerId: admin.id, owners: { connect: [{ id: admin.id }] }, projectRequestId: pr.id, status: ProjectStatus.IN_PROGRESS, responsiblePeople: { connect: [{ id: rp.id }] } } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [ro.id] });
     ids.projects.push(ro.id);
     const notifCount = () => prisma.notification.count({ where: { link: `/projects/${ro.id}/feedback` } });
     const obligationCount = () => prisma.projectFeedbackRequest.count({ where: { projectId: ro.id } });
@@ -258,7 +263,8 @@ async function main() {
     const reviewSlice = dash.byStatus.find((s) => s.name === `${TAG} Reviewing`);
     check("10.3 Dashboard breakdown shows the custom status with its configured label + color", reviewSlice?.color === "#6d28d9" && reviewSlice.value === qIds.length, JSON.stringify(dash.byStatus));
     const lifecycleTotal = dash.activeProjects + dash.completedProjects;
-    const deptTotal = await prisma.project.count({ where: { departmentId: dept.id } });
+    // Multi-Workspace: a Workspace-scoped dashboard covers Projects IMPLEMENTED by that Workspace (business Department is separate).
+    const deptTotal = await prisma.project.count({ where: { implementationWorkspaces: { some: { departmentId: dept.id } } } });
     check("10.4 Lifecycle KPIs stay canonical (active + completed = all Projects in scope)", lifecycleTotal === deptTotal, `${lifecycleTotal} vs ${deptTotal}`);
     const exportRes = await listExportGET(new NextRequest(`http://localhost/api/projects/export?departmentId=${dept.id}&statusId=${review.id}`));
     const wb = new ExcelJS.Workbook();
@@ -273,7 +279,8 @@ async function main() {
     // ── 11. DB trigger semantics + concurrency ──
     console.log("\n=== 11. DB trigger: consistency backstop, same selection rules as the resolver, concurrency ===\n");
     const { resolveProjectStatusWrite } = await import("@/lib/services/project-status-service");
-    const tp = await prisma.project.create({ data: { title: `${TAG} trigger`, departmentId: dept.id, ownerId: admin.id, status: ProjectStatus.PLANNING } });
+    const tp = await fixtureCreateProject(prisma, { data: { title: `${TAG} trigger`, departmentId: dept.id, ownerId: admin.id, status: ProjectStatus.PLANNING } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [tp.id] });
     ids.projects.push(tp.id);
     const defOf = async (id: string) => (await prisma.project.findUniqueOrThrow({ where: { id }, select: { statusDefinitionId: true, status: true } }));
     // (a) system ON_HOLD inactive + an active custom ON_HOLD alternative.
@@ -295,7 +302,7 @@ async function main() {
     const afterNoActive = await defOf(tp.id);
     check("11.3 No active definition for the state: a canonical-only write is REJECTED (project_status_no_active_definition), row unchanged", noActive.includes("project_status_no_active_definition") && afterNoActive.status === "PLANNING" && afterNoActive.statusDefinitionId === systemDefs.PLANNING.id);
     let noActiveInsert = "";
-    try { await prisma.project.create({ data: { title: `${TAG} insert none active`, departmentId: dept.id, ownerId: admin.id, status: ProjectStatus.ON_HOLD } }); } catch (e: any) { noActiveInsert = String(e.message); }
+    try { await fixtureCreateProject(prisma, { data: { title: `${TAG} insert none active`, departmentId: dept.id, ownerId: admin.id, status: ProjectStatus.ON_HOLD } }); } catch (e: any) { noActiveInsert = String(e.message); }
     check("11.4 ...same for an INSERT with only the canonical state", noActiveInsert.includes("project_status_no_active_definition"));
     const resolverNone = await resolveProjectStatusWrite({ status: ProjectStatus.ON_HOLD }, { status: ProjectStatus.PLANNING, statusDefinitionId: systemDefs.PLANNING.id });
     as(admin, Role.ADMIN);
@@ -309,7 +316,8 @@ async function main() {
     // (d) raw writes are NOT the lifecycle workflow.
     const roRaw = await prisma.projectRequest.create({ data: { title: `${TAG} raw`, departmentId: dept.id, requesterId: admin.id, approverId: admin.id, approvedAt: new Date(), status: "APPROVED", source: "STANDARD" } });
     ids.requests.push(roRaw.id);
-    const rawProject = await prisma.project.create({ data: { title: `${TAG} raw lifecycle`, departmentId: dept.id, ownerId: admin.id, projectRequestId: roRaw.id, status: ProjectStatus.IN_PROGRESS, responsiblePeople: { connect: [{ id: rp.id }] } } });
+    const rawProject = await fixtureCreateProject(prisma, { data: { title: `${TAG} raw lifecycle`, departmentId: dept.id, ownerId: admin.id, projectRequestId: roRaw.id, status: ProjectStatus.IN_PROGRESS, responsiblePeople: { connect: [{ id: rp.id }] } } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [rawProject.id] });
     ids.projects.push(rawProject.id);
     await prisma.project.update({ where: { id: rawProject.id }, data: { status: ProjectStatus.COMPLETED } });
     const rawRow = await prisma.project.findUniqueOrThrow({ where: { id: rawProject.id } });
@@ -320,7 +328,8 @@ async function main() {
     const race = async (first: "remap" | "assign") => {
       const def = await prisma.projectStatusDefinition.create({ data: { key: `${TAG.toUpperCase().replace(/-/g, "_")}_RACE_${first.toUpperCase()}`, label: `${TAG} race ${first}`, canonicalStatus: ProjectStatus.IN_PROGRESS, sortOrder: 99 } });
       ids.defs.push(def.id);
-      const proj = await prisma.project.create({ data: { title: `${TAG} race ${first}`, departmentId: dept.id, ownerId: admin.id, status: ProjectStatus.PLANNING } });
+      const proj = await fixtureCreateProject(prisma, { data: { title: `${TAG} race ${first}`, departmentId: dept.id, ownerId: admin.id, status: ProjectStatus.PLANNING } });
+      await attachOwnDepartmentWorkspaces({ projectIds: [proj.id] });
       ids.projects.push(proj.id);
       const a = new Client({ connectionString: url }); const b = new Client({ connectionString: url });
       await a.connect(); await b.connect();

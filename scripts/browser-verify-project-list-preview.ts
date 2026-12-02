@@ -17,6 +17,8 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-project-list-preview.ts
  */
+import { fixtureCreateProject } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { chromium, type Page } from "playwright";
 import { prisma } from "@/lib/prisma";
@@ -89,7 +91,7 @@ async function main() {
     });
     requestIds.push(projReq.id);
 
-    const roProject = await prisma.project.create({
+    const roProject = await fixtureCreateProject(prisma, {
       data: {
         title: `${TAG} request-origin project`,
         description: `${TAG} description for the preview body.`,
@@ -103,9 +105,10 @@ async function main() {
         status: "IN_PROGRESS",
       },
     });
+    await attachOwnDepartmentWorkspaces({ projectIds: [roProject.id] });
     projectIds.push(roProject.id);
 
-    const manualProject = await prisma.project.create({
+    const manualProject = await fixtureCreateProject(prisma, {
       data: {
         title: `${TAG} manual project`,
         departmentId: dept.id,
@@ -117,6 +120,7 @@ async function main() {
         progress: 10,
       },
     });
+    await attachOwnDepartmentWorkspaces({ projectIds: [manualProject.id] });
     projectIds.push(manualProject.id);
 
     const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });

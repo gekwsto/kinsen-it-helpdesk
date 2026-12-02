@@ -21,6 +21,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-project-audience-unified-visibility.ts
  */
+import { withImplementedBy } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
@@ -81,7 +82,7 @@ async function main() {
   const { hasProjectViewAccess } = await import("@/lib/services/project-access-service");
   const { buildProjectListWhere } = await import("@/lib/services/department-scope-service");
   const { getProjectsDashboardData } = await import("@/lib/services/projects-dashboard-service");
-  const projectsPOST = (await import("@/app/api/projects/route")).POST;
+  const projectsPOST = withImplementedBy("project", (await import("@/app/api/projects/route")).POST);
   const projectsGET = (await import("@/app/api/projects/[id]/route")).GET;
   const projectsPATCH = (await import("@/app/api/projects/[id]/route")).PATCH;
   const projectsDELETE = (await import("@/app/api/projects/[id]/route")).DELETE;

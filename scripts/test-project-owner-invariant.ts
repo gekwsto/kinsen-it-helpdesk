@@ -18,6 +18,8 @@
  * Must run with --experimental-test-module-mocks.
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-project-owner-invariant.ts
  */
+import { fixtureCreateProject } from "./workspace-test-fixture";
+import { withImplementedBy } from "./workspace-test-fixture";
 import { mock } from "node:test";
 import { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
@@ -67,7 +69,7 @@ async function main() {
   const realNextServer = await import("next/server");
   mock.module("next/server", { namedExports: { ...realNextServer, after: (_cb: () => unknown) => {} } });
 
-  const { POST: postProjects } = await import("@/app/api/projects/route");
+  const postProjects = withImplementedBy("project", (await import("@/app/api/projects/route")).POST);
   const { PATCH: patchProjectRoute } = await import("@/app/api/projects/[id]/route");
 
   const jsonReq = (url: string, body: unknown, method = "PATCH") =>
@@ -167,7 +169,7 @@ async function main() {
     });
     projectRequestIds.push(projReq.id);
 
-    const multiOwnerProject = await prisma.project.create({
+    const multiOwnerProject = await fixtureCreateProject(prisma, {
       data: {
         title: `${TAG} Request-Origin Project`,
         departmentId: dept.id,

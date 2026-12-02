@@ -45,6 +45,7 @@
  *
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-activity-completion-performance.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
 (globalThis as any).React = React;
@@ -103,7 +104,7 @@ async function main() {
   check("5. ProjectActivitiesCard never calls router.refresh() or router.push() for a toggle — it applies the PATCH response's own data locally", !/router\.refresh/.test(cardSrc) && !/router\.push/.test(cardSrc) && !/useRouter/.test(cardSrc));
   check("6. The Project detail page itself no longer imports ActivityCompleteCheckbox directly (it's rendered INSIDE ProjectActivitiesCard now, not the page)", !/import\s*\{\s*ActivityCompleteCheckbox/.test(pageSrc));
   check("7. recalculateProjectRollup now returns its result (progress/completedActivities/totalActivities) instead of void", /export interface ProjectRollupResult/.test(rollupSrc) && /Promise<ProjectRollupResult \| null>/.test(rollupSrc));
-  check("8. recalculateProjectRollup derives completedActivities/totalActivities from the SAME activities query already needed for progress — no added count query on the normal path", /select: \{ departmentId: true, status: true, isCompleted: true \}/.test(rollupSrc));
+  check("8. recalculateProjectRollup derives completedActivities/totalActivities from the SAME activities query already needed for progress — no added count query on the normal path", /select: \{ isCompleted: true, progress: true \}/.test(rollupSrc) && (rollupSrc.match(/prisma\.projectActivity\.(findMany|count)\(/g) ?? []).length === 1);
   check("9. The awaited rollup's settled results are collected into `projectRollups` and returned in the PATCH response body", /const projectRollups[\s\S]{0,80}filter/.test(routeSrc) && /projectRollups\s*\}\)/.test(routeSrc));
   check("10. A rollup that itself throws is still never allowed to fail the whole PATCH — its promise resolves to null (filtered out), not rejected", /\.catch\(\(err\) => \{[\s\S]{0,200}return null;/.test(routeSrc));
 
@@ -163,11 +164,11 @@ async function main() {
     currentSession = { user: { id: admin.id, role: admin.role, customRoleId: null } };
 
     console.log("\n-- Timing: realistic-size project (25 activities) --\n");
-    const project = await prisma.project.create({ data: { title: `Perf Project ${RUN_ID}`, departmentId: dept.id, ownerId: admin.id, status: "PLANNING" } });
+    const project = await fixtureCreateProject(prisma, { data: { title: `Perf Project ${RUN_ID}`, departmentId: dept.id, ownerId: admin.id, status: "PLANNING" } });
     projectIds.push(project.id);
     const activities = [];
     for (let i = 0; i < 25; i++) {
-      activities.push(await prisma.projectActivity.create({ data: { title: `Perf Activity ${i} ${RUN_ID}`, projectId: project.id, departmentId: dept.id, status: "IN_PROGRESS" } }));
+      activities.push(await fixtureCreateActivity(prisma, { data: { title: `Perf Activity ${i} ${RUN_ID}`, projectId: project.id, departmentId: dept.id, status: "IN_PROGRESS" } }));
     }
     activityIds.push(...activities.map((a) => a.id));
     const target = activities[0];
@@ -206,10 +207,10 @@ async function main() {
 
     console.log("\n-- 8. Rapid consecutive toggles: an older response cannot overwrite a newer state --\n");
     {
-      const raceProject = await prisma.project.create({ data: { title: `Perf Race Project ${RUN_ID}`, departmentId: dept.id, ownerId: admin.id, status: "PLANNING" } });
+      const raceProject = await fixtureCreateProject(prisma, { data: { title: `Perf Race Project ${RUN_ID}`, departmentId: dept.id, ownerId: admin.id, status: "PLANNING" } });
       projectIds.push(raceProject.id);
-      const rA = await prisma.projectActivity.create({ data: { title: `Race A ${RUN_ID}`, projectId: raceProject.id, departmentId: dept.id, status: "IN_PROGRESS" } });
-      const rB = await prisma.projectActivity.create({ data: { title: `Race B ${RUN_ID}`, projectId: raceProject.id, departmentId: dept.id, status: "IN_PROGRESS" } });
+      const rA = await fixtureCreateActivity(prisma, { data: { title: `Race A ${RUN_ID}`, projectId: raceProject.id, departmentId: dept.id, status: "IN_PROGRESS" } });
+      const rB = await fixtureCreateActivity(prisma, { data: { title: `Race B ${RUN_ID}`, projectId: raceProject.id, departmentId: dept.id, status: "IN_PROGRESS" } });
       activityIds.push(rA.id, rB.id);
 
       // Simulates ProjectActivitiesCard's own guard directly: two responses
@@ -236,7 +237,7 @@ async function main() {
     console.log("\n-- 9. Mutation failure restores/preserves the previous UI --\n");
     check("ActivityCompleteCheckbox's catch block restores the PREVIOUS checked value before rethrowing feedback to the user (rollback, not a guessed state)", /catch[\s\S]{0,150}setIsCompleted\(previous\)/.test(checkboxSrc));
     {
-      const failActivity = await prisma.projectActivity.create({ data: { title: `Fail ${RUN_ID}`, projectId: project.id, departmentId: dept.id, status: "TODO", isCompleted: false } });
+      const failActivity = await fixtureCreateActivity(prisma, { data: { title: `Fail ${RUN_ID}`, projectId: project.id, departmentId: dept.id, status: "TODO", isCompleted: false } });
       activityIds.push(failActivity.id);
       const before = (await prisma.projectActivity.findUniqueOrThrow({ where: { id: failActivity.id }, select: { isCompleted: true } })).isCompleted;
       const failRes = await PATCH(jsonReq({ isCompleted: true, status: "IN_PROGRESS" }), { params: Promise.resolve({ id: failActivity.id }) }); // inconsistent pair -> rejected
@@ -247,11 +248,11 @@ async function main() {
 
     console.log("\n-- 10. Multiple affected Projects (project reassignment) are both included in projectRollups --\n");
     {
-      const projectOld = await prisma.project.create({ data: { title: `Perf Old ${RUN_ID}`, departmentId: dept.id, ownerId: admin.id, status: "PLANNING" } });
-      const projectNew = await prisma.project.create({ data: { title: `Perf New ${RUN_ID}`, departmentId: dept.id, ownerId: admin.id, status: "PLANNING" } });
+      const projectOld = await fixtureCreateProject(prisma, { data: { title: `Perf Old ${RUN_ID}`, departmentId: dept.id, ownerId: admin.id, status: "PLANNING" } });
+      const projectNew = await fixtureCreateProject(prisma, { data: { title: `Perf New ${RUN_ID}`, departmentId: dept.id, ownerId: admin.id, status: "PLANNING" } });
       projectIds.push(projectOld.id, projectNew.id);
-      const moving = await prisma.projectActivity.create({ data: { title: `Moving ${RUN_ID}`, projectId: projectOld.id, departmentId: dept.id, status: "IN_PROGRESS" } });
-      const stayingInOld = await prisma.projectActivity.create({ data: { title: `Staying ${RUN_ID}`, projectId: projectOld.id, departmentId: dept.id, status: "TODO" } });
+      const moving = await fixtureCreateActivity(prisma, { data: { title: `Moving ${RUN_ID}`, projectId: projectOld.id, departmentId: dept.id, status: "IN_PROGRESS" } });
+      const stayingInOld = await fixtureCreateActivity(prisma, { data: { title: `Staying ${RUN_ID}`, projectId: projectOld.id, departmentId: dept.id, status: "TODO" } });
       activityIds.push(moving.id, stayingInOld.id);
 
       const moveRes = await PATCH(jsonReq({ projectId: projectNew.id }), { params: Promise.resolve({ id: moving.id }) });
@@ -269,9 +270,9 @@ async function main() {
       // to do), regularly observes the STALE value — proving the race is
       // real, not hypothetical, and that awaiting (the actual route, tested
       // above) is what closes it.
-      const raceRegressionProject = await prisma.project.create({ data: { title: `Perf StaleRace ${RUN_ID}`, departmentId: dept.id, ownerId: admin.id, progress: 0 } });
+      const raceRegressionProject = await fixtureCreateProject(prisma, { data: { title: `Perf StaleRace ${RUN_ID}`, departmentId: dept.id, ownerId: admin.id, progress: 0 } });
       projectIds.push(raceRegressionProject.id);
-      await prisma.projectActivity.create({ data: { title: `StaleRace A ${RUN_ID}`, projectId: raceRegressionProject.id, departmentId: dept.id, status: "COMPLETED", isCompleted: true } });
+      await fixtureCreateActivity(prisma, { data: { title: `StaleRace A ${RUN_ID}`, projectId: raceRegressionProject.id, departmentId: dept.id, status: "COMPLETED", isCompleted: true, progress: 100 } });
       activityIds.push((await prisma.projectActivity.findFirstOrThrow({ where: { projectId: raceRegressionProject.id } })).id);
 
       // OLD (fire-and-forget) shape: don't await, read immediately — the
@@ -284,7 +285,8 @@ async function main() {
       // and in scripts/test-activity-completion-project-refresh.ts, already
       // proves Project.progress is committed by the time PATCH responds —
       // re-confirmed here directly against the rollup function itself.
-      const secondActivity = await prisma.projectActivity.create({ data: { title: `StaleRace B ${RUN_ID}`, projectId: raceRegressionProject.id, departmentId: dept.id, status: "COMPLETED", isCompleted: true } });
+      // (Multi-Workspace D1: the rollup averages STORED progress — a COMPLETED Activity stores the global 100%.)
+      const secondActivity = await fixtureCreateActivity(prisma, { data: { title: `StaleRace B ${RUN_ID}`, projectId: raceRegressionProject.id, departmentId: dept.id, status: "COMPLETED", isCompleted: true, progress: 100 } });
       activityIds.push(secondActivity.id);
       await recalculateProjectRollup(raceRegressionProject.id); // awaited, the actual fix
       const afterAwaited = (await prisma.project.findUniqueOrThrow({ where: { id: raceRegressionProject.id }, select: { progress: true } })).progress;

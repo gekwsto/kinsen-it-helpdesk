@@ -15,6 +15,8 @@
  *
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-project-export.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { mock } from "node:test";
 import ExcelJS from "exceljs";
 import { prisma } from "@/lib/prisma";
@@ -115,7 +117,7 @@ async function main() {
     });
     projectRequestIds.push(pr.id);
 
-    const p1 = await prisma.project.create({
+    const p1 = await fixtureCreateProject(prisma, {
       data: {
         title: `Export Manual Project ${RUN_ID}`,
         status: ProjectStatus.PLANNING,
@@ -128,9 +130,10 @@ async function main() {
         endDate: new Date("2026-02-01"),
       },
     });
+    await attachOwnDepartmentWorkspaces({ projectIds: [p1.id] });
     projectIds.push(p1.id);
 
-    const p2 = await prisma.project.create({
+    const p2 = await fixtureCreateProject(prisma, {
       data: {
         title: `Export Request-Origin Project ${RUN_ID}`,
         status: ProjectStatus.IN_PROGRESS,
@@ -140,9 +143,10 @@ async function main() {
         projectRequestId: pr.id,
       },
     });
+    await attachOwnDepartmentWorkspaces({ projectIds: [p2.id] });
     projectIds.push(p2.id);
 
-    const p3 = await prisma.project.create({
+    const p3 = await fixtureCreateProject(prisma, {
       data: {
         title: `Export DeptB Project ${RUN_ID}`,
         status: ProjectStatus.PLANNING,
@@ -151,9 +155,10 @@ async function main() {
         departmentId: deptB.id,
       },
     });
+    await attachOwnDepartmentWorkspaces({ projectIds: [p3.id] });
     projectIds.push(p3.id);
 
-    const a1 = await prisma.projectActivity.create({
+    const a1 = await fixtureCreateActivity(prisma, {
       data: {
         title: `Export Activity Fixed Cost ${RUN_ID}`,
         projectId: p1.id,
@@ -164,7 +169,8 @@ async function main() {
         actualDays: 3,
       },
     });
-    const a2 = await prisma.projectActivity.create({
+    await attachOwnDepartmentWorkspaces({ activityIds: [a1.id] });
+    const a2 = await fixtureCreateActivity(prisma, {
       data: {
         title: `Export Activity Manual Cost ${RUN_ID}`,
         projectId: p1.id,
@@ -175,25 +181,30 @@ async function main() {
         actualDays: 2,
       },
     });
+    await attachOwnDepartmentWorkspaces({ activityIds: [a2.id] });
     activityIds.push(a1.id, a2.id);
 
     // Dedicated fixture for the Expected/Actual Days TOTAL row: a mix of
     // null expectedDays, null actualDays, and fully-populated rows — null
     // durations must count as 0 in the total WITHOUT the original cell
     // itself ever being coerced away from null.
-    const p5 = await prisma.project.create({
+    const p5 = await fixtureCreateProject(prisma, {
       data: { title: `Export Days Totals Project ${RUN_ID}`, status: ProjectStatus.PLANNING, priority: 2, ownerId: adminUser.id, departmentId: deptA.id },
     });
+    await attachOwnDepartmentWorkspaces({ projectIds: [p5.id] });
     projectIds.push(p5.id);
-    const b1 = await prisma.projectActivity.create({
+    const b1 = await fixtureCreateActivity(prisma, {
       data: { title: `Export Days b1 (null actual) ${RUN_ID}`, projectId: p5.id, departmentId: deptA.id, expectedDays: 10, actualDays: null },
     });
-    const b2 = await prisma.projectActivity.create({
+    await attachOwnDepartmentWorkspaces({ activityIds: [b1.id] });
+    const b2 = await fixtureCreateActivity(prisma, {
       data: { title: `Export Days b2 (null expected) ${RUN_ID}`, projectId: p5.id, departmentId: deptA.id, expectedDays: null, actualDays: 4 },
     });
-    const b3 = await prisma.projectActivity.create({
+    await attachOwnDepartmentWorkspaces({ activityIds: [b2.id] });
+    const b3 = await fixtureCreateActivity(prisma, {
       data: { title: `Export Days b3 (both set) ${RUN_ID}`, projectId: p5.id, departmentId: deptA.id, expectedDays: 3, actualDays: 3 },
     });
+    await attachOwnDepartmentWorkspaces({ activityIds: [b3.id] });
     activityIds.push(b1.id, b2.id, b3.id);
 
     // 25 manual projects (> DEFAULT_PAGE_SIZE of 20) sharing a unique search
@@ -201,10 +212,11 @@ async function main() {
     const pagTag = `ExportPagTest-${RUN_ID}`;
     const pagProjects = await Promise.all(
       Array.from({ length: 25 }, (_, i) =>
-        prisma.project.create({ data: { title: `${pagTag} ${i}`, status: ProjectStatus.PLANNING, priority: 2, ownerId: adminUser.id, departmentId: deptA.id } })
+        fixtureCreateProject(prisma, { data: { title: `${pagTag} ${i}`, status: ProjectStatus.PLANNING, priority: 2, ownerId: adminUser.id, departmentId: deptA.id } })
       )
     );
     projectIds.push(...pagProjects.map((p) => p.id));
+    await attachOwnDepartmentWorkspaces({ projectIds: pagProjects.map((p) => p.id) });
 
     // Formula-injection fixture — Project title/description, a Member's
     // name, and an Activity title that each start with a classic
@@ -216,7 +228,7 @@ async function main() {
       data: { email: `pexp-formula-${RUN_ID}@example.com`, role: Role.USER, name: `+1;cmd|'/c calc'!A1 ${RUN_ID}` },
     });
     userIds.push(formulaMember.id);
-    const p4 = await prisma.project.create({
+    const p4 = await fixtureCreateProject(prisma, {
       data: {
         title: `=HYPERLINK("http://evil.example") ${formulaTag}`,
         description: `@SUM(1,1) description ${formulaTag}`,
@@ -227,10 +239,12 @@ async function main() {
         members: { connect: [{ id: formulaMember.id }] },
       },
     });
+    await attachOwnDepartmentWorkspaces({ projectIds: [p4.id] });
     projectIds.push(p4.id);
-    const a3 = await prisma.projectActivity.create({
+    const a3 = await fixtureCreateActivity(prisma, {
       data: { title: `-2+3 ${formulaTag}`, projectId: p4.id, departmentId: deptA.id },
     });
+    await attachOwnDepartmentWorkspaces({ activityIds: [a3.id] });
     activityIds.push(a3.id);
 
     const callListExport = (query: string) => listExportGET(new NextRequest(`http://localhost/api/projects/export${query}`));
@@ -452,9 +466,12 @@ async function main() {
       if (typeof cell.value === "string" && cell.value.includes(formulaTag)) {
         titleCellValue = cell.value;
         titleCellType = cell.type;
-        membersCellValue = row.getCell(7).value;
+        // Multi-Workspace: "Department" (Belongs to) is column 5, "Workspace" (Implemented by) column 6 — Members moved to 8.
+        membersCellValue = row.getCell(8).value;
       }
     });
+    const headerRow = projectsSheet.getRow(1);
+    check("List export has 'Department' (Belongs to) immediately followed by 'Workspace' (Implemented by)", headerRow.getCell(5).value === "Department" && headerRow.getCell(6).value === "Workspace", JSON.stringify([headerRow.getCell(5).value, headerRow.getCell(6).value]) as any);
     check(
       `List export Title cell is defused with a leading apostrophe (got ${JSON.stringify(titleCellValue)})`,
       typeof titleCellValue === "string" && titleCellValue === `'=HYPERLINK("http://evil.example") ${formulaTag}`

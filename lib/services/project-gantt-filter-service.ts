@@ -1,6 +1,6 @@
 import { ActivityStatus, Prisma, Role } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { buildProjectListWhere, getAccessibleDepartmentSummaries } from "@/lib/services/department-scope-service";
+import { buildImplementationScopeWhere, resolveWorkspaceScopeDepartments, getAccessibleDepartmentSummaries } from "@/lib/services/department-scope-service";
 import { canViewAllDepartments } from "@/lib/permissions";
 import { getActivityStatusDisplayConfigsForDepartments } from "@/lib/services/activity-status-config";
 import { listProjectStatusDefinitions } from "@/lib/services/project-status-service";
@@ -62,8 +62,10 @@ export type ProjectGanttScope =
   | { kind: "denied" }
   | {
       kind: "ok";
-      /** project.view-scoped Project where (buildProjectListWhere). */
+      /** IMPLEMENTATION-Workspace scope for Projects (buildImplementationScopeWhere) — never business Department / audience. */
       scopeWhere: Record<string, unknown>;
+      /** The same Workspace scope for Activities (their OWN implementation Workspaces); undefined = unrestricted (view-all, All). */
+      activityScopeWhere?: Prisma.ProjectActivityWhereInput;
       /** The single department being viewed, or undefined for a multi-department view. */
       effectiveDepartmentId?: string;
       /** Value the Department filter shows: a department id, or GANTT_ALL_DEPARTMENTS. */
@@ -99,21 +101,22 @@ export async function resolveProjectGanttScope(
   // No workspace chosen yet and nothing explicit — the existing gate.
   if (!explicitId && !wantsAll && !effectiveDepartmentId && !activeWorkspace.isAllSelected) return { kind: "gate" };
 
-  let scope: Record<string, unknown> | { denied: string };
-  if (wantsAll && !viewsAllDepartments) {
-    // Union of the user's own per-department scopes — each built by the
-    // exact rule a single-department selection uses, so "All Departments"
-    // shows nothing a one-by-one walk through the departments wouldn't.
-    const perDepartment = await Promise.all(authorizedDepartments!.map((d) => buildProjectListWhere(userId, role, d.id)));
-    const allowed = perDepartment.filter((w): w is Record<string, unknown> => !("denied" in w));
-    scope = allowed.length > 0 ? { OR: allowed } : { denied: "invalid_department" };
-  } else {
-    scope = await buildProjectListWhere(userId, role, effectiveDepartmentId);
-  }
+  // Multi-Workspace: the Gantt is generated EXCLUSIVELY from implementation
+  // Workspace associations — Projects by theirs, Activities by their own. One
+  // set-based predicate for the whole (possibly multi-Workspace) scope, so a
+  // record implemented by several Workspaces appears once; never a
+  // per-Workspace query loop. Business Department, audience and ownership
+  // never put a record into a Workspace Gantt.
+  const scope = await buildImplementationScopeWhere(userId, role, "project.view", effectiveDepartmentId);
   if ("denied" in scope) return { kind: "denied" };
+  if (wantsAll && !viewsAllDepartments && (authorizedDepartments?.length ?? 0) === 0) return { kind: "denied" };
+  const scopeDepartments = await resolveWorkspaceScopeDepartments(userId, role, "project.view", effectiveDepartmentId);
+  const activityScopeWhere: Prisma.ProjectActivityWhereInput | undefined =
+    "ids" in scopeDepartments ? { implementationWorkspaces: { some: { departmentId: { in: scopeDepartments.ids } } } } : undefined;
   return {
     kind: "ok",
     scopeWhere: scope,
+    activityScopeWhere,
     effectiveDepartmentId,
     departmentSelection: effectiveDepartmentId ?? GANTT_ALL_DEPARTMENTS,
     isExplicitDepartment: !!explicitId || wantsAll,
@@ -135,8 +138,10 @@ export function parseProjectGanttFilters(params: ProjectGanttFilterParams): Proj
 }
 
 /** Company narrowing on Project's own department. */
+/** Company filter on IMPLEMENTATION Workspaces (a Department placed directly in the Company or through one of its Business Units). */
+const workspaceInCompany = (companyId: string) => ({ some: { department: { OR: [{ companyId }, { businessUnit: { companyId } }] } } });
 function companyWhere(companyId?: string): Prisma.ProjectWhereInput | null {
-  return companyId ? { department: { companyId } } : null;
+  return companyId ? { implementationWorkspaces: workspaceInCompany(companyId) } : null;
 }
 
 /**
@@ -156,7 +161,8 @@ function companyWhere(companyId?: string): Prisma.ProjectWhereInput | null {
  */
 export function buildProjectGanttWhere(
   scopeWhere: Record<string, unknown>,
-  filters: ProjectGanttFilters
+  filters: ProjectGanttFilters,
+  activityScopeWhere?: Prisma.ProjectActivityWhereInput
 ): { projectWhere: Prisma.ProjectWhereInput; activityWhere?: Prisma.ProjectActivityWhereInput } {
   const and: Prisma.ProjectWhereInput[] = [scopeWhere as Prisma.ProjectWhereInput];
   const company = companyWhere(filters.companyId);
@@ -164,12 +170,18 @@ export function buildProjectGanttWhere(
   if (filters.projectId) and.push({ id: filters.projectId });
   if (filters.projectStatusId) and.push({ statusDefinitionId: filters.projectStatusId });
 
+  // Activities are always restricted to the Workspace scope by THEIR OWN
+  // implementation Workspaces (an Activity implemented only by another
+  // Workspace never appears), and to the Company's Workspaces.
+  const workspaceAnd: Prisma.ProjectActivityWhereInput[] = [];
+  if (activityScopeWhere) workspaceAnd.push(activityScopeWhere);
+  if (filters.companyId) workspaceAnd.push({ implementationWorkspaces: workspaceInCompany(filters.companyId) });
   const activityAnd: Prisma.ProjectActivityWhereInput[] = [];
   if (filters.activityStatus) activityAnd.push({ status: filters.activityStatus });
   if (filters.participantId) activityAnd.push(participantActivityWhere(filters.participantId));
-  if (activityAnd.length === 0) return { projectWhere: { AND: and } };
+  if (activityAnd.length === 0) return { projectWhere: { AND: and }, ...(workspaceAnd.length ? { activityWhere: { AND: workspaceAnd } } : {}) };
 
-  const activityWhere: Prisma.ProjectActivityWhereInput = { AND: activityAnd };
+  const activityWhere: Prisma.ProjectActivityWhereInput = { AND: [...workspaceAnd, ...activityAnd] };
   if (filters.activityStatus) {
     // An Activity Status is selected: a Project is shown only with at least one matching Activity.
     and.push({ activities: { some: activityWhere } });
@@ -212,7 +224,8 @@ export async function getProjectGanttFilterOptions(
   role: Role,
   scopeWhere: Record<string, unknown>,
   effectiveDepartmentId: string | undefined,
-  companyId: string | undefined
+  companyId: string | undefined,
+  activityScopeWhere?: Prisma.ProjectActivityWhereInput
 ): Promise<ProjectGanttFilterOptions> {
   const accessible = await getAccessibleDepartmentSummaries(userId, role, "project.view");
   const deptRows = accessible.length
@@ -243,7 +256,7 @@ export async function getProjectGanttFilterOptions(
     // Set-based (one EXISTS query) — same participation definition as
     // resolveParticipants, ~12x faster on large scopes (it no longer loads
     // every scoped Project/Activity with its people just to list users).
-    listParticipantUsers({ projectWhere: scoped, activityWhere: { project: scoped } }),
+    listParticipantUsers({ projectWhere: scoped, activityWhere: { AND: [{ project: scoped }, ...(activityScopeWhere ? [activityScopeWhere] : [])] } }),
     getActivityStatusDisplayConfigsForDepartments(statusDepartmentIds),
   ]);
 

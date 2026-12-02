@@ -10,6 +10,8 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-project-request-final-closure.ts
  */
+import { fixtureCreateProject } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
@@ -122,9 +124,12 @@ async function main() {
     const viewerA = await user("viewerA", noop.id); await member(viewerA.id, deptA.id, viewRole.id);
     const pr = await prisma.projectRequest.create({ data: { title: `Closure origin ${RUN_ID}`, departmentId: deptA.id, requesterId: requester.id, status: "APPROVED" } });
     ids.requests.push(pr.id);
-    const ro = await prisma.project.create({ data: { title: `Closure co-owned ${RUN_ID}`, departmentId: deptA.id, ownerId: primary.id, owners: { connect: [{ id: primary.id }, { id: coOwner.id }] }, projectRequestId: pr.id } });
-    const legacy = await prisma.project.create({ data: { title: `Closure legacy primary-only ${RUN_ID}`, departmentId: deptA.id, ownerId: primary.id } }); // owners relation empty
-    const standaloneCo = await prisma.project.create({ data: { title: `Closure standalone ${RUN_ID}`, departmentId: deptA.id, ownerId: primary.id, owners: { connect: [{ id: primary.id }, { id: outsider.id }] } } });
+    const ro = await fixtureCreateProject(prisma, { data: { title: `Closure co-owned ${RUN_ID}`, departmentId: deptA.id, ownerId: primary.id, owners: { connect: [{ id: primary.id }, { id: coOwner.id }] }, projectRequestId: pr.id } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [ro.id] });
+    const legacy = await fixtureCreateProject(prisma, { data: { title: `Closure legacy primary-only ${RUN_ID}`, departmentId: deptA.id, ownerId: primary.id } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [legacy.id] }); // owners relation empty
+    const standaloneCo = await fixtureCreateProject(prisma, { data: { title: `Closure standalone ${RUN_ID}`, departmentId: deptA.id, ownerId: primary.id, owners: { connect: [{ id: primary.id }, { id: outsider.id }] } } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [standaloneCo.id] });
     ids.projects.push(ro.id, legacy.id, standaloneCo.id);
     const myProjectIds = async (u: { id: string }, customRoleId: string | null) => {
       as(u, Role.USER, customRoleId);

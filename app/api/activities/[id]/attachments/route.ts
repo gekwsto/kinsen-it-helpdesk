@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { activityAccess } from "@/lib/services/workspace-authorization-service";
 import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/permissions";
 import { hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
@@ -33,7 +34,7 @@ export async function GET(
     // hasEffectiveEntityPermission (global grant OR this entity's own department
     // grant) — bare canActOnEntity ignored a global role/custom-role activity.view.
     // Department is the real row's, never the workspace or the client.
-    const canView = await hasEffectiveEntityPermission(session.user.id, session.user.role, session.user.customRoleId, activity.departmentId, "activity.view");
+    const canView = await activityAccess({ userId: session.user.id, role: session.user.role, customRoleId: session.user.customRoleId }, activity, "activity.view");
     if (!canView) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
     const attachments = await prisma.activityAttachment.findMany({
@@ -69,7 +70,7 @@ export async function POST(
     });
     if (!activity) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
-    const canUpload = await hasEffectiveEntityPermission(session.user.id, session.user.role, session.user.customRoleId, activity.departmentId, "activity.edit");
+    const canUpload = await activityAccess({ userId: session.user.id, role: session.user.role, customRoleId: session.user.customRoleId }, activity, "activity.edit");
     if (!canUpload) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
     const formData = await req.formData();

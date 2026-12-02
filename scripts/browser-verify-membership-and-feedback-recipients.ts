@@ -10,6 +10,8 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-membership-and-feedback-recipients.ts
  */
+import { fixtureCreateProject } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { chromium, type Browser, type Page } from "playwright";
 import { prisma } from "@/lib/prisma";
@@ -76,7 +78,8 @@ async function main() {
     const rp = await mkUser("rp"); // no memberships, not an Owner/Member
     const pr = await prisma.projectRequest.create({ data: { title: `BV MemFb Request ${RUN_ID}`, departmentId: active.id, requesterId: owner.id, approverId: admin.id, approvedAt: new Date(), status: "APPROVED", source: "STANDARD" } });
     ids.requests.push(pr.id);
-    const project = await prisma.project.create({ data: { title: `BV MemFb Project ${RUN_ID}`, departmentId: active.id, ownerId: owner.id, owners: { connect: [{ id: owner.id }] }, projectRequestId: pr.id, status: ProjectStatus.COMPLETED, responsiblePeople: { connect: [{ id: rp.id }] } } });
+    const project = await fixtureCreateProject(prisma, { data: { title: `BV MemFb Project ${RUN_ID}`, departmentId: active.id, ownerId: owner.id, owners: { connect: [{ id: owner.id }] }, projectRequestId: pr.id, status: ProjectStatus.COMPLETED, responsiblePeople: { connect: [{ id: rp.id }] } } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [project.id] });
     ids.projects.push(project.id);
 
     const rpPage = await login(browser, rp.email);

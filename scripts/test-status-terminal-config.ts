@@ -1,4 +1,7 @@
 /**
+ * Multi-Workspace D1 update: terminal flags now come from the ONE global
+ * configuration; legacy per-department rows are read-only history (still
+ * seeded by createDepartment, verified below). Original description:
  * Corrective rewrite: lib/status-terminal.ts must NEVER decide a status is
  * terminal from its name or enum value at read time. This proves:
  *  - custom terminal configuration works (a status marked terminal behaves
@@ -105,7 +108,8 @@ async function main() {
       const sample = unconfiguredLater[0];
       const sampleConfigs = await getProjectTerminalConfigsForDepartments([sample.id]);
       const sampleValues = Object.values(ProjectStatus).map((st) => resolveProjectTerminal(sampleConfigs, sample.id, st));
-      check("An unconfigured legacy department resolves through the fixed runtime fail-safe (same value for every status, no crash)", sampleValues.every((v) => v === true));
+      const globalProject = await prisma.globalProjectStatusConfig.findMany();
+      check("An unconfigured legacy department resolves the GLOBAL terminal flags (Multi-Workspace D1; no crash, no gap)", Object.values(ProjectStatus).every((st, i) => sampleValues[i] === globalProject.find((g) => g.status === st)?.isTerminal));
     }
     const syncSrc = await (await import("node:fs/promises")).readFile("lib/services/sqlgeneral-user-sync-service.ts", "utf8");
     check("The SQLGeneral department-creation path seeds the full config row set right after creating a department", /tx\.department\.create\([\s\S]{0,600}?await ensureStatusAndPriorityConfigForDepartment\(tx, department\.id\)/.test(syncSrc));
@@ -125,44 +129,43 @@ async function main() {
       data: Object.values(ActivityStatus).map((status) => ({ departmentId: deptA!.id, status, label: status, isTerminal: status === "COMPLETED" || status === "CANCELLED" })),
     });
 
-    console.log("\nTesting custom terminal configuration (ON_HOLD marked terminal — an unusual, non-'complete-sounding' name)...\n");
+    // Multi-Workspace D1: terminal flags are ONE global configuration
+    // (GlobalProjectStatusConfig / GlobalActivityStatusConfig). Legacy
+    // per-department rows are history and must NOT change resolution; the
+    // name-independence guarantees are proven on the GLOBAL rows (restored).
+    console.log("\nTesting legacy department rows no longer change resolution...\n");
     await prisma.projectStatusConfig.create({ data: { departmentId: deptB.id, status: ProjectStatus.ON_HOLD, isTerminal: true } });
-    check("A status marked terminal behaves terminal, regardless of its name (ON_HOLD)", (await isProjectStatusTerminal(deptB.id, ProjectStatus.ON_HOLD)) === true);
-
-    console.log("\nTesting custom NON-terminal configuration overrides regardless of status name — including COMPLETED/CANCELLED themselves...\n");
     await prisma.activityStatusConfig.create({ data: { departmentId: deptB.id, status: ActivityStatus.COMPLETED, label: "Completed", isTerminal: false } });
-    await prisma.activityStatusConfig.create({ data: { departmentId: deptB.id, status: ActivityStatus.CANCELLED, label: "Cancelled", isTerminal: false } });
-    check("COMPLETED explicitly configured non-terminal resolves non-terminal — the name is NOT consulted", (await isActivityStatusTerminal(deptB.id, ActivityStatus.COMPLETED)) === false);
-    check("CANCELLED explicitly configured non-terminal resolves non-terminal — the name is NOT consulted", (await isActivityStatusTerminal(deptB.id, ActivityStatus.CANCELLED)) === false);
-    // And the inverse, in the SAME department, for a status a naive implementation would assume is never terminal:
-    await prisma.activityStatusConfig.create({ data: { departmentId: deptB.id, status: ActivityStatus.TODO, label: "To Do", isTerminal: true } });
-    check("TODO explicitly configured terminal resolves terminal — the name is NOT consulted either direction", (await isActivityStatusTerminal(deptB.id, ActivityStatus.TODO)) === true);
+    check("A legacy deptB row marking ON_HOLD terminal is ignored (global ON_HOLD is non-terminal)", (await isProjectStatusTerminal(deptB.id, ProjectStatus.ON_HOLD)) === false);
+    check("A legacy deptB row marking COMPLETED non-terminal is ignored (global COMPLETED is terminal)", (await isActivityStatusTerminal(deptB.id, ActivityStatus.COMPLETED)) === true);
 
-    console.log("\nTesting there is NO silent hardcoded per-name fallback: deleting rows produces the SAME fixed fail-safe value for every status...\n");
+    console.log("\nTesting custom GLOBAL configuration is honoured regardless of status name (both directions)...\n");
+    const gp = await prisma.globalProjectStatusConfig.findUniqueOrThrow({ where: { status: ProjectStatus.ON_HOLD } });
+    const ga = await prisma.globalActivityStatusConfig.findMany({ where: { status: { in: [ActivityStatus.COMPLETED, ActivityStatus.CANCELLED, ActivityStatus.TODO] } } });
+    try {
+      await prisma.globalProjectStatusConfig.update({ where: { status: ProjectStatus.ON_HOLD }, data: { isTerminal: true } });
+      await prisma.globalActivityStatusConfig.update({ where: { status: ActivityStatus.COMPLETED }, data: { isTerminal: false } });
+      await prisma.globalActivityStatusConfig.update({ where: { status: ActivityStatus.CANCELLED }, data: { isTerminal: false } });
+      await prisma.globalActivityStatusConfig.update({ where: { status: ActivityStatus.TODO }, data: { isTerminal: true } });
+      check("A status marked terminal behaves terminal, regardless of its name (ON_HOLD)", (await isProjectStatusTerminal(deptA.id, ProjectStatus.ON_HOLD)) === true);
+      check("COMPLETED configured non-terminal resolves non-terminal — the name is NOT consulted", (await isActivityStatusTerminal(deptA.id, ActivityStatus.COMPLETED)) === false);
+      check("CANCELLED configured non-terminal resolves non-terminal — the name is NOT consulted", (await isActivityStatusTerminal(deptA.id, ActivityStatus.CANCELLED)) === false);
+      check("TODO configured terminal resolves terminal — the name is NOT consulted either direction", (await isActivityStatusTerminal(deptA.id, ActivityStatus.TODO)) === true);
+      const projectConfigs = await getProjectTerminalConfigsForDepartments([deptA.id, deptB.id]);
+      const activityConfigs = await getActivityTerminalConfigsForDepartments([deptA.id, deptB.id]);
+      check("Bulk loader agrees with the single read (project ON_HOLD)", resolveProjectTerminal(projectConfigs, deptB.id, ProjectStatus.ON_HOLD) === (await isProjectStatusTerminal(deptB.id, ProjectStatus.ON_HOLD)));
+      check("Bulk loader agrees with the single read (activity COMPLETED)", resolveActivityTerminal(activityConfigs, deptB.id, ActivityStatus.COMPLETED) === (await isActivityStatusTerminal(deptB.id, ActivityStatus.COMPLETED)));
+      check("A department id absent from the bulk map resolves the same global value", resolveProjectTerminal(projectConfigs, "totally-unrelated-id", ProjectStatus.ON_HOLD) === true && resolveActivityTerminal(activityConfigs, "totally-unrelated-id", ActivityStatus.TODO) === true);
+    } finally {
+      await prisma.globalProjectStatusConfig.update({ where: { status: ProjectStatus.ON_HOLD }, data: { isTerminal: gp.isTerminal } });
+      for (const row of ga) await prisma.globalActivityStatusConfig.update({ where: { status: row.status }, data: { isTerminal: row.isTerminal } });
+    }
+
+    console.log("\nTesting a department with ZERO legacy rows resolves the global values (no per-name guess, no gap)...\n");
     __resetReportedGapsForTests();
     const noConfigDept = await prisma.department.create({ data: { name: `Terminal Cfg No-Config ${RUN_ID}`, slug: `terminal-cfg-no-config-${RUN_ID}` } });
-    // Deliberately zero config rows for this department.
-    const resultsByStatus = new Map<ProjectStatus, boolean>();
-    for (const status of Object.values(ProjectStatus)) {
-      resultsByStatus.set(status, await isProjectStatusTerminal(noConfigDept.id, status));
-    }
-    const distinctValues = new Set(resultsByStatus.values());
-    check(
-      "Every status resolves to the SAME fail-safe value when configuration is missing (not a per-name guess like 'COMPLETED/CANCELLED look terminal, others don't')",
-      distinctValues.size === 1
-    );
-    check("The single fail-safe value is fixed/documented (true = terminal, chosen to avoid false Overdue alarms)", [...distinctValues][0] === true);
+    check("No-config department: COMPLETED terminal, PLANNING non-terminal (global values)", (await isProjectStatusTerminal(noConfigDept.id, ProjectStatus.COMPLETED)) === true && (await isProjectStatusTerminal(noConfigDept.id, ProjectStatus.PLANNING)) === false);
     await prisma.department.deleteMany({ where: { id: noConfigDept.id } });
-
-    console.log("\nTesting the bulk loader agrees with the single-department wrapper (same fail-safe/gap behavior both ways)...\n");
-    const projectConfigs = await getProjectTerminalConfigsForDepartments([deptA.id, deptB.id]);
-    check("Bulk-loaded deptA COMPLETED matches the single-department read", resolveProjectTerminal(projectConfigs, deptA.id, ProjectStatus.COMPLETED) === (await isProjectStatusTerminal(deptA.id, ProjectStatus.COMPLETED)));
-    check("Bulk-loaded deptB ON_HOLD override matches the single-department read", resolveProjectTerminal(projectConfigs, deptB.id, ProjectStatus.ON_HOLD) === (await isProjectStatusTerminal(deptB.id, ProjectStatus.ON_HOLD)));
-    const activityConfigs = await getActivityTerminalConfigsForDepartments([deptA.id, deptB.id]);
-    check("Bulk-loaded deptB COMPLETED-non-terminal override matches the single-department read", resolveActivityTerminal(activityConfigs, deptB.id, ActivityStatus.COMPLETED) === (await isActivityStatusTerminal(deptB.id, ActivityStatus.COMPLETED)));
-
-    console.log("\nTesting a department NOT present in the bulk-loaded map (never requested) also fails safe, not silently defaults per-name...\n");
-    check("A department id absent from the config map resolves to the same fixed fail-safe, not a per-name guess", resolveProjectTerminal(projectConfigs, "totally-unrelated-id", ProjectStatus.COMPLETED) === true && resolveProjectTerminal(projectConfigs, "totally-unrelated-id", ProjectStatus.PLANNING) === true);
 
     console.log("\nTesting createDepartment() gives a brand-new department a FULL row set immediately (no gap window)...\n");
     freshDept = await createDepartment({ name: `Terminal Cfg Fresh Dept ${RUN_ID}` });

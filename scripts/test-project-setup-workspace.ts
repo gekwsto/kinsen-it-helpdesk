@@ -16,6 +16,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-project-setup-workspace.ts
  */
+import { withImplementedBy } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
@@ -46,7 +47,7 @@ async function main() {
   const { NextRequest } = await import("next/server");
   const { Role, AuthProvider, DepartmentRole, MembershipSource } = await import("@prisma/client");
   const { createDepartment } = await import("@/lib/services/department-service");
-  const setupPOST = (await import("@/app/api/project-requests/[id]/project/route")).POST;
+  const setupPOST = withImplementedBy("setup", (await import("@/app/api/project-requests/[id]/project/route")).POST);
   const { default: NewProjectPage } = await import("@/app/(main)/projects/new/page");
 
   const ids = { depts: [] as string[], users: [] as string[], roles: [] as string[], roleKeys: [] as string[], requests: [] as string[], projects: [] as string[], expense: [] as string[], subDepts: [] as string[] };
@@ -99,9 +100,14 @@ async function main() {
     console.log("\n=== Destination Workspace ===\n");
     as(setupUser);
     const r1 = await mkRequest("default");
-    const s1 = await setup(r1.id);
+    // Decision 2: request approval authority never grants implementation
+    // authority — "Implemented by" the request's own Department (A) needs
+    // project.create in A, which setupUser does not hold.
+    const s1denied = await setup(r1.id, { implementationWorkspaces: [{ departmentId: deptA.id }] });
+    check("Implemented by the request's Department without project.create there → 403 forbidden_workspace, nothing created", s1denied.status === 403 && s1denied.json.code === "forbidden_workspace" && (await prisma.project.count({ where: { projectRequestId: r1.id } })) === 0, JSON.stringify(s1denied));
+    const s1 = await setup(r1.id, { implementationWorkspaces: [{ departmentId: deptB.id }] });
     const p1 = s1.json.id ? await prisma.project.findUniqueOrThrow({ where: { id: s1.json.id } }) : null;
-    check("No departmentId → Project created in the request's Workspace (A) — previous behaviour", s1.status === 201 && p1?.departmentId === deptA.id && p1?.projectRequestId === r1.id);
+    check("No departmentId → Project belongs to the request's Department (A), implemented by B (project.create there)", s1.status === 201 && p1?.departmentId === deptA.id && p1?.projectRequestId === r1.id && (await prisma.projectImplementationWorkspace.count({ where: { projectId: p1!.id, departmentId: deptB.id } })) === 1);
 
     const r2 = await mkRequest("moved");
     const before2 = await snapshot(r2.id);
@@ -110,14 +116,16 @@ async function main() {
     check("departmentId = B (user holds project.create there) → Project created in B, linked to the request", s2.status === 201 && p2?.departmentId === deptB.id && p2?.projectRequestId === r2.id);
     check("...the Project Request is unchanged (department A, status, requester, approver, approval time)", JSON.stringify(await snapshot(r2.id)) === JSON.stringify(before2));
     check("...no approval step repeated: no new intermediate-approver rows, status still APPROVED", (await prisma.projectRequestIntermediateApprover.count({ where: { projectRequestId: r2.id } })) === 0 && (await snapshot(r2.id)).status === "APPROVED");
-    const again = await setup(r2.id, { departmentId: deptA.id });
+    // (Implemented by B — a Workspace this user may create in; Decision 2.)
+    const again = await setup(r2.id, { departmentId: deptA.id, implementationWorkspaces: [{ departmentId: deptB.id }] });
     check("...re-submitting setup is idempotent: returns the existing Project (still in B), no second Project", again.status === 200 && again.json.alreadyExisted === true && again.json.id === s2.json.id && (await prisma.project.count({ where: { projectRequestId: r2.id } })) === 1);
 
     const r3 = await mkRequest("forbidden-dest");
     const s3 = await setup(r3.id, { departmentId: deptC.id });
     check("departmentId = C (no project.create there) → 403 forbidden_destination, nothing created", s3.status === 403 && (await prisma.project.count({ where: { projectRequestId: r3.id } })) === 0, JSON.stringify(s3));
     const s3b = await setup(r3.id, { departmentId: "does-not-exist" });
-    check("Unknown departmentId → 403 forbidden_destination", s3b.status === 403);
+    // Multi-Workspace (approved): "Department Belongs to" may be ANY active Department; an unknown id is a validation error.
+    check("Unknown departmentId → 400 invalid_department, nothing created", s3b.status === 400 && (await prisma.project.count({ where: { projectRequestId: r3.id } })) === 0, JSON.stringify(s3b));
 
     as(createOnly);
     const s4 = await setup(r3.id, { departmentId: deptB.id });
@@ -144,7 +152,8 @@ async function main() {
     const el = await NewProjectPage({ searchParams: Promise.resolve({ projectRequestId: r9.id }) } as any);
     const formProps = findAll(el, (n) => n.props?.mode === "fromRequest")[0]?.props;
     const optionIds = (formProps?.departments ?? []).map((d: { id: string }) => d.id);
-    check("Setup form defaults to the request's Workspace and offers exactly request's + project.create Workspaces (A, B — not C)", formProps?.fixedDepartmentId === deptA.id && optionIds[0] === deptA.id && optionIds.includes(deptB.id) && !optionIds.includes(deptC.id), JSON.stringify(optionIds));
+    // Decision 2: "Implemented by" offers ONLY project.create Workspaces — the request's own Department (A) is not exempt.
+    check("Setup form: Department Belongs to defaults to the request's Department (A); Implemented by offers exactly the project.create Workspaces (B — not A, not C)", formProps?.fixedDepartmentId === deptA.id && optionIds.length === 1 && optionIds[0] === deptB.id, JSON.stringify(optionIds));
   } finally {
     const steps: [string, () => Promise<unknown>][] = [
       ["projects", () => prisma.project.deleteMany({ where: { OR: [{ id: { in: ids.projects } }, { projectRequestId: { in: ids.requests } }] } })],

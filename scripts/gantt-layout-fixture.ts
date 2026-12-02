@@ -4,6 +4,8 @@
  * multi-year date range, many Activities, assignees, Actual + Expected
  * dates. Everything is tagged with the run id and removed by cleanup().
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/prisma";
@@ -73,7 +75,7 @@ export async function seedGanttFixture(): Promise<GanttFixture> {
   const s1 = statuses[1] ?? statuses[0];
 
   const mk = (title: string, departmentId: string, start: string, end: string, st = s0) =>
-    prisma.project.create({
+    fixtureCreateProject(prisma, {
       data: {
         title, departmentId, ownerId: admin.id, statusDefinitionId: st.id, status: st.canonicalStatus,
         startDate: d(start), endDate: d(end), expectedStartDate: d(start), expectedFinishDate: d(end),
@@ -89,7 +91,7 @@ export async function seedGanttFixture(): Promise<GanttFixture> {
   for (let i = 0; i < 24; i++) {
     const start = new Date(Date.UTC(2026, 8, 1 + i * 6));
     const end = new Date(start.getTime() + 20 * 86400000);
-    const a = await prisma.projectActivity.create({
+    const a = await fixtureCreateActivity(prisma, {
       data: {
         title: i === 0 ? `${LONG_ACTIVITY_TITLE} ${run}` : `GNT Activity ${String(i + 1).padStart(2, "0")} ${run}`,
         projectId: i < 16 ? long.id : wide.id,
@@ -104,7 +106,7 @@ export async function seedGanttFixture(): Promise<GanttFixture> {
     activityIds.push(a.id);
   }
   for (const [projectId, departmentId, assignee] of [[other.id, a2.id, assignees[1].id], [betaP.id, b1.id, assignees[2].id]] as const) {
-    const a = await prisma.projectActivity.create({
+    const a = await fixtureCreateActivity(prisma, {
       data: {
         title: `GNT ${departmentId === a2.id ? "Finance" : "Fleet"} task ${run}`, projectId, departmentId, status: ActivityStatus.IN_PROGRESS,
         startDate: d("2026-11-10"), dueDate: d("2026-12-20"), expectedStartDate: d("2026-11-10"), expectedFinishDate: d("2026-12-20"),
@@ -113,6 +115,10 @@ export async function seedGanttFixture(): Promise<GanttFixture> {
     });
     activityIds.push(a.id);
   }
+
+  // Multi-Workspace: the Gantt is implementation-only — every fixture record
+  // is implemented by its own Department (explicit; never derived at runtime).
+  await attachOwnDepartmentWorkspaces({ projectIds: [long.id, wide.id, other.id, betaP.id], activityIds });
 
   return {
     run, password,

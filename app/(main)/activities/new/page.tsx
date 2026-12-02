@@ -1,4 +1,5 @@
 import { auth } from "@/lib/auth";
+import { projectViewByDepartment } from "@/lib/services/workspace-authorization-service";
 import { redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { getActiveWorkspace } from "@/lib/services/workspace-service";
@@ -45,7 +46,8 @@ export default async function NewActivityPage({
       select: { id: true, departmentId: true },
     });
     if (project) {
-      const canViewProject = await hasEffectiveEntityPermission(session.user.id, session.user.role, session.user.customRoleId, project.departmentId, "project.view");
+      // Workspace-aware: project.view in Department Belongs to OR any implementation Workspace.
+      const canViewProject = await projectViewByDepartment({ userId: session.user.id, role: session.user.role, customRoleId: session.user.customRoleId }, project);
       if (canViewProject) preselectedProject = project;
     }
   }

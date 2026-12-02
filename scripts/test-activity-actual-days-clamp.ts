@@ -23,6 +23,8 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-activity-actual-days-clamp.ts
  */
+import { fixtureCreateActivity } from "./workspace-test-fixture";
+import { withImplementedBy } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import { prisma } from "@/lib/prisma";
@@ -116,12 +118,12 @@ async function main() {
   const jsonReq = (body?: unknown, method = "POST") =>
     new NextRequest("http://localhost/x", { method, headers: body ? { "content-type": "application/json" } : undefined, body: body ? JSON.stringify(body) : undefined });
 
-  const activitiesPOST = (await import("@/app/api/activities/route")).POST;
+  const activitiesPOST = withImplementedBy("activity", (await import("@/app/api/activities/route")).POST);
   const activitiesPATCH = (await import("@/app/api/activities/[id]/route")).PATCH;
   const requestsPOST = (await import("@/app/api/project-requests/route")).POST;
   const intermediateApprovalPOST = (await import("@/app/api/project-requests/[id]/intermediate-approval/route")).POST;
   const approvalPOST = (await import("@/app/api/project-requests/[id]/approval/route")).POST;
-  const setupPOST = (await import("@/app/api/project-requests/[id]/project/route")).POST;
+  const setupPOST = withImplementedBy("setup", (await import("@/app/api/project-requests/[id]/project/route")).POST);
   const taskTypesAdminPOST = (await import("@/app/api/admin/task-sub-types/route")).POST;
   const { computeProjectFinancials } = await import("@/lib/services/project-financials-service");
 
@@ -275,7 +277,7 @@ async function main() {
 
     // ══════════════════════ 11. Legacy negative-row reconciliation mechanism ══════════════════════
     console.log("\n=== 11. The reconciliation mechanism (migration SQL) correctly fixes a negative row ===\n");
-    const legacyNegative = await prisma.projectActivity.create({
+    const legacyNegative = await fixtureCreateActivity(prisma, {
       data: { title: `${TAG} LegacyNegative`, projectId: project, departmentId: dept.id, createdById: worker1.id, taskSubTypeId: taskType.id, taskSubTypeCost: 150, actualDays: -5, completedAt: new Date() },
     });
     activityIds.push(legacyNegative.id);

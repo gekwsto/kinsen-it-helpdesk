@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
+import { canCreateActivityInWorkspaces, isAssignableInAnyWorkspace } from "@/lib/services/workspace-authorization-service";
+import { initializeActivityWorkspaces, auditActorFor, WorkspaceRuleError } from "@/lib/services/workspace-assignment-service";
 import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/permissions";
 import {
@@ -68,6 +70,20 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const data = createActivitySchema.parse(body);
 
+    // Multi-Workspace: "Implemented by" is explicit and REQUIRED; a Project
+    // Activity's Workspaces must be a subset of the Project's (enforced in
+    // initializeActivityWorkspaces under the Project's row lock). The caller
+    // needs activity.create in EVERY selected Workspace.
+    if (!data.implementationWorkspaces?.length) {
+      return NextResponse.json({ error: "Select at least one implementing department.", code: "workspace_required", field: "implementationWorkspaces" }, { status: 400 });
+    }
+    const workspaceIds = data.implementationWorkspaces.map((w) => w.departmentId);
+    const actorRef = { userId: session.user.id, role: session.user.role, customRoleId: session.user.customRoleId };
+    const createAuth = await canCreateActivityInWorkspaces(actorRef, workspaceIds);
+    if (!createAuth.ok) {
+      return NextResponse.json({ error: "You can't create activities implemented by one of the selected departments.", code: "forbidden_workspace", field: "implementationWorkspaces" }, { status: 403 });
+    }
+
     // An activity under a project must live in that project's department —
     // inherit it if the caller didn't specify one, reject a mismatch if
     // they did (same rule as ticket -> project).
@@ -78,6 +94,7 @@ export async function POST(req: NextRequest) {
     // createActivitySchema doc comment), so this is the single place the
     // rule needs to live.
     let isRequestOriginProject = false;
+    let inheritedBusinessDepartmentId: string | null = null;
     if (data.projectId) {
       const project = await prisma.project.findUnique({
         where: { id: data.projectId },
@@ -86,13 +103,15 @@ export async function POST(req: NextRequest) {
       if (!project) {
         return NextResponse.json({ error: "Project not found" }, { status: 404 });
       }
+      // A new Project Activity INHERITS the Project's "Department Belongs to".
       if (data.departmentId && project.departmentId && data.departmentId !== project.departmentId) {
         return NextResponse.json(
-          { error: "An activity cannot be attached to a project from a different department" },
+          { error: "A project activity belongs to its project's department.", code: "invalid_business_department" },
           { status: 400 }
         );
       }
-      effectiveRequestedDepartmentId = data.departmentId ?? project.departmentId ?? undefined;
+      inheritedBusinessDepartmentId = project.departmentId;
+      effectiveRequestedDepartmentId = project.departmentId ?? undefined;
       isRequestOriginProject = project.projectRequestId !== null;
     }
 
@@ -124,12 +143,12 @@ export async function POST(req: NextRequest) {
       effectiveRequestedDepartmentId = activeWorkspace.departmentId ?? undefined;
     }
 
-    const deptResolution = await resolveDepartmentForCreate(
-      session.user.id,
-      session.user.role,
-      effectiveRequestedDepartmentId,
-      "activity.create"
-    );
+    // Business Department: inherited for Project Activities (authorization is
+    // per implementation Workspace, above); a standalone Activity keeps the
+    // existing rule (activity.create in its own business Department).
+    const deptResolution = inheritedBusinessDepartmentId
+      ? { departmentId: inheritedBusinessDepartmentId }
+      : await resolveDepartmentForCreate(session.user.id, session.user.role, effectiveRequestedDepartmentId, "activity.create");
     if ("denied" in deptResolution) {
       return NextResponse.json(
         { error: departmentDenialMessage(deptResolution.denied) },
@@ -142,6 +161,7 @@ export async function POST(req: NextRequest) {
       startDate,
       assignedUserIds,
       departmentId: _ignoredDepartmentId,
+      implementationWorkspaces: _implementationWorkspaces,
       isCompleted: _ignoredIsCompleted,
       expectedStartDate,
       expectedFinishDate,
@@ -170,10 +190,11 @@ export async function POST(req: NextRequest) {
       // the eligibility loop below never does redundant work).
       const uniqueAssignedUserIds = Array.from(new Set(assignedUserIds));
       for (const userId of uniqueAssignedUserIds) {
-        const assignable = await userHasAssignablePermissionForEntity(userId, "activity", deptResolution.departmentId);
+        // Eligible in one of the Activity's implementation Workspaces.
+        const assignable = await isAssignableInAnyWorkspace(userId, workspaceIds);
         if (!assignable) {
           return NextResponse.json(
-            { error: "One or more selected users cannot be assigned to activities in this department.", code: "assignee_not_assignable" },
+            { error: "One or more selected users cannot be assigned to activities in the selected implementing departments.", code: "assignee_not_assignable" },
             { status: 400 }
           );
         }
@@ -186,10 +207,10 @@ export async function POST(req: NextRequest) {
     // a manual Project's Activity may optionally set it too, with the same
     // server-side guarantee.
     if (ownerId) {
-      const ownerAssignable = await userHasAssignablePermissionForEntity(ownerId, "activity", deptResolution.departmentId);
+      const ownerAssignable = await isAssignableInAnyWorkspace(ownerId, workspaceIds);
       if (!ownerAssignable) {
         return NextResponse.json(
-          { error: "The selected Owner is not a valid user for Activities in this department.", code: "invalid_owner" },
+          { error: "The selected Owner is not a valid user for Activities in the selected implementing departments.", code: "invalid_owner" },
           { status: 400 }
         );
       }
@@ -305,9 +326,10 @@ export async function POST(req: NextRequest) {
     // already-committed row once its own lock is granted. A Standalone
     // Activity or one under a manual Project simply never gets a sequence
     // at all (stays null, exactly like today).
+    const actor = await auditActorFor(session.user.id);
     const activity = await prisma.$transaction(async (tx) => {
       const sequence = isRequestOriginProject && data.projectId ? await getAppendSequenceLocked(tx, data.projectId) : undefined;
-      return tx.projectActivity.create({
+      const created = await tx.projectActivity.create({
         data: {
           ...rest,
           progress,
@@ -338,6 +360,8 @@ export async function POST(req: NextRequest) {
           taskSubType: { select: { id: true, name: true } },
         },
       });
+      await initializeActivityWorkspaces(tx, { id: created.id, title: created.title, projectId: created.projectId }, data.implementationWorkspaces!, actor);
+      return created;
     });
 
     // AWAITED (not fire-and-forget) — same fix/rationale as PATCH
@@ -368,6 +392,9 @@ export async function POST(req: NextRequest) {
     const { estimatedCost, actualCost } = computeActivityFinancials(activity);
     return NextResponse.json({ ...activity, estimatedCost: estimatedCost.toString(), actualCost: actualCost.toString() }, { status: 201 });
   } catch (error: any) {
+    if (error instanceof WorkspaceRuleError) {
+      return NextResponse.json({ error: error.message, code: error.code, field: "implementationWorkspaces", details: error.details }, { status: 400 });
+    }
     if (error.name === "ZodError") {
       return NextResponse.json({ error: error.errors }, { status: 422 });
     }

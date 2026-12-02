@@ -22,6 +22,7 @@
  * Must run with --experimental-test-module-mocks (Node 24).
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-project-activity-detail-view-authorization.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
@@ -170,12 +171,12 @@ async function main() {
 
     const owner = await makeUser("owner", Role.USER, noopGlobal.id);
     const mkProject = async (departmentId: string, tag: string) => {
-      const p = await prisma.project.create({ data: { title: `DV Project ${tag} ${RUN_ID}`, departmentId, ownerId: owner.id } });
+      const p = await fixtureCreateProject(prisma, { data: { title: `DV Project ${tag} ${RUN_ID}`, departmentId, ownerId: owner.id } });
       projectIds.push(p.id);
       return p;
     };
     const mkActivity = async (departmentId: string, tag: string) => {
-      const a = await prisma.projectActivity.create({ data: { title: `DV Activity ${tag} ${RUN_ID}`, departmentId } });
+      const a = await fixtureCreateActivity(prisma, { data: { title: `DV Activity ${tag} ${RUN_ID}`, departmentId } });
       activityIds.push(a.id);
       return a;
     };
@@ -288,7 +289,11 @@ async function main() {
       // (lib/services/project-access-service.ts) since the approved Audience /
       // request-origin-Owner visibility work — its departmental gate is
       // exactly hasEffectiveEntityPermission(…, "project.view"), verified below.
-      const usesEffectiveView = /hasEffectiveEntityPermission\([^)]*"(project|activity)\.view"\)/.test(noComments) || (f.includes("projects/[id]") && /hasProjectViewAccess\(/.test(noComments));
+      // Multi-Workspace: Activity view gates go through the shared matrix
+      // (canViewActivity / activityAccess(…, "activity.view")) — view in the
+      // Department Belongs to OR any own Workspace, composed of
+      // hasEffectiveEntityPermission (verified on the service below).
+      const usesEffectiveView = /hasEffectiveEntityPermission\([^)]*"(project|activity)\.view"\)/.test(noComments) || /canViewActivity\(|activityAccess\([^;]*"activity\.view"/.test(noComments) || (f.includes("projects/[id]") && /hasProjectViewAccess\(/.test(noComments));
       if (/canActOnEntity\([^)]*"(project|activity)\.view"\)/.test(noComments) || !usesEffectiveView || /hasEffectiveModulePermission|active_department|getActiveWorkspace/.test(noComments)) {
         allOk = false;
         console.error(`     gate check failed in ${f}`);
@@ -296,10 +301,16 @@ async function main() {
     }
     const accessSrc = (await fs.readFile("lib/services/project-access-service.ts", "utf8")).replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
     const accessBody = accessSrc.slice(accessSrc.indexOf("export async function hasProjectViewAccess("));
-    const helperOk = /const departmental = await hasEffectiveEntityPermission\([^)]*"project\.view"\)/.test(accessBody) && !/canActOnEntity\(|hasEffectiveModulePermission|getActiveWorkspace/.test(accessBody);
+    const authzSrc = (await fs.readFile("lib/services/workspace-authorization-service.ts", "utf8")).replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+    const helperOk =
+      /const departmental = await canViewProjectByDepartment\(/.test(accessBody) &&
+      !/canActOnEntity\(|hasEffectiveModulePermission|getActiveWorkspace/.test(accessBody) &&
+      /export const permAt = [^;]*hasEffectiveEntityPermission\(/.test(authzSrc) &&
+      /export const canViewProjectByDepartment = [^;]*"project\.view"/.test(authzSrc) &&
+      !/canActOnEntity\(|hasEffectiveModulePermission|getActiveWorkspace/.test(authzSrc);
     check("10d. every outer view gate uses hasEffectiveEntityPermission — directly, or for Projects via hasProjectViewAccess whose departmental gate is hasEffectiveEntityPermission(project.view) (no bare canActOnEntity view, no module/workspace helper)", allOk && helperOk);
     const editSrc = (await fs.readFile("app/api/activities/[id]/route.ts", "utf8")) + (await fs.readFile("app/api/projects/[id]/route.ts", "utf8"));
-    check("10e. edit/delete keys are still enforced on the outer gates (the write union is covered by test-project-activity-write-permission-audit.ts)", /hasEffectiveEntityPermission\([^)]*"activity\.edit"\)/.test(editSrc) && /hasEffectiveEntityPermission\([^)]*"activity\.delete"\)/.test(editSrc) && /hasEffectiveEntityPermission\([^)]*"project\.edit"\)/.test(editSrc) && /hasEffectiveEntityPermission\([^)]*"project\.delete"\)/.test(editSrc));
+    check("10e. edit/delete keys are still enforced on the outer gates (the write union is covered by test-project-activity-write-permission-audit.ts)", /canEditActivity\(/.test(editSrc) && /hasEffectiveEntityPermission\([^)]*"activity\.delete"\)/.test(editSrc) && /hasEffectiveEntityPermission\([^)]*"project\.edit"\)/.test(editSrc) && /hasEffectiveEntityPermission\([^)]*"project\.delete"\)/.test(editSrc));
   } finally {
     console.log("\nCleaning up test data...\n");
     const steps: Array<[string, () => Promise<unknown>]> = [

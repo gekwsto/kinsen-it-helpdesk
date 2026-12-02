@@ -7,6 +7,8 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-quick-status.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { chromium, type Page } from "playwright";
 import bcrypt from "bcryptjs";
@@ -70,9 +72,10 @@ async function main() {
 
     // ══════════════════════ FLOW 1 — Project status ══════════════════════
     console.log("\n=== FLOW 1: Project quick status ===\n");
-    const project = await prisma.project.create({
+    const project = await fixtureCreateProject(prisma, {
       data: { title: `${TAG} Project`, departmentId: dept.id, ownerId: admin.id, status: ProjectStatus.PLANNING },
     });
+    await attachOwnDepartmentWorkspaces({ projectIds: [project.id] });
     projectIds.push(project.id);
 
     await page.goto(`${BASE_URL}/projects/${project.id}`);
@@ -101,9 +104,10 @@ async function main() {
 
     // ══════════════════════ FLOW 2 — Activity regular transition ══════════════════════
     console.log("\n=== FLOW 2: Activity regular status transition ===\n");
-    const activity = await prisma.projectActivity.create({
+    const activity = await fixtureCreateActivity(prisma, {
       data: { title: `${TAG} Activity`, departmentId: dept.id, status: ActivityStatus.TODO },
     });
+    await attachOwnDepartmentWorkspaces({ activityIds: [activity.id] });
     activityIds.push(activity.id);
     const inProgressConfig = await prisma.activityProgressConfig.findUniqueOrThrow({ where: { departmentId_status: { departmentId: dept.id, status: ActivityStatus.IN_PROGRESS } } });
 
@@ -124,11 +128,13 @@ async function main() {
 
     // ══════════════════════ FLOW 3 — Activity completion ══════════════════════
     console.log("\n=== FLOW 3: Activity completion via quick status ===\n");
-    const completionProject = await prisma.project.create({ data: { title: `${TAG} Completion Project`, departmentId: dept.id, ownerId: admin.id } });
+    const completionProject = await fixtureCreateProject(prisma, { data: { title: `${TAG} Completion Project`, departmentId: dept.id, ownerId: admin.id } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [completionProject.id] });
     projectIds.push(completionProject.id);
-    const completionActivity = await prisma.projectActivity.create({
+    const completionActivity = await fixtureCreateActivity(prisma, {
       data: { title: `${TAG} Completion Activity`, departmentId: dept.id, projectId: completionProject.id, status: ActivityStatus.TODO },
     });
+    await attachOwnDepartmentWorkspaces({ activityIds: [completionActivity.id] });
     activityIds.push(completionActivity.id);
 
     await page.goto(`${BASE_URL}/activities/${completionActivity.id}`);
@@ -195,23 +201,26 @@ async function main() {
     await limitedContext.close();
 
     // ══════════════════════ FLOW 6 — Department-specific statuses ══════════════════════
-    console.log("\n=== FLOW 6: Department-specific status sets don't leak ===\n");
+    // Multi-Workspace D1: Activity statuses are ONE global configuration; a
+    // legacy per-department row (disabled below) is history and changes nothing.
+    console.log("\n=== FLOW 6: Every department offers the same global status set (legacy rows ignored) ===\n");
     await prisma.activityStatusConfig.update({ where: { departmentId_status: { departmentId: deptOther.id, status: ActivityStatus.BLOCKED } }, data: { isEnabled: false } });
-    const otherActivity = await prisma.projectActivity.create({ data: { title: `${TAG} Other Dept Activity`, departmentId: deptOther.id, status: ActivityStatus.TODO } });
+    const otherActivity = await fixtureCreateActivity(prisma, { data: { title: `${TAG} Other Dept Activity`, departmentId: deptOther.id, status: ActivityStatus.TODO } });
+    await attachOwnDepartmentWorkspaces({ activityIds: [otherActivity.id] });
     activityIds.push(otherActivity.id);
 
     await page.goto(`${BASE_URL}/activities/${otherActivity.id}`);
     await page.waitForSelector('button[aria-label="Change activity status"]', { timeout: 10000 });
     await page.getByRole("button", { name: "Change activity status" }).click();
     await page.waitForSelector('[role="menuitem"]', { timeout: 5000 });
-    check("Department-with-BLOCKED-disabled's dropdown does NOT offer Blocked", (await page.locator('[role="menuitem"]:has-text("Blocked")').count()) === 0);
+    check("A department whose LEGACY BLOCKED row is disabled still offers Blocked (global configuration)", (await page.locator('[role="menuitem"]:has-text("Blocked")').count()) > 0);
     await page.keyboard.press("Escape");
 
     await page.goto(`${BASE_URL}/activities/${activity.id}`);
     await page.waitForSelector('button[aria-label="Change activity status"]', { timeout: 10000 });
     await page.getByRole("button", { name: "Change activity status" }).click();
     await page.waitForSelector('[role="menuitem"]', { timeout: 5000 });
-    check("The FIRST department (BLOCKED never touched there) still offers Blocked", (await page.locator('[role="menuitem"]:has-text("Blocked")').count()) > 0);
+    check("The first department offers Blocked too (identical global set)", (await page.locator('[role="menuitem"]:has-text("Blocked")').count()) > 0);
 
     await context.close();
   } finally {

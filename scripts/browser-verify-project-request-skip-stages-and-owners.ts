@@ -12,6 +12,8 @@
  *
  * Usage: BASE_URL=http://localhost:3000 [SHOT_DIR=…] npx tsx scripts/browser-verify-project-request-skip-stages-and-owners.ts
  */
+import { fixtureCreateProject } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { chromium, type Page } from "playwright";
 import fs from "fs/promises";
@@ -69,8 +71,10 @@ async function main() {
     const o1 = await mkUser("owner1"), o2 = await mkUser("owner2"), o3 = await mkUser("owner3");
     const pr = await prisma.projectRequest.create({ data: { title: `BV Skip Origin Request ${RUN_ID}`, departmentId: deptA.id, requesterId: plain.id, status: "APPROVED", source: "STANDARD" } });
     ids.requests.push(pr.id);
-    const ro = await prisma.project.create({ data: { title: `BV Skip Request-origin ${RUN_ID}`, departmentId: deptA.id, ownerId: o1.id, owners: { connect: [{ id: o1.id }] }, projectRequestId: pr.id } });
-    const sa = await prisma.project.create({ data: { title: `BV Skip Standalone ${RUN_ID}`, departmentId: deptA.id, ownerId: admin.id, owners: { connect: [{ id: admin.id }] } } });
+    const ro = await fixtureCreateProject(prisma, { data: { title: `BV Skip Request-origin ${RUN_ID}`, departmentId: deptA.id, ownerId: o1.id, owners: { connect: [{ id: o1.id }] }, projectRequestId: pr.id } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [ro.id] });
+    const sa = await fixtureCreateProject(prisma, { data: { title: `BV Skip Standalone ${RUN_ID}`, departmentId: deptA.id, ownerId: admin.id, owners: { connect: [{ id: admin.id }] } } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [sa.id] });
     ids.projects.push(ro.id, sa.id);
 
     // ═══ 1. Permissions tab — assign ═══

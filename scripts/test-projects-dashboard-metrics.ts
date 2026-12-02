@@ -19,6 +19,8 @@
  * Usage: npx tsx scripts/test-projects-dashboard-metrics.ts
  * Requires a reachable DATABASE_URL — reports clearly and exits if unreachable.
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { Role, AuthProvider, ProjectStatus, ActivityStatus, ActivityPriority } from "@prisma/client";
 import { getProjectsDashboardData } from "@/lib/services/projects-dashboard-service";
@@ -81,22 +83,32 @@ async function main() {
     ownerA2 = await prisma.user.create({ data: { email: `dash-owner-a2-${RUN_ID}@kinsen.gr`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true } });
 
     console.log("\nCreating deptA fixtures: 4 projects, 3 activities...\n");
-    const p1 = await prisma.project.create({ data: { title: `Dash Active Overdue ${RUN_ID}`, ownerId: ownerA1.id, departmentId: deptA.id, status: ProjectStatus.IN_PROGRESS, priority: 3, endDate: YESTERDAY, progress: 40 } });
-    const p2 = await prisma.project.create({ data: { title: `Dash Completed Old ${RUN_ID}`, ownerId: ownerA1.id, departmentId: deptA.id, status: ProjectStatus.COMPLETED, priority: 2, endDate: FAR_PAST, progress: 100 } });
-    const p3 = await prisma.project.create({ data: { title: `Dash Active DueSoon ${RUN_ID}`, ownerId: ownerA2.id, departmentId: deptA.id, status: ProjectStatus.PLANNING, priority: 1, endDate: IN_FIVE_DAYS, progress: 10 } });
-    const p4 = await prisma.project.create({ data: { title: `Dash Active NoDate ${RUN_ID}`, ownerId: ownerA2.id, departmentId: deptA.id, status: ProjectStatus.IN_PROGRESS, priority: 3, endDate: null, progress: 0 } });
+    const p1 = await fixtureCreateProject(prisma, { data: { title: `Dash Active Overdue ${RUN_ID}`, ownerId: ownerA1.id, departmentId: deptA.id, status: ProjectStatus.IN_PROGRESS, priority: 3, endDate: YESTERDAY, progress: 40 } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [p1.id] });
+    const p2 = await fixtureCreateProject(prisma, { data: { title: `Dash Completed Old ${RUN_ID}`, ownerId: ownerA1.id, departmentId: deptA.id, status: ProjectStatus.COMPLETED, priority: 2, endDate: FAR_PAST, progress: 100 } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [p2.id] });
+    const p3 = await fixtureCreateProject(prisma, { data: { title: `Dash Active DueSoon ${RUN_ID}`, ownerId: ownerA2.id, departmentId: deptA.id, status: ProjectStatus.PLANNING, priority: 1, endDate: IN_FIVE_DAYS, progress: 10 } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [p3.id] });
+    const p4 = await fixtureCreateProject(prisma, { data: { title: `Dash Active NoDate ${RUN_ID}`, ownerId: ownerA2.id, departmentId: deptA.id, status: ProjectStatus.IN_PROGRESS, priority: 3, endDate: null, progress: 0 } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [p4.id] });
     projectIds.push(p1.id, p2.id, p3.id, p4.id);
 
-    const a1 = await prisma.projectActivity.create({ data: { title: `Dash Overdue Activity ${RUN_ID}`, projectId: p1.id, departmentId: deptA.id, status: ActivityStatus.IN_PROGRESS, priority: ActivityPriority.HIGH, dueDate: YESTERDAY } });
-    const a2 = await prisma.projectActivity.create({ data: { title: `Dash Completed Activity ${RUN_ID}`, projectId: p1.id, departmentId: deptA.id, status: ActivityStatus.COMPLETED, priority: ActivityPriority.LOW, dueDate: FAR_PAST } });
-    const a3 = await prisma.projectActivity.create({ data: { title: `Dash Active Activity ${RUN_ID}`, projectId: p2.id, departmentId: deptA.id, status: ActivityStatus.TODO, priority: ActivityPriority.MEDIUM, dueDate: null } });
-    const a4 = await prisma.projectActivity.create({ data: { title: `Dash Future DueDate Activity ${RUN_ID}`, projectId: p3.id, departmentId: deptA.id, status: ActivityStatus.IN_PROGRESS, priority: ActivityPriority.MEDIUM, dueDate: IN_FIVE_DAYS } });
+    const a1 = await fixtureCreateActivity(prisma, { data: { title: `Dash Overdue Activity ${RUN_ID}`, projectId: p1.id, departmentId: deptA.id, status: ActivityStatus.IN_PROGRESS, priority: ActivityPriority.HIGH, dueDate: YESTERDAY } });
+    await attachOwnDepartmentWorkspaces({ activityIds: [a1.id] });
+    const a2 = await fixtureCreateActivity(prisma, { data: { title: `Dash Completed Activity ${RUN_ID}`, projectId: p1.id, departmentId: deptA.id, status: ActivityStatus.COMPLETED, priority: ActivityPriority.LOW, dueDate: FAR_PAST } });
+    await attachOwnDepartmentWorkspaces({ activityIds: [a2.id] });
+    const a3 = await fixtureCreateActivity(prisma, { data: { title: `Dash Active Activity ${RUN_ID}`, projectId: p2.id, departmentId: deptA.id, status: ActivityStatus.TODO, priority: ActivityPriority.MEDIUM, dueDate: null } });
+    await attachOwnDepartmentWorkspaces({ activityIds: [a3.id] });
+    const a4 = await fixtureCreateActivity(prisma, { data: { title: `Dash Future DueDate Activity ${RUN_ID}`, projectId: p3.id, departmentId: deptA.id, status: ActivityStatus.IN_PROGRESS, priority: ActivityPriority.MEDIUM, dueDate: IN_FIVE_DAYS } });
+    await attachOwnDepartmentWorkspaces({ activityIds: [a4.id] });
     activityIds.push(a1.id, a2.id, a3.id, a4.id);
 
     console.log("Creating deptB fixtures (must never leak into deptA's numbers)...\n");
-    const pB = await prisma.project.create({ data: { title: `Dash Other Dept Project ${RUN_ID}`, ownerId: ownerA1.id, departmentId: deptB.id, status: ProjectStatus.IN_PROGRESS, priority: 2, endDate: YESTERDAY } });
+    const pB = await fixtureCreateProject(prisma, { data: { title: `Dash Other Dept Project ${RUN_ID}`, ownerId: ownerA1.id, departmentId: deptB.id, status: ProjectStatus.IN_PROGRESS, priority: 2, endDate: YESTERDAY } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [pB.id] });
     projectIds.push(pB.id);
-    const aB = await prisma.projectActivity.create({ data: { title: `Dash Other Dept Activity ${RUN_ID}`, projectId: pB.id, departmentId: deptB.id, status: ActivityStatus.IN_PROGRESS, priority: ActivityPriority.MEDIUM, dueDate: YESTERDAY } });
+    const aB = await fixtureCreateActivity(prisma, { data: { title: `Dash Other Dept Activity ${RUN_ID}`, projectId: pB.id, departmentId: deptB.id, status: ActivityStatus.IN_PROGRESS, priority: ActivityPriority.MEDIUM, dueDate: YESTERDAY } });
+    await attachOwnDepartmentWorkspaces({ activityIds: [aB.id] });
     activityIds.push(aB.id);
 
     console.log("Calling getProjectsDashboardData scoped to deptA...\n");

@@ -19,6 +19,7 @@
  * Usage: npx tsx scripts/test-activity-status-toggle.ts
  * Requires a reachable DATABASE_URL — reports clearly and exits if unreachable.
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { AuthProvider, ActivityStatus, ActivityPriority, DepartmentRole, MembershipSource, ProjectStatus, Role } from "@prisma/client";
@@ -114,10 +115,10 @@ async function main() {
     });
     membershipIds.push(outsiderMembership.id);
 
-    project = await prisma.project.create({
+    project = await fixtureCreateProject(prisma, {
       data: { title: `Test Activity Toggle Project ${RUN_ID}`, status: ProjectStatus.IN_PROGRESS, departmentId: dept.id, ownerId: agentUser.id },
     });
-    activity = await prisma.projectActivity.create({
+    activity = await fixtureCreateActivity(prisma, {
       data: {
         title: `Test Activity Toggle Activity ${RUN_ID}`,
         status: ActivityStatus.IN_PROGRESS,

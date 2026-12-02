@@ -13,7 +13,6 @@ import { ActivityFilters } from "@/components/activities/activity-filters";
 import { ActivityPaginationBar } from "@/components/activities/activity-pagination-bar";
 import { ActivityListLiveRefresh } from "@/components/activities/activity-list-live-refresh";
 import { ViewToggle } from "@/components/ui/view-toggle";
-import { getProgressConfigsForDepartments, resolveProgressPercentOrNull } from "@/lib/activities/activity-progress";
 import { getActivityTerminalConfigsForDepartments, resolveActivityTerminal } from "@/lib/status-terminal";
 import { getActivityStatusDisplayConfigsForDepartments, resolveActivityStatusDisplay } from "@/lib/services/activity-status-config";
 import { isActivityOverdue } from "@/lib/overdue";
@@ -74,8 +73,12 @@ interface SearchParams {
   priority?: string;
   /** "request" | "manual" — canonical rule: activity.project.projectRequestId != null (see lib/services/activity-sequence-service.ts's isRequestOriginProject). A standalone Activity (no Project) is "manual", same as every existing isRequestOrigin derivation in this app. */
   origin?: string;
+  /** Implementation Workspace scope ("Workspace" filter) — explicit scoped view, permission-validated by buildActivityListWhere. */
   departmentId?: string;
+  /** Implementation sub-department WITHIN the selected Workspace (the association's own sub-department). */
   subDepartmentId?: string;
+  /** "Department" (Belongs to) filter — business ownership, independent of the Workspace scope; only ever narrows already-authorized rows. */
+  belongsToDepartmentId?: string;
   startDateAfter?: string;
   startDateBefore?: string;
   dueDateAfter?: string;
@@ -156,7 +159,12 @@ export default async function ActivitiesPage({
   const andConditions: Record<string, unknown>[] = [scope as Record<string, unknown>];
 
   if (params.projectId) andConditions.push({ projectId: params.projectId });
-  if (params.subDepartmentId) andConditions.push({ subDepartmentId: params.subDepartmentId });
+  if (params.subDepartmentId) {
+    andConditions.push({
+      implementationWorkspaces: { some: { ...(effectiveDepartmentId ? { departmentId: effectiveDepartmentId } : {}), subDepartmentId: params.subDepartmentId } },
+    });
+  }
+  if (params.belongsToDepartmentId) andConditions.push({ departmentId: params.belongsToDepartmentId });
   if (params.search) andConditions.push(buildActivitySearchCondition(params.search));
 
   const exactStatus = params.status && ACTIVITY_STATUS_VALUES.has(params.status) ? (params.status as ActivityStatus) : undefined;
@@ -216,7 +224,7 @@ export default async function ActivitiesPage({
   const pageSize = parsePageSizeParam(params.pageSize);
   const sort = resolveListSort(ACTIVITY_SORT_KEYS, ACTIVITY_DEFAULT_ORDER_BY, params.sortBy, params.sortOrder);
 
-  const [[activities, totalCount], projectOptions, departmentOptions, assigneeOptions] = await Promise.all([
+  const [[activities, totalCount], projectOptions, departmentOptions, assigneeOptions, businessDepartmentOptions] = await Promise.all([
     prisma.$transaction([
       prisma.projectActivity.findMany({
         where,
@@ -232,6 +240,7 @@ export default async function ActivitiesPage({
         include: {
           project: { select: { id: true, title: true } },
           department: { select: { id: true, name: true } },
+          implementationWorkspaces: { select: { departmentId: true, department: { select: { name: true, isActive: true, company: { select: { name: true } } } } }, orderBy: { department: { name: "asc" } } },
           assignedUsers: { select: { id: true, name: true, email: true, image: true } },
           // Preview-only relations below — cheap, bounded (same cost
           // profile as assignedUsers above), added so the list preview
@@ -262,6 +271,8 @@ export default async function ActivitiesPage({
     // option list stays stable as those OTHER filters change — only
     // Department narrows it, per spec.
     getActivityAssigneeOptions(scope as Record<string, unknown>),
+    // "Department" (Belongs to) filter options — any active Department may own a record (approved); the filter only narrows authorized rows.
+    prisma.department.findMany({ where: { isActive: true }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
   ]);
 
   const pagination = computePagination(totalCount, requestedPage, pageSize);
@@ -270,7 +281,6 @@ export default async function ActivitiesPage({
   }
 
   const activityDepartmentIds = activities.map((a) => a.departmentId).filter((id): id is string => !!id);
-  const progressConfigs = await getProgressConfigsForDepartments(activityDepartmentIds);
   const terminalConfigs = await getActivityTerminalConfigsForDepartments(activityDepartmentIds);
   const statusDisplayConfigs = await getActivityStatusDisplayConfigsForDepartments(activityDepartmentIds);
   const now = new Date();
@@ -287,11 +297,12 @@ export default async function ActivitiesPage({
       isCompleted: a.isCompleted,
       startDate: a.startDate?.toISOString() ?? null,
       dueDate: a.dueDate?.toISOString() ?? null,
-      progress: resolveProgressPercentOrNull(progressConfigs, a.departmentId, a.status),
+      progress: a.progress /* stored historical snapshot — see lib/services/global-lifecycle-config.ts */,
       createdAt: a.createdAt.toISOString(),
       overdue: isActivityOverdue(a.dueDate, resolveActivityTerminal(terminalConfigs, a.departmentId, a.status), now),
       project: a.project,
       department: a.department,
+      implementationWorkspaces: a.implementationWorkspaces,
       assignedUsers: a.assignedUsers.map((u) => ({
         id: u.id,
         name: u.name,
@@ -333,7 +344,7 @@ export default async function ActivitiesPage({
         </div>
       </div>
 
-      <ActivityFilters options={{ projects: projectOptions, assignees: assigneeOptions, departments: departmentOptions }} />
+      <ActivityFilters options={{ projects: projectOptions, assignees: assigneeOptions, departments: departmentOptions, businessDepartments: businessDepartmentOptions }} />
 
       {activities.length === 0 ? (
         <div className="text-center py-20">

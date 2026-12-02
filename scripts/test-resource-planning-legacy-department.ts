@@ -33,10 +33,16 @@
  *     this legacy row (feeds getResourcePlanningResources' row
  *     reconciliation the same as any other activity).
  *
+ * Multi-Workspace update: Resource Planning now filters by implementation
+ * Workspace association; the legacy row is represented in its post-migration
+ * state (Workspace = legacy default Department).
+ *
  * Usage: npx tsx scripts/test-resource-planning-legacy-department.ts
  * Requires a reachable DATABASE_URL AND a configured legacy department —
  * reports clearly and exits if either is missing.
  */
+import { fixtureCreateActivity } from "./workspace-test-fixture";
+import { attachActivityWorkspaces } from "./workspace-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { Role, AuthProvider, ActivityStatus, ActivityPriority } from "@prisma/client";
 import { getDefaultLegacyDepartmentId } from "@/lib/services/department-service";
@@ -96,7 +102,7 @@ async function main() {
     const rangeStart = new Date("2026-07-20T00:00:00.000Z");
     const rangeEnd = new Date("2026-07-26T23:59:59.999Z");
 
-    legacyActivity = await prisma.projectActivity.create({
+    legacyActivity = await fixtureCreateActivity(prisma, {
       data: {
         title: `RP Legacy Activity ${RUN_ID}`,
         // departmentId intentionally omitted — reproduces the real-world
@@ -108,6 +114,12 @@ async function main() {
         assignedUsers: { connect: [{ id: assignee.id }] },
       },
     });
+    // Multi-Workspace: the board is the implementation Workspace. The
+    // 20261209090000_multi_workspace migration resolves every legacy NULL
+    // row to the legacy default Department AND backfills that Department as
+    // its implementation Workspace — modelled here explicitly (application
+    // code never derives a Workspace at runtime).
+    await attachActivityWorkspaces(legacyActivity.id, [legacyDepartmentId]);
 
     console.log(`\nTesting the departmentId: null activity is now visible under the resolved legacy department (${legacyDepartmentId})...\n`);
     const { events: legacyEvents, assignedUserIds: legacyAssignedUserIds } = await getResourcePlanningEvents({

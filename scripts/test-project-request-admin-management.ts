@@ -7,6 +7,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-project-request-admin-management.ts
  */
+import { fixtureCreateProject } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
@@ -114,7 +115,7 @@ async function main() {
     const r3 = await mkReq("ApprovedB", { status: "APPROVED", departmentId: deptB.id, approvedAt: new Date() });
     const r4 = await mkReq("RejectedB", { status: "REJECTED", departmentId: deptB.id, rejectedAt: new Date(), approverId: approverB.id });
     const r5 = await mkReq("Converted", { status: "APPROVED", approvedAt: new Date() });
-    const proj = await prisma.project.create({ data: { title: `PRAM Project ${RUN}`, departmentId: deptA.id, ownerId: requester.id, projectRequestId: r5.id } });
+    const proj = await fixtureCreateProject(prisma, { data: { title: `PRAM Project ${RUN}`, departmentId: deptA.id, ownerId: requester.id, projectRequestId: r5.id } });
     projectIds.push(proj.id);
     const r6 = await mkReq("Imported", { status: "IMPORTED", source: "HISTORICAL_IMPORT", requesterId: null });
     const r7 = await mkReq("OverrideReject", { status: "PENDING_INTERMEDIATE_APPROVAL" }, [mgr1.id]);
@@ -262,7 +263,7 @@ async function main() {
     }
     let dup = false;
     try {
-      await prisma.project.create({ data: { title: `PRAM Dup ${RUN}`, departmentId: deptA.id, ownerId: requester.id, projectRequestId: r5.id } });
+      await fixtureCreateProject(prisma, { data: { title: `PRAM Dup ${RUN}`, departmentId: deptA.id, ownerId: requester.id, projectRequestId: r5.id } });
     } catch {
       dup = true;
     }

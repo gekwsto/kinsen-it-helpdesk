@@ -10,6 +10,8 @@
  * Must run with --experimental-test-module-mocks.
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-dashboard-activity-cards.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
 (globalThis as any).React = React;
@@ -93,7 +95,8 @@ async function main() {
     const owner = await prisma.user.create({ data: { email: `dash-activity-owner-${RUN_ID}@example.com`, role: Role.ADMIN } });
     userIds.push(owner.id);
 
-    const project = await prisma.project.create({ data: { title: `Dash Activity Cards Project ${RUN_ID}`, ownerId: owner.id, departmentId: dept.id } });
+    const project = await fixtureCreateProject(prisma, { data: { title: `Dash Activity Cards Project ${RUN_ID}`, ownerId: owner.id, departmentId: dept.id } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [project.id] });
     projectIds.push(project.id);
 
     const now = new Date();
@@ -103,10 +106,14 @@ async function main() {
     // a1: incomplete, not overdue. a2: incomplete, overdue. a3: completed
     // (terminal -> never overdue despite a past due date). a4: completed
     // (terminal, no due date at all).
-    const a1 = await prisma.projectActivity.create({ data: { title: `Dash Card A1 ${RUN_ID}`, status: ActivityStatus.TODO, priority: ActivityPriority.MEDIUM, projectId: project.id, departmentId: dept.id, dueDate: future } });
-    const a2 = await prisma.projectActivity.create({ data: { title: `Dash Card A2 ${RUN_ID}`, status: ActivityStatus.IN_PROGRESS, priority: ActivityPriority.MEDIUM, projectId: project.id, departmentId: dept.id, dueDate: past } });
-    const a3 = await prisma.projectActivity.create({ data: { title: `Dash Card A3 ${RUN_ID}`, status: ActivityStatus.COMPLETED, priority: ActivityPriority.MEDIUM, projectId: project.id, departmentId: dept.id, dueDate: past } });
-    const a4 = await prisma.projectActivity.create({ data: { title: `Dash Card A4 ${RUN_ID}`, status: ActivityStatus.CANCELLED, priority: ActivityPriority.MEDIUM, projectId: project.id, departmentId: dept.id } });
+    const a1 = await fixtureCreateActivity(prisma, { data: { title: `Dash Card A1 ${RUN_ID}`, status: ActivityStatus.TODO, priority: ActivityPriority.MEDIUM, projectId: project.id, departmentId: dept.id, dueDate: future } });
+    await attachOwnDepartmentWorkspaces({ activityIds: [a1.id] });
+    const a2 = await fixtureCreateActivity(prisma, { data: { title: `Dash Card A2 ${RUN_ID}`, status: ActivityStatus.IN_PROGRESS, priority: ActivityPriority.MEDIUM, projectId: project.id, departmentId: dept.id, dueDate: past } });
+    await attachOwnDepartmentWorkspaces({ activityIds: [a2.id] });
+    const a3 = await fixtureCreateActivity(prisma, { data: { title: `Dash Card A3 ${RUN_ID}`, status: ActivityStatus.COMPLETED, priority: ActivityPriority.MEDIUM, projectId: project.id, departmentId: dept.id, dueDate: past } });
+    await attachOwnDepartmentWorkspaces({ activityIds: [a3.id] });
+    const a4 = await fixtureCreateActivity(prisma, { data: { title: `Dash Card A4 ${RUN_ID}`, status: ActivityStatus.CANCELLED, priority: ActivityPriority.MEDIUM, projectId: project.id, departmentId: dept.id } });
+    await attachOwnDepartmentWorkspaces({ activityIds: [a4.id] });
     activityIds.push(a1.id, a2.id, a3.id, a4.id);
 
     currentSession = { user: { id: owner.id, role: Role.ADMIN, customRoleId: null } };

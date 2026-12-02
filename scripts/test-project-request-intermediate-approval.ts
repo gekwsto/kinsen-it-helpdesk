@@ -250,14 +250,23 @@ async function main() {
     check("...no ProjectRequest row was created", countAfterEmpty === 0);
 
     // ══════════════════════ 3. Unauthorized approver injection + deactivation-mid-session ══════════════════════
-    console.log("\n=== 3. Submitting an approver who is NOT the requester's verified manager fails the WHOLE submission ===\n");
+    // Approved change: ANY active user may be an Intermediate Approver (the
+    // verified manager is only the default); self-approval, unknown and
+    // inactive users are rejected server-side, failing the WHOLE submission.
+    console.log("\n=== 3. Any active user may be selected; self / unknown ids fail the WHOLE submission ===\n");
     const impostor = await makeUser(`pr-ia-impostor-${RUN_ID}@kinsen.gr`);
     sessionFor(konsym);
     const countBeforeForged = await prisma.projectRequest.count();
-    const forgedRes = await requestsPOST(jsonReq({ ...basePayload, title: `PR IA Forged ${RUN_ID}`, intermediateApproverIds: [impostor.id] }));
-    check("3. A requester submitting ANYONE other than their own verified manager -> 400", forgedRes.status === 400);
+    const selfRes = await requestsPOST(jsonReq({ ...basePayload, title: `PR IA Self ${RUN_ID}`, intermediateApproverIds: [konsym.id] }));
+    check("3. Selecting YOURSELF as intermediate approver -> 400", selfRes.status === 400);
+    const unknownRes = await requestsPOST(jsonReq({ ...basePayload, title: `PR IA Unknown ${RUN_ID}`, intermediateApproverIds: [geokos.id, "no-such-user"] }));
+    check("3. One unknown id among valid ones -> 400 (never silently dropped)", unknownRes.status === 400);
     const countAfterForged = await prisma.projectRequest.count();
     check("...zero ProjectRequest rows created — never a partial fallback", countBeforeForged === countAfterForged);
+    const anyUserRes = await requestsPOST(jsonReq({ ...basePayload, title: `PR IA AnyUser ${RUN_ID}`, intermediateApproverIds: [impostor.id] }));
+    const anyUserJson = await anyUserRes.json();
+    if (anyUserJson.id) requestIds.push(anyUserJson.id);
+    check("3. Selecting an active user who is NOT the requester's manager -> 201 (allowed)", anyUserRes.status === 201);
 
     console.log("\n-- A user who was never selected for a request cannot decide it, even if they ARE someone else's verified manager --\n");
     const secondSubmitRes = (async () => {
@@ -319,9 +328,11 @@ async function main() {
     const skipFinalRes = await approvalPOST(jsonReq({ decision: "approve", businessAssessment: "Approved directly.", projectOwnerId: finalApprover.id }), { params: Promise.resolve({ id: skipSubmit.id }) });
     check("4. The final approver can decide it immediately -> 200", skipFinalRes.status === 200);
 
-    console.log("\n-- A non-empty selection for a VERIFIED no-manager requester is rejected too — fail closed, never a silent override --\n");
+    console.log("\n-- A verified no-manager requester MAY still choose intermediate approver(s) --\n");
     const skipForgedRes = await requestsPOST(jsonReq({ ...basePayload, title: `PR IA SkipForged ${RUN_ID}`, intermediateApproverIds: [geokos.id] }));
-    check("4. A verified-no-manager requester submitting a non-empty approver list -> 400", skipForgedRes.status === 400);
+    const skipForgedJson = await skipForgedRes.clone().json();
+    if (skipForgedJson.id) requestIds.push(skipForgedJson.id);
+    check("4. A verified-no-manager requester selecting an active user -> 201 with Intermediate Approval required", skipForgedRes.status === 201 && (await prisma.projectRequestIntermediateApprover.count({ where: { projectRequest: { title: `PR IA SkipForged ${RUN_ID}` } } })) === 1);
 
     // ══════════════════════ 5. Unresolved manager/API failure — NEVER treated as "no manager" ══════════════════════
     console.log('\n=== 5. "Unresolved" (API failure / no TicketApp account / inactive account / uncaptured) NEVER behaves like "no manager" ===\n');
@@ -361,7 +372,7 @@ async function main() {
     const inactiveMgrRes = await requestsPOST(jsonReq({ ...basePayload, title: `PR IA InactiveMgr ${RUN_ID}`, intermediateApproverIds: [] }));
     check("5. A requester whose only manager's TicketApp account is inactive -> 400, blocked, never no_manager", inactiveMgrRes.status === 400);
     const inactiveBossAsApproverRes = await requestsPOST(jsonReq({ ...basePayload, title: `PR IA InactiveMgrForce ${RUN_ID}`, intermediateApproverIds: [inactiveBoss.id] }));
-    check("...and explicitly FORCING the inactive manager as a selection also fails (they are never a valid candidate)", inactiveBossAsApproverRes.status === 400);
+    check("...and explicitly selecting the INACTIVE manager also fails (inactive users are never valid approvers)", inactiveBossAsApproverRes.status === 400);
 
     console.log("\n-- The genuine, immediate no_manager case (requester's own managerAMAccountName is verified null) still skips straight to Final Approval — the ONLY case this status applies to --\n");
     const genuineNoManagerCandidates = await resolveIntermediateApproverCandidates(toporoot.id);

@@ -24,6 +24,7 @@ import { useCreateWithAttachments } from "@/hooks/use-create-with-attachments";
 import { PendingAttachmentsField } from "@/components/attachments/pending-attachments-field";
 import { PostCreateUploadPanel } from "@/components/attachments/post-create-upload-panel";
 import { WorkspaceCombobox } from "@/components/projects/workspace-combobox";
+import { WorkspaceMultiSelect, type WorkspaceMultiSelectOption } from "@/components/projects/workspace-multi-select";
 import { FacilitiesDateField, facilitiesBoundaryPreview } from "@/components/projects/facilities-date-field";
 import { ProjectOwnersPicker } from "@/components/projects/project-owners-picker";
 import { ProjectDurationField, parseDurationOverride } from "@/components/projects/project-duration-field";
@@ -100,6 +101,13 @@ interface ProjectFormProps {
   fixedDepartmentId?: string;
   fixedDepartmentName?: string;
   /**
+   * Multi-Workspace — options for "Department Belongs to" (business
+   * ownership: every ACTIVE Department, approved). Falls back to
+   * `departments` when omitted. "Implemented by" always offers
+   * `departments` (the Workspaces where the user may create Projects).
+   */
+  businessDepartments?: WorkspaceMultiSelectOption[];
+  /**
    * Inline mode only — whether the current user holds effective
    * project.edit (global grant OR `fixedDepartmentId`'s own grant,
    * computed server-side by the caller via hasEffectiveEntityPermission —
@@ -140,9 +148,30 @@ interface ProjectFormProps {
   facilitiesServicesDepartmentId?: string | null;
 }
 
-export function ProjectForm({ departments, editableDepartmentIds, defaultDepartmentId, mode = "standalone", fixedDepartmentId, fixedDepartmentName, inlineCanUploadAttachments = false, fromRequestId, fromRequestPrefill, onLockChange, onCreated, onCancel, facilitiesServicesDepartmentId }: ProjectFormProps) {
+export function ProjectForm({ departments, editableDepartmentIds, defaultDepartmentId, mode = "standalone", fixedDepartmentId, fixedDepartmentName, inlineCanUploadAttachments = false, fromRequestId, fromRequestPrefill, onLockChange, onCreated, onCancel, facilitiesServicesDepartmentId, businessDepartments }: ProjectFormProps) {
+  // "Implemented by" — explicit, starts EMPTY in every mode (never copied
+  // from "Department Belongs to" or the Project Request).
+  const [implementedBy, setImplementedBy] = useState<string[]>([]);
+  const [implementedByError, setImplementedByError] = useState<string | null>(null);
   const router = useRouter();
   const inline = mode === "inline";
+  // Inline creation (ticket / Activity "+ New Project" dialogs) gets no
+  // `departments` list from its parent — the "Implemented by" candidates are
+  // then the Departments where the caller holds project.create (server-
+  // resolved; POST /api/projects re-validates every selected Workspace).
+  const [fetchedImplementationOptions, setFetchedImplementationOptions] = useState<{ id: string; name: string }[]>([]);
+  useEffect(() => {
+    if (departments.length > 0) return;
+    let cancelled = false;
+    fetch("/api/departments?permission=project.create")
+      .then((r) => (r.ok ? r.json() : []))
+      .then((d) => !cancelled && setFetchedImplementationOptions(Array.isArray(d) ? d : []))
+      .catch(() => !cancelled && setFetchedImplementationOptions([]));
+    return () => {
+      cancelled = true;
+    };
+  }, [departments.length]);
+  const implementationCandidates = departments.length > 0 ? departments : fetchedImplementationOptions;
   const fromRequest = mode === "fromRequest";
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [assignableUsers, setAssignableUsers] = useState<AssignableUser[]>([]);
@@ -370,7 +399,8 @@ export function ProjectForm({ departments, editableDepartmentIds, defaultDepartm
   // resolver. The native date input (EXACT mode) still goes through
   // register("startDate")/("endDate") when NOT a Facilities workspace —
   // these only override/replace that grid when it IS one.
-  const isFacilitiesWorkspace = !!departmentId && !!effectiveFacilitiesServicesDepartmentId && departmentId === effectiveFacilitiesServicesDepartmentId;
+  // Facilities fields apply when Facilities Services is an IMPLEMENTATION Workspace.
+  const isFacilitiesWorkspace = !!effectiveFacilitiesServicesDepartmentId && implementedBy.includes(effectiveFacilitiesServicesDepartmentId);
   const [facilitiesCompany, setFacilitiesCompany] = useState("");
   const [facilitiesLocation, setFacilitiesLocation] = useState("");
   const [facilitiesCategory, setFacilitiesCategory] = useState("");
@@ -447,24 +477,24 @@ export function ProjectForm({ departments, editableDepartmentIds, defaultDepartm
   // own Members rule is explicitly unchanged by the Owner(s)/Audience
   // feature (see scripts/test-project-request-project-creation.ts's own
   // "Members stays Department-scoped" contrast check).
+  // Multi-Workspace: eligible Members come from the IMPLEMENTATION
+  // Workspaces (union, de-duplicated) — same per-Workspace endpoints as before.
+  const implementedByKey = implementedBy.slice().sort().join(",");
   useEffect(() => {
-    if (inline || fromRequest) {
-      const url = `/api/users?assignableFor=project${departmentId ? `&departmentId=${departmentId}` : ""}`;
-      fetch(url)
-        .then((r) => (r.ok ? r.json() : []))
-        .then((users) => setAssignableUsers(Array.isArray(users) ? users : []))
-        .catch(() => {});
-      return;
-    }
-    if (!departmentId) {
+    if (implementedBy.length === 0) {
       setAssignableUsers([]);
       return;
     }
-    fetch(`/api/departments/${departmentId}/members`)
-      .then((r) => (r.ok ? r.json() : []))
-      .then((users) => setAssignableUsers(Array.isArray(users) ? users : []))
+    const urlFor = (w: string) => (inline || fromRequest ? `/api/users?assignableFor=project&departmentId=${w}` : `/api/departments/${w}/members`);
+    Promise.all(implementedBy.map((w) => fetch(urlFor(w)).then((r) => (r.ok ? r.json() : [])).catch(() => [])))
+      .then((lists) => {
+        const byId = new Map<string, any>();
+        for (const list of lists) if (Array.isArray(list)) for (const u of list) if (u?.id && !byId.has(u.id)) byId.set(u.id, u);
+        setAssignableUsers([...byId.values()]);
+      })
       .catch(() => setAssignableUsers([]));
-  }, [departmentId, inline, fromRequest]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [implementedByKey, inline, fromRequest]);
 
   // Switching Workspace (standalone only) invalidates any previously
   // selected Members — the old Workspace's members aren't implicitly valid
@@ -476,7 +506,8 @@ export function ProjectForm({ departments, editableDepartmentIds, defaultDepartm
     if (inline) return;
     setSelectedMemberIds(new Set());
     setValue("memberIds", []);
-  }, [departmentId, inline, fromRequest, setValue]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [implementedByKey, inline, fromRequest, setValue]);
 
   const [memberSearch, setMemberSearch] = useState("");
   const memberSearchResults = useMemo(() => {
@@ -516,9 +547,16 @@ export function ProjectForm({ departments, editableDepartmentIds, defaultDepartm
     // real programming error, not a user-facing validation case.
     const effectiveDepartmentId = inline ? fixedDepartmentId : data.departmentId;
     if (!effectiveDepartmentId) {
-      toast.error("Choose a workspace for this project.");
+      toast.error("Choose the department this project belongs to.");
       return;
     }
+    if (implementedBy.length === 0) {
+      setImplementedByError("Select at least one implementing department.");
+      toast.error("Select at least one implementing department.");
+      return;
+    }
+    setImplementedByError(null);
+    const implementationWorkspaces = implementedBy.map((departmentId) => ({ departmentId }));
 
     // fromRequest-only required fields — a UX convenience only;
     // createProjectFromRequestSchema at the server boundary re-validates
@@ -621,6 +659,7 @@ export function ProjectForm({ departments, editableDepartmentIds, defaultDepartm
               // Destination Workspace (defaults to the request's own);
               // authorized server-side, the request itself is never changed.
               departmentId: effectiveDepartmentId,
+              implementationWorkspaces,
               expectedStartDate,
               expectedFinishDate,
               // Omitted while automatic — the server calculates it.
@@ -634,6 +673,7 @@ export function ProjectForm({ departments, editableDepartmentIds, defaultDepartm
               ...facilitiesFields,
               ...plainDateFields,
               departmentId: effectiveDepartmentId,
+              implementationWorkspaces,
               memberIds: Array.from(selectedMemberIds),
               audienceIds: Array.from(selectedAudienceIds),
               audienceDepartmentIds: Array.from(selectedAudienceDepartmentIds),
@@ -770,51 +810,58 @@ export function ProjectForm({ departments, editableDepartmentIds, defaultDepartm
             />
           </div>
 
+          {/* Multi-Workspace: two independent concepts — "Department Belongs
+              to" (business ownership, one) and "Implemented by" (the
+              implementation Workspaces, one or more). Neither is ever
+              derived from the other. */}
           {inline ? (
-            // Fixed, never a Select — this IS the enforcement point that an
-            // inline-created project can never end up in a different
-            // department than the ticket it's being created from.
+            // Fixed to the ticket's department (the ticket can only link to a
+            // project its department owns or implements).
             <div className="space-y-2">
-              <Label>Workspace</Label>
+              <Label>Department Belongs to</Label>
               <div className="flex h-9 items-center rounded-md border bg-muted/40 px-3 text-sm">
                 {fixedDepartmentName ?? "This ticket's department"}
               </div>
             </div>
-          ) : fromRequest ? (
-            // Defaults to the approved request's Workspace; the person doing
-            // the setup may correct it (e.g. the request was filed under the
-            // wrong department). Options = request's Workspace + Workspaces
-            // where they may create Projects; re-checked server-side.
+          ) : (
             <div className="space-y-2">
-              <Label>
-                Workspace <span className="text-destructive">*</span>
+              <Label htmlFor="project-belongs-to">
+                Department Belongs to <span className="text-destructive">*</span>
               </Label>
               <WorkspaceCombobox
-                workspaces={departments}
+                id="project-belongs-to"
+                workspaces={(businessDepartments ?? departments).map((d) => ({ id: d.id, name: d.name }))}
                 value={departmentId ?? ""}
                 onChange={(id) => setValue("departmentId", id, { shouldValidate: true })}
+                placeholder="Select a department"
+                searchPlaceholder="Search departments…"
+                emptyText="No departments available."
+                noMatchText="No departments match your search."
               />
-              <p className="text-xs text-muted-foreground">
-                {departmentId && departmentId !== fixedDepartmentId
-                  ? `Changed from the request's Workspace (${fixedDepartmentName}). The Project Request itself is not changed.`
-                  : "Defaults to the Project Request's Workspace. Change it if the request was submitted under the wrong department."}
-              </p>
+              <p className="text-xs text-muted-foreground">The department to which this project belongs.</p>
             </div>
-          ) : (
+          )}
+
           <div className="space-y-2">
-            <Label>
-              Workspace <span className="text-destructive">*</span>
+            <Label htmlFor="project-implemented-by">
+              Implemented by <span className="text-destructive">*</span>
             </Label>
-            <WorkspaceCombobox
-              workspaces={departments}
-              value={departmentId ?? ""}
-              onChange={(id) => setValue("departmentId", id, { shouldValidate: true })}
+            <WorkspaceMultiSelect
+              id="project-implemented-by"
+              options={implementationCandidates.map((d) => ({ id: d.id, name: d.name, companyName: (d as { companyName?: string | null }).companyName ?? null }))}
+              value={implementedBy}
+              onChange={(ids) => {
+                setImplementedBy(ids);
+                if (ids.length > 0) setImplementedByError(null);
+              }}
+              placeholder="Select departments"
+              invalid={!!implementedByError}
+              aria-describedby="project-implemented-by-help"
             />
-            <p className="text-xs text-muted-foreground">
-              This project will belong to the selected workspace.
+            <p id="project-implemented-by-help" className={implementedByError ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
+              {implementedByError ?? "Select the department(s) responsible for implementing this project."}
             </p>
           </div>
-          )}
 
           {subDepartments.length > 0 && (
             <div className="space-y-2">

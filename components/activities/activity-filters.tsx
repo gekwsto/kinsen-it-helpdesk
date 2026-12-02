@@ -31,6 +31,8 @@ export interface ActivityFilterOptions {
   /** Distinct ProjectActivity.assignedUsers across the viewer's authorized (and Department-narrowed) scope — see lib/services/activity-query-service.ts's getActivityAssigneeOptions. */
   assignees: { id: string; name: string | null }[];
   departments: { id: string; name: string }[];
+  /** "Department" (Belongs to) options — business-department filter, independent of the Workspace filter. */
+  businessDepartments?: { id: string; name: string }[];
 }
 
 interface ActivityFiltersProps {
@@ -59,6 +61,7 @@ export function ActivityFilters({ options }: ActivityFiltersProps) {
       searchParams.get("unassigned") === "true" ||
       searchParams.get("departmentId") ||
       searchParams.get("subDepartmentId") ||
+      searchParams.get("belongsToDepartmentId") ||
       searchParams.get("startDateAfter") ||
       searchParams.get("startDateBefore") ||
       searchParams.get("dueDateAfter") ||
@@ -139,6 +142,7 @@ export function ActivityFilters({ options }: ActivityFiltersProps) {
     get("unassigned") === "true" ? "1" : "",
     get("departmentId"),
     get("subDepartmentId"),
+    get("belongsToDepartmentId"),
     get("startDateAfter"),
     get("startDateBefore"),
     get("dueDateAfter"),
@@ -295,15 +299,31 @@ export function ActivityFilters({ options }: ActivityFiltersProps) {
               </Select>
             </div>
 
-            {/* Department */}
+            {/* Department (Belongs to) — business ownership, independent of the Workspace filter below */}
             <div className="space-y-1">
-              <Label className="text-xs text-muted-foreground">Department</Label>
-              <Select value={get("departmentId") || "all"} onValueChange={handleDepartmentSelect}>
-                <SelectTrigger className="h-8 text-xs">
+              <Label className="text-xs text-muted-foreground" htmlFor="activity-filter-belongs-to">Department</Label>
+              <Select value={get("belongsToDepartmentId") || "all"} onValueChange={(v) => handleSelect("belongsToDepartmentId", v)}>
+                <SelectTrigger className="h-8 text-xs" id="activity-filter-belongs-to" data-testid="filter-belongs-to">
                   <SelectValue placeholder="Any department" />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="all">Any department</SelectItem>
+                  {(options.businessDepartments ?? options.departments).map((d) => (
+                    <SelectItem key={d.id} value={d.id}>{d.name}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            {/* Workspace — implementation Workspace (Implemented by) */}
+            <div className="space-y-1">
+              <Label className="text-xs text-muted-foreground" htmlFor="activity-filter-workspace">Workspace</Label>
+              <Select value={get("departmentId") || "all"} onValueChange={handleDepartmentSelect}>
+                <SelectTrigger className="h-8 text-xs" id="activity-filter-workspace" data-testid="filter-workspace">
+                  <SelectValue placeholder="Any workspace" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">Any workspace</SelectItem>
                   {options.departments.map((d) => (
                     <SelectItem key={d.id} value={d.id}>{d.name}</SelectItem>
                   ))}
@@ -313,7 +333,7 @@ export function ActivityFilters({ options }: ActivityFiltersProps) {
 
             {selectedDepartmentId && subDepartments.length > 0 && (
               <div className="space-y-1">
-                <Label className="text-xs text-muted-foreground">Sub-Department</Label>
+                <Label className="text-xs text-muted-foreground">Workspace Sub-Department</Label>
                 <Select value={get("subDepartmentId") || "all"} onValueChange={(v) => handleSelect("subDepartmentId", v)}>
                   <SelectTrigger className="h-8 text-xs">
                     <SelectValue placeholder="Any sub-department" />

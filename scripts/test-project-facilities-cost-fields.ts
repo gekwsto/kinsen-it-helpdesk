@@ -10,6 +10,7 @@
  * Must run with --experimental-test-module-mocks.
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-project-facilities-cost-fields.ts
  */
+import { withImplementedBy } from "./workspace-test-fixture";
 import { mock } from "node:test";
 import { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
@@ -71,11 +72,11 @@ async function main() {
   const realNextServer = await import("next/server");
   mock.module("next/server", { namedExports: { ...realNextServer, after: (_cb: () => unknown) => {} } });
 
-  const { POST: postProjects } = await import("@/app/api/projects/route");
+  const postProjects = withImplementedBy("project", (await import("@/app/api/projects/route")).POST);
   const { GET: getProject, PATCH: patchProjectRoute } = await import("@/app/api/projects/[id]/route");
   const { hasFacilitiesFieldsPresent } = await import("@/lib/services/project-facilities-service");
   const { createProjectFromApprovedRequest } = await import("@/lib/services/project-request-service");
-  const { POST: postProjectFromRequest } = await import("@/app/api/project-requests/[id]/project/route");
+  const postProjectFromRequest = withImplementedBy("setup", (await import("@/app/api/project-requests/[id]/project/route")).POST);
   const { buildProjectsListWorkbook, buildProjectDetailWorkbook } = await import("@/lib/services/project-export-service");
 
   const jsonReq = (url: string, body: unknown, method = "POST") =>
@@ -195,7 +196,7 @@ async function main() {
     // ── 6. Moving the Project OUT of Facilities Services preserves its
     //       cost data in the DB (never cleared) ──
     console.log("\n6. Moving the Project to another department preserves Facilities cost history ===\n");
-    const moveRes = await patchProjectRoute(jsonReq(`http://localhost/api/projects/${created.id}`, { departmentId: otherDept.id }, "PATCH"), {
+    const moveRes = await patchProjectRoute(jsonReq(`http://localhost/api/projects/${created.id}`, { departmentId: otherDept.id, implementationWorkspaces: [{ departmentId: otherDept.id }] }, "PATCH"), {
       params: Promise.resolve({ id: created.id }),
     });
     check("PATCH (department move) -> 200", moveRes.status === 200, `got ${moveRes.status}: ${await moveRes.clone().text()}`);
@@ -250,6 +251,7 @@ async function main() {
 
     const requestOriginResult = await createProjectFromApprovedRequest(projReq.id, admin.id, Role.ADMIN, null, {
       title: `${TAG} Request-Origin Facilities Project`,
+      implementationWorkspaces: [{ departmentId: facDept.id }],
       description: undefined,
       status: "PLANNING" as any,
       priority: 2,

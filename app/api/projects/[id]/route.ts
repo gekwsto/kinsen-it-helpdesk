@@ -2,7 +2,12 @@ import { resolveProjectStatusWrite } from "@/lib/services/project-status-service
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/permissions";
-import { hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
+import { hasEffectiveEntityPermission, getAccessibleDepartmentSummaries } from "@/lib/services/department-scope-service";
+import { canDeleteProject, canEditProjectFields, canChangeProjectBusinessDepartment, canAddProjectWorkspace, canRemoveProjectWorkspace, canEditProjectWorkspaceSubDepartment, getProjectWorkspaceIds } from "@/lib/services/workspace-authorization-service";
+import { changeProjectBusinessDepartment, diffProjectWorkspaces, setProjectWorkspaces, auditActorFor, WorkspaceRuleError, previewProjectBusinessDepartmentChange, lockProject } from "@/lib/services/workspace-assignment-service";
+
+/** Thrown inside the PATCH transaction when a Workspace change isn't authorized (rolls everything back). */
+class WorkspaceAuthorizationError extends Error {}
 import { hasProjectViewAccess } from "@/lib/services/project-access-service";
 import { userHasAssignablePermissionForEntity } from "@/lib/services/assignment-eligibility-service";
 import { validateSubDepartmentInDepartment } from "@/lib/services/sub-department-service";
@@ -55,6 +60,15 @@ const PROJECT_LIST_RELEVANT_FIELDS = [
 
 const PROJECT_INCLUDE = {
   owner: { select: { id: true, name: true, email: true, image: true } },
+  // "Implemented by" — the Project's implementation Workspaces.
+  implementationWorkspaces: {
+    select: {
+      departmentId: true,
+      department: { select: { id: true, name: true, isActive: true, company: { select: { name: true } } } },
+      subDepartment: { select: { id: true, name: true } },
+    },
+    orderBy: { department: { name: "asc" as const } },
+  },
   // The configured Project Status (label/color/active) — the canonical
   // lifecycle state is the scalar `status`.
   statusDefinition: { select: { id: true, key: true, label: true, color: true, isActive: true, canonicalStatus: true, isSystem: true } },
@@ -144,7 +158,7 @@ export async function GET(
     // see PATCH's own doc comment on why that history is never cleared);
     // the client is what hides them outside the workspace.
     const facilitiesServicesDepartmentId = await getFacilitiesServicesDepartmentId();
-    const isFacilitiesServicesWorkspace = !!facilitiesServicesDepartmentId && project.departmentId === facilitiesServicesDepartmentId;
+    const isFacilitiesServicesWorkspace = !!facilitiesServicesDepartmentId && project.implementationWorkspaces.some((w) => w.departmentId === facilitiesServicesDepartmentId);
 
     // Computed fresh on every GET, never stored — see
     // lib/services/project-scoring-service.ts's own doc comment. Only
@@ -160,10 +174,20 @@ export async function GET(
       ? {
           options: await getProjectWorkspaceOptions(session.user.id, session.user.role, project.department ? { id: project.department.id, name: project.department.name } : null),
           ...(await getProjectWorkspaceTransferPreview(project.id)),
+          businessDepartmentChange: await previewProjectBusinessDepartmentChange(project.id),
         }
       : null;
 
-    return NextResponse.json({ ...withProjectFinancials(project), isFacilitiesServicesWorkspace, facilitiesScorePercent, workspaceTransfer });
+    // "Implemented by" editing support: Workspaces this user may ADD (project.create
+    // there — the server re-checks business-Department authority too), and how many
+    // of the Project's Activities reference each current Workspace (those can't be
+    // removed until the Activities are reassigned).
+    const implementationOptions = (await getAccessibleDepartmentSummaries(session.user.id, session.user.role, "project.create")).map((d) => ({ id: d.id, name: d.name }));
+    const workspaceActivityCounts = Object.fromEntries(
+      (await prisma.activityImplementationWorkspace.groupBy({ by: ["departmentId"], where: { activity: { projectId: project.id } }, _count: { _all: true } })).map((g) => [g.departmentId, g._count._all])
+    );
+
+    return NextResponse.json({ ...withProjectFinancials(project), isFacilitiesServicesWorkspace, facilitiesScorePercent, workspaceTransfer, implementationOptions, workspaceActivityCounts, facilitiesServicesDepartmentId });
   } catch {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
@@ -205,11 +229,6 @@ export async function PATCH(
     });
     if (!existing) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
-    const canEdit = await hasEffectiveEntityPermission(session.user.id, session.user.role, session.user.customRoleId, existing.departmentId, "project.edit");
-    if (!canEdit) {
-      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-    }
-
     const body = await req.json();
     // Merged with the request-origin-only editable fields (Expected
     // Start/Finish, Expected Total Initial Days override, Expense Type,
@@ -225,6 +244,23 @@ export async function PATCH(
     // boundary — see the isFacilitiesWorkspace check below, right after
     // effectiveDepartmentId is resolved.
     const data = updateProjectSchema.merge(updateProjectRequestOriginFieldsSchema).merge(facilitiesProjectFieldsSchema).parse(body);
+
+    // Multi-Workspace authorization (workspace-authorization-service): each
+    // kind of change is authorized separately —
+    //  - shared Project fields / financial inputs / business Sub-department:
+    //    project.edit in the business Department;
+    //  - "Department Belongs to": + project.create in the new Department;
+    //  - "Implemented by" add / remove / implementation Sub-department:
+    //    authorized per Workspace INSIDE the transaction, against the locked,
+    //    current associations (see setProjectWorkspaces below).
+    const actorRef = { userId: session.user.id, role: session.user.role, customRoleId: session.user.customRoleId };
+    const currentWorkspaceIds = await getProjectWorkspaceIds(id);
+    const projectRef = { id, departmentId: existing.departmentId, workspaceIds: currentWorkspaceIds };
+    const sharedFieldKeys = Object.keys(data).filter((k) => k !== "implementationWorkspaces" && k !== "departmentId" && (data as Record<string, unknown>)[k] !== undefined);
+    const businessDepartmentChange = data.departmentId !== undefined && data.departmentId !== null && data.departmentId !== existing.departmentId;
+    if ((sharedFieldKeys.length > 0 || (!data.implementationWorkspaces && !businessDepartmentChange)) && !(await canEditProjectFields(actorRef, projectRef))) {
+      return NextResponse.json({ error: "Editing this project's shared information requires project edit rights in the department it belongs to.", code: "forbidden" }, { status: 403 });
+    }
 
     // expectedStartDate/expectedFinishDate are now `string | null | undefined`
     // (see updateProjectRequestOriginFieldsSchema's doc comment): `undefined`
@@ -270,11 +306,12 @@ export async function PATCH(
     // ADMIN exception, otherwise an active destination membership granting
     // project.create — see canTransferProjectToDepartment in
     // lib/services/project-workspace-transfer-service.ts.
-    if (data.departmentId !== undefined && data.departmentId !== null && data.departmentId !== existing.departmentId) {
-      if (!(await canTransferProjectToDepartment(session.user.id, session.user.role, data.departmentId))) {
-        return NextResponse.json({ error: "You don't have access to the target department", code: "forbidden_destination" }, { status: 403 });
+    if (businessDepartmentChange) {
+      if (!(await canChangeProjectBusinessDepartment(actorRef, projectRef, data.departmentId!))) {
+        return NextResponse.json({ error: "Changing the department this project belongs to requires project edit rights in its current department and project creation rights in the new one.", code: "forbidden_destination" }, { status: 403 });
       }
     }
+    const effectiveWorkspaceIds = data.implementationWorkspaces ? data.implementationWorkspaces.map((w) => w.departmentId) : currentWorkspaceIds;
 
     const {
       memberIds,
@@ -308,6 +345,7 @@ export async function PATCH(
       audienceDepartmentIds,
       audienceBusinessUnitIds,
       responsiblePeopleIds,
+      implementationWorkspaces: requestedWorkspaces,
       ...rest
     } = data;
     const effectiveDepartmentId = data.departmentId !== undefined ? data.departmentId : existing.departmentId;
@@ -415,7 +453,10 @@ export async function PATCH(
     // writing new values into them from that point on. Checked against the
     // RAW body, same reasoning as POST /api/projects.
     const facilitiesServicesDepartmentId = await getFacilitiesServicesDepartmentId();
-    const isFacilitiesWorkspace = !!facilitiesServicesDepartmentId && effectiveDepartmentId === facilitiesServicesDepartmentId;
+    // Facilities-specific fields apply while Facilities Services is one of the
+    // Project's IMPLEMENTATION Workspaces. Removing that Workspace never
+    // erases already-stored Facilities data (it is simply no longer editable).
+    const isFacilitiesWorkspace = !!facilitiesServicesDepartmentId && effectiveWorkspaceIds.includes(facilitiesServicesDepartmentId);
     if (!isFacilitiesWorkspace && hasFacilitiesFieldsPresent(body)) {
       return NextResponse.json(
         { error: "Facilities-specific fields can only be set for a Project in the Facilities Services workspace.", code: "facilities_fields_not_allowed" },
@@ -502,7 +543,8 @@ export async function PATCH(
         (await prisma.project.findUnique({ where: { id }, select: { members: { select: { id: true } } } }))?.members.map((m) => m.id) ?? []
       );
       for (const userId of memberIds.filter((m) => !currentMemberIds.has(m))) {
-        const assignable = await userHasAssignablePermissionForEntity(userId, "project", effectiveDepartmentId);
+        let assignable = false;
+        for (const w of effectiveWorkspaceIds) if (await userHasAssignablePermissionForEntity(userId, "project", w)) { assignable = true; break; }
         if (!assignable) {
           return NextResponse.json(
             { error: "One or more selected members cannot be assigned to projects in this department.", code: "assignee_not_assignable" },
@@ -571,8 +613,7 @@ export async function PATCH(
 
     // Department changed but no explicit new sub-department was given — the
     // stale one (if any) can no longer be valid, so it's cleared.
-    const departmentChanging = data.departmentId !== undefined && data.departmentId !== existing.departmentId;
-    const clearStaleSubDepartment = departmentChanging && rest.subDepartmentId === undefined;
+    const departmentChanging = businessDepartmentChange;
 
     // A Workspace change moves the Project AND all its linked Activities in
     // ONE transaction (all-or-nothing) — the canonical transfer mechanism
@@ -597,13 +638,32 @@ export async function PATCH(
       // The Project's status as of THIS transaction, read under a row lock:
       // concurrent PATCHes serialize here, so exactly one of them observes
       // the genuine non-COMPLETED -> COMPLETED transition below.
+      await lockProject(tx, id);
       const [locked] = await tx.$queryRaw<{ status: string }[]>`SELECT status::text AS status FROM "Project" WHERE id = ${id} FOR UPDATE`;
+      // Multi-Workspace: re-authorize against the CURRENT business Department
+      // and Workspace associations under the row lock (the checks above ran on
+      // a pre-transaction read; a concurrent change or a permission revoked in
+      // between must not slip through). Same centralized rules.
+      const current = await tx.project.findUniqueOrThrow({ where: { id }, select: { departmentId: true } });
+      {
+        const lockedRef = { id, departmentId: current.departmentId, workspaceIds: (await tx.projectImplementationWorkspace.findMany({ where: { projectId: id }, select: { departmentId: true } })).map((w) => w.departmentId) };
+        if ((sharedFieldKeys.length > 0 || (!data.implementationWorkspaces && !businessDepartmentChange)) && !(await canEditProjectFields(actorRef, lockedRef))) {
+          throw new WorkspaceAuthorizationError("Editing this project's shared information requires project edit rights in the department it belongs to.");
+        }
+        if (businessDepartmentChange && !(await canChangeProjectBusinessDepartment(actorRef, lockedRef, data.departmentId!))) {
+          throw new WorkspaceAuthorizationError("Changing the department this project belongs to requires project edit rights in its current department and project creation rights in the new one.");
+        }
+      }
       const updated = await tx.project.update({
       where: { id },
       data: {
         ...rest,
         ...(statusWrite ? { status: statusWrite.status, statusDefinitionId: statusWrite.statusDefinitionId } : {}),
-        subDepartmentId: clearStaleSubDepartment ? null : rest.subDepartmentId,
+        // Business Department / Sub-department changes go through
+        // changeProjectBusinessDepartment below (audited, inheriting
+        // Activities follow, Workspaces untouched).
+        departmentId: undefined,
+        subDepartmentId: departmentChanging ? undefined : rest.subDepartmentId,
         // Facilities Services, and this request actually touched a
         // relevant field: the resolved write wins (already derived
         // startDate/endDate from whichever of Quarter/Exact applies).
@@ -648,9 +708,21 @@ export async function PATCH(
       },
       include: PROJECT_INCLUDE,
       });
+      const actor = await auditActorFor(session.user.id);
       if (departmentChanging && data.departmentId) {
-        const transfer = await transferProjectActivitiesInTransaction(tx, id, data.departmentId);
-        transferredActivityCount = transfer.transferredActivityIds.length;
+        const change = await changeProjectBusinessDepartment(tx, { id, title: updated.title }, data.departmentId, rest.subDepartmentId ?? null, actor);
+        transferredActivityCount = change.followed.length;
+      }
+      if (requestedWorkspaces) {
+        // Re-authorize against the CURRENT associations under the Project's
+        // row lock (already held above) — concurrent changes can't slip in.
+        const { diff } = await diffProjectWorkspaces(tx, id, requestedWorkspaces);
+        const lockedIds = (await tx.projectImplementationWorkspace.findMany({ where: { projectId: id }, select: { departmentId: true } })).map((w) => w.departmentId);
+        const lockedRef = { id, departmentId: current.departmentId, workspaceIds: lockedIds };
+        for (const a of diff.added) if (!(await canAddProjectWorkspace(actorRef, lockedRef, a.departmentId))) throw new WorkspaceAuthorizationError("Adding an implementing department requires project edit rights in the department the project belongs to and project creation rights in the added department.");
+        for (const r of diff.removed) if (!(await canRemoveProjectWorkspace(actorRef, lockedRef, r))) throw new WorkspaceAuthorizationError("Removing an implementing department requires project edit rights in that department.");
+        for (const c of diff.subDepartmentChanged) if (!(await canEditProjectWorkspaceSubDepartment(actorRef, lockedRef, c.departmentId))) throw new WorkspaceAuthorizationError("Changing an implementation sub-department requires project edit rights in that department.");
+        await setProjectWorkspaces(tx, { id, title: updated.title }, requestedWorkspaces, actor);
       }
       // Persisted Feedback obligations — atomic with the completion itself
       // (request-origin Projects only; see recordProjectFeedbackObligationsInTransaction).
@@ -725,6 +797,10 @@ export async function PATCH(
 
     return NextResponse.json({ ...withProjectFinancials(project), isFacilitiesServicesWorkspace: isFacilitiesWorkspace, facilitiesScorePercent });
   } catch (error: any) {
+    if (error instanceof WorkspaceAuthorizationError) return NextResponse.json({ error: error.message, code: "forbidden_workspace" }, { status: 403 });
+    if (error instanceof WorkspaceRuleError) {
+      return NextResponse.json({ error: error.message, code: error.code, field: "implementationWorkspaces", details: error.details }, { status: error.code === "workspace_in_use" ? 409 : 400 });
+    }
     const statusRejection = projectStatusTriggerRejection(error);
     if (statusRejection) return statusRejection;
     if (error.name === "ZodError") {
@@ -766,7 +842,17 @@ export async function DELETE(
     //   ProjectActivity.projectId → onDelete: SetNull (explicit in schema)
     //   _ProjectMembers join rows → DB CASCADE (implicit M2M)
     //   _GoalProjects join rows   → DB CASCADE (implicit M2M)
-    await prisma.project.delete({ where: { id } });
+    // Re-authorized under the Project row lock against its CURRENT business
+    // Department (a concurrent change / revoked permission must not slip in).
+    await prisma.$transaction(async (tx) => {
+      await lockProject(tx, id);
+      const current = await tx.project.findUnique({ where: { id }, select: { departmentId: true } });
+      if (!current) throw new WorkspaceRuleError("project_not_found", "Project not found.");
+      if (!(await canDeleteProject({ userId: session.user.id, role: session.user.role, customRoleId: session.user.customRoleId }, { id, departmentId: current.departmentId, workspaceIds: [] }))) {
+        throw new WorkspaceAuthorizationError("Deleting this project requires project delete rights in the department it belongs to.");
+      }
+      await tx.project.delete({ where: { id } });
+    });
 
     // The deleted project disappears from every Project list.
     publishProjectListInvalidation();
@@ -787,6 +873,8 @@ export async function DELETE(
     if (error.message === "Forbidden") {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
+    if (error instanceof WorkspaceAuthorizationError) return NextResponse.json({ error: error.message, code: "forbidden" }, { status: 403 });
+    if (error instanceof WorkspaceRuleError && error.code === "project_not_found") return NextResponse.json({ error: "Project not found" }, { status: 404 });
     return NextResponse.json({ error: "Internal error" }, { status: 500 });
   }
 }

@@ -51,6 +51,7 @@
  * Must run with --experimental-test-module-mocks.
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-ticket-inline-project-activity-creation.ts
  */
+import { withImplementedBy } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import { NextRequest } from "next/server";
@@ -111,9 +112,9 @@ async function main() {
 
   // Dynamic imports after both mocks are registered — see the established
   // rationale in test-inactive-department-policy.ts's header comment.
-  const { POST: createProjectPOST } = await import("@/app/api/projects/route");
+  const createProjectPOST = withImplementedBy("project", (await import("@/app/api/projects/route")).POST);
   const { GET: listProjectsGET } = await import("@/app/api/projects/route");
-  const { POST: createActivityPOST } = await import("@/app/api/activities/route");
+  const createActivityPOST = withImplementedBy("activity", (await import("@/app/api/activities/route")).POST);
   const { GET: listActivitiesGET } = await import("@/app/api/activities/route");
   const { PATCH: ticketPATCH } = await import("@/app/api/tickets/[id]/route");
 

@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
+import { WorkspaceMultiSelect } from "@/components/projects/workspace-multi-select";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Select,
@@ -23,7 +24,14 @@ import { ProjectCreateDialog } from "@/components/projects/project-create-dialog
 import { parseDurationOverride } from "@/components/projects/project-duration-field";
 import { calculateWorkingDays } from "@/lib/date-only";
 
-interface Project { id: string; title: string; projectRequestId: string | null; endDate?: string | null }
+interface Project {
+  id: string;
+  title: string;
+  projectRequestId: string | null;
+  endDate?: string | null;
+  implementationWorkspaces?: { departmentId: string; department: { id: string; name: string; isActive: boolean; company?: { name: string } | null } }[];
+}
+interface PersistedWorkspace { departmentId: string; subDepartmentId: string | null; name: string; companyName: string | null; inactive: boolean }
 interface AssignableUser { id: string; name: string | null; email: string }
 interface StatusOption { status: ActivityStatus; label: string; color: string }
 // The NEW, universally-required classification (see TaskType in
@@ -44,6 +52,8 @@ interface TaskSubTypeOption { id: string; name: string; cost: number | null }
  */
 interface ActivityDetailResponse {
   error?: string;
+  /** "Implemented by" (GET /api/activities/[id]). */
+  implementationWorkspaces?: { departmentId: string; department: { id: string; name: string; isActive: boolean; company?: { name: string } | null }; subDepartment?: { id: string; name: string } | null }[];
   title?: string;
   description?: string | null;
   projectId?: string | null;
@@ -100,6 +110,10 @@ export function ActivityEditClient({ id }: Props) {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [projectId, setProjectId] = useState("");
+  // "Implemented by" — this Activity's own implementation Workspaces.
+  const [persistedWorkspaces, setPersistedWorkspaces] = useState<PersistedWorkspace[]>([]);
+  const [implementedBy, setImplementedBy] = useState<string[]>([]);
+  const [standaloneWorkspaceOptions, setStandaloneWorkspaceOptions] = useState<{ id: string; name: string }[]>([]);
   const [status, setStatus] = useState<ActivityStatus>(ActivityStatus.TODO);
   const [priority, setPriority] = useState<ActivityPriority>(ActivityPriority.MEDIUM);
   const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
@@ -171,6 +185,13 @@ export function ActivityEditClient({ id }: Props) {
           setIsMilestone(activity.isMilestone ?? false);
           setSubDepartmentId(activity.subDepartmentId ?? "");
           setActivityDepartmentId(activity.departmentId ?? null);
+          const ws: PersistedWorkspace[] = (activity.implementationWorkspaces ?? []).map((w: any) => ({ departmentId: w.departmentId, subDepartmentId: w.subDepartment?.id ?? null, name: w.department.name, companyName: w.department.company?.name ?? null, inactive: !w.department.isActive }));
+          setPersistedWorkspaces(ws);
+          setImplementedBy(ws.map((w) => w.departmentId));
+          fetch("/api/departments?permission=activity.create")
+            .then((r) => (r.ok ? r.json() : []))
+            .then((d) => setStandaloneWorkspaceOptions(Array.isArray(d) ? d : []))
+            .catch(() => {});
           setCanCreateProjectInDept(activity.canCreateProjectInDept ?? false);
           setCanDeleteActivity(activity.canDeleteActivity ?? false);
 
@@ -213,13 +234,12 @@ export function ActivityEditClient({ id }: Props) {
           // ?departmentId=, the same scoping buildProjectListWhere applies
           // everywhere else.
           if (activity.departmentId) {
-            fetch(`/api/users?assignableFor=activity&departmentId=${activity.departmentId}`)
-              .then((r) => (r.ok ? r.json() : []))
-              .then((u) => setAssignableUsers(Array.isArray(u) ? u : []));
             fetch(`/api/departments/${activity.departmentId}/sub-departments`)
               .then((r) => (r.ok ? r.json() : []))
               .then((sd) => setSubDepartments(Array.isArray(sd) ? sd : []));
-            fetch(`/api/projects?departmentId=${activity.departmentId}&limit=100`)
+            // Any Project the viewer can see — linking validates the
+            // Activity's Workspaces against the Project's (server-side).
+            fetch(`/api/projects?limit=100`)
               .then((r) => (r.ok ? r.json() : null))
               .then((p) => setProjects(Array.isArray(p?.projects) ? p.projects : []));
           } else {
@@ -297,6 +317,28 @@ export function ActivityEditClient({ id }: Props) {
   // independently re-derives/enforces the identical rule server-side for
   // that relink case.
   const selectedProject = projects.find((p) => p.id === projectId);
+  // "Implemented by" options: the (selected) Project's own implementation
+  // Workspaces; a standalone Activity: Workspaces where the user may create
+  // Activities, plus its current ones (an inactive one stays listed).
+  const workspaceOptions = selectedProject
+    ? (selectedProject.implementationWorkspaces ?? []).map((w) => ({ id: w.departmentId, name: w.department.name, companyName: w.department.company?.name ?? null, inactive: !w.department.isActive }))
+    : [
+        ...persistedWorkspaces.map((w) => ({ id: w.departmentId, name: w.name, companyName: w.companyName, inactive: w.inactive })),
+        ...standaloneWorkspaceOptions.filter((o) => !persistedWorkspaces.some((w) => w.departmentId === o.id)),
+      ];
+  const workspacesChanged = implementedBy.slice().sort().join(",") !== persistedWorkspaces.map((w) => w.departmentId).sort().join(",");
+  // Assignees/Owner eligible in ANY of the selected implementation Workspaces.
+  const implementedByKey = implementedBy.slice().sort().join(",");
+  useEffect(() => {
+    if (implementedBy.length === 0) return;
+    Promise.all(implementedBy.map((w) => fetch(`/api/users?assignableFor=activity&departmentId=${w}`).then((r) => (r.ok ? r.json() : [])).catch(() => [])))
+      .then((lists) => {
+        const byId = new Map<string, any>();
+        for (const l of lists) if (Array.isArray(l)) for (const u of l) if (!byId.has(u.id)) byId.set(u.id, u);
+        setAssignableUsers([...byId.values()]);
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [implementedByKey]);
   const isRequestOrigin = !!selectedProject?.projectRequestId;
   // Purely a non-blocking UI note — see ActivityNewForm's identical
   // derivation for why this is never validated/enforced server-side.
@@ -310,6 +352,11 @@ export function ActivityEditClient({ id }: Props) {
   const taskSubTypeNeedsManualCost = !!selectedTaskSubType && selectedTaskSubType.cost === null;
 
   const handleSubmit = async (e: React.FormEvent) => {
+    if (implementedBy.length === 0) {
+      e.preventDefault();
+      toast.error("Select at least one implementing department.");
+      return;
+    }
     e.preventDefault();
     if (!title.trim()) {
       toast.error("Title is required");
@@ -340,6 +387,10 @@ export function ActivityEditClient({ id }: Props) {
         body: JSON.stringify({
           title,
           description: description || undefined,
+          // "Implemented by" — only when changed; kept associations keep their implementation Sub-department.
+          ...(workspacesChanged
+            ? { implementationWorkspaces: implementedBy.map((departmentId) => ({ departmentId, subDepartmentId: persistedWorkspaces.find((w) => w.departmentId === departmentId)?.subDepartmentId ?? null })) }
+            : {}),
           // Explicit null (not undefined) when cleared — undefined is
           // dropped by JSON.stringify, which would silently leave the
           // activity's existing project untouched instead of making it
@@ -495,6 +546,22 @@ export function ActivityEditClient({ id }: Props) {
                 Column count adapts to whether Sub-Department is actually
                 rendered, so Project never ends up sharing a row with a
                 visually empty trailing cell. */}
+            <div className="space-y-2" data-testid="activity-implemented-by-field">
+              <Label htmlFor="activity-implemented-by">Implemented by</Label>
+              <WorkspaceMultiSelect
+                id="activity-implemented-by"
+                options={workspaceOptions}
+                value={implementedBy}
+                onChange={setImplementedBy}
+                placeholder="Select departments"
+                invalid={implementedBy.length === 0}
+                aria-describedby="activity-implemented-by-help"
+              />
+              <p id="activity-implemented-by-help" className={implementedBy.length === 0 ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
+                {implementedBy.length === 0 ? "Select at least one implementing department." : "Select the department(s) responsible for implementing this activity."}
+              </p>
+            </div>
+
             <div className={`grid grid-cols-1 gap-4 ${subDepartments.length > 0 ? "sm:grid-cols-2" : ""}`}>
               <div className="space-y-2">
                 <Label>Project</Label>

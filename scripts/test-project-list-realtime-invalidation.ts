@@ -30,6 +30,8 @@
  * Must run with --experimental-test-module-mocks (Node 24).
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-project-list-realtime-invalidation.ts
  */
+import { fixtureCreateProject } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
 (globalThis as any).React = React;
@@ -177,9 +179,11 @@ async function main() {
     const admin = await prisma.user.create({ data: { email: `rt-project-admin-${RUN_ID}@kinsen.gr`, role: Role.ADMIN, authProvider: AuthProvider.CREDENTIALS, isActive: true } });
     userIds.push(admin.id);
     currentSession = { user: { id: admin.id, role: Role.ADMIN, customRoleId: null } };
-    const project = await prisma.project.create({ data: { title: `RT Project ${RUN_ID}`, departmentId: dept.id, ownerId: admin.id, status: "PLANNING" } });
+    const project = await fixtureCreateProject(prisma, { data: { title: `RT Project ${RUN_ID}`, departmentId: dept.id, ownerId: admin.id, status: "PLANNING" } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [project.id] });
     projectIds.push(project.id);
-    const otherDeptProject = await prisma.project.create({ data: { title: `RT Other Dept Project ${RUN_ID}`, departmentId: otherDept.id, ownerId: admin.id, status: "PLANNING" } });
+    const otherDeptProject = await fixtureCreateProject(prisma, { data: { title: `RT Other Dept Project ${RUN_ID}`, departmentId: otherDept.id, ownerId: admin.id, status: "PLANNING" } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [otherDeptProject.id] });
     projectIds.push(otherDeptProject.id);
 
     console.log("\n=== 4. PATCH /api/projects/[id]: a REAL status change publishes; other edits and failures do not ===\n");

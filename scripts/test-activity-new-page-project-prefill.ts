@@ -16,6 +16,9 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-activity-new-page-project-prefill.ts
  */
+import { fixtureCreateProject } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
+import { withImplementedBy } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
@@ -90,8 +93,8 @@ async function main() {
   const requestsPOST = (await import("@/app/api/project-requests/route")).POST;
   const intermediateApprovalPOST = (await import("@/app/api/project-requests/[id]/intermediate-approval/route")).POST;
   const approvalPOST = (await import("@/app/api/project-requests/[id]/approval/route")).POST;
-  const setupPOST = (await import("@/app/api/project-requests/[id]/project/route")).POST;
-  const activitiesPOST = (await import("@/app/api/activities/route")).POST;
+  const setupPOST = withImplementedBy("setup", (await import("@/app/api/project-requests/[id]/project/route")).POST);
+  const activitiesPOST = withImplementedBy("activity", (await import("@/app/api/activities/route")).POST);
 
   const deptIds: string[] = [];
   const otherDeptIds: string[] = [];
@@ -126,7 +129,8 @@ async function main() {
       data: { userId: outsider.id, departmentId: otherDept.id, role: DepartmentRole.PROJECT_MANAGER, source: MembershipSource.MANUAL, isPrimary: true, isActive: true },
     });
 
-    const manualProject = await prisma.project.create({ data: { title: `${TAG} manual project`, departmentId: dept.id, ownerId: admin.id } });
+    const manualProject = await fixtureCreateProject(prisma, { data: { title: `${TAG} manual project`, departmentId: dept.id, ownerId: admin.id } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [manualProject.id] });
     projectIds.push(manualProject.id);
 
     // ══════════════════════ Fixture: one real request-origin Project ══════════════════════
@@ -238,7 +242,8 @@ async function main() {
 
     // ══════════════════════ 6. Changing the Project after prefill still works correctly ══════════════════════
     console.log("\n=== 6. Changing Project after a prefill still resolves provenance for the NEWLY selected Project ===\n");
-    const secondManualProject = await prisma.project.create({ data: { title: `${TAG} second manual project`, departmentId: dept.id, ownerId: admin.id } });
+    const secondManualProject = await fixtureCreateProject(prisma, { data: { title: `${TAG} second manual project`, departmentId: dept.id, ownerId: admin.id } });
+    await attachOwnDepartmentWorkspaces({ projectIds: [secondManualProject.id] });
     projectIds.push(secondManualProject.id);
     // Simulates: page loaded with Project A preselected, user then picks
     // Project B in the Select before submitting — the POST reflects B, not

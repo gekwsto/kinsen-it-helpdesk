@@ -21,6 +21,8 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-resource-planning-eligible-toggle.ts [screenshotDir]
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { chromium, type Page } from "playwright";
 import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/prisma";
@@ -62,11 +64,13 @@ async function main() {
   await member(assignee.id, deptA.id);
   await member(eligible.id, deptA.id);
   await member(otherDept.id, deptB.id);
-  const project = await prisma.project.create({ data: { title: `BVET Project ${RUN}`, departmentId: deptA.id, ownerId: owner.id, status: ProjectStatus.IN_PROGRESS } });
-  const activity = await prisma.projectActivity.create({
+  const project = await fixtureCreateProject(prisma, { data: { title: `BVET Project ${RUN}`, departmentId: deptA.id, ownerId: owner.id, status: ProjectStatus.IN_PROGRESS } });
+  await attachOwnDepartmentWorkspaces({ projectIds: [project.id] });
+  const activity = await fixtureCreateActivity(prisma, {
     data: { title: `BVET Bar ${RUN}`, projectId: project.id, departmentId: deptA.id, status: ActivityStatus.IN_PROGRESS,
       startDate: today, dueDate: today, assignedUsers: { connect: [{ id: assignee.id }] } },
   });
+  await attachOwnDepartmentWorkspaces({ activityIds: [activity.id] });
   const N = { owner: owner.name!, assignee: assignee.name!, eligible: eligible.name!, otherDept: otherDept.name! };
 
   const browser = await chromium.launch();

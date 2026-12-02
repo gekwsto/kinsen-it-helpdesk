@@ -22,6 +22,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-my-activities-default-view.ts
  */
+import { fixtureCreateActivity } from "./workspace-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
 (globalThis as any).React = React;
@@ -125,11 +126,11 @@ async function main() {
     const otherUser = await prisma.user.create({ data: { email: `myact-view-other-${RUN_ID}@kinsen.gr`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true } });
     userIds.push(otherUser.id);
 
-    const assignedActivity = await prisma.projectActivity.create({
+    const assignedActivity = await fixtureCreateActivity(prisma, {
       data: { title: `Assigned to me ${RUN_ID}`, departmentId: dept.id, status: ActivityStatus.TODO, assignedUsers: { connect: [{ id: user.id }] } },
     });
     activityIds.push(assignedActivity.id);
-    const notAssignedActivity = await prisma.projectActivity.create({
+    const notAssignedActivity = await fixtureCreateActivity(prisma, {
       data: { title: `Assigned to someone else ${RUN_ID}`, departmentId: dept.id, status: ActivityStatus.TODO, assignedUsers: { connect: [{ id: otherUser.id }] } },
     });
     activityIds.push(notAssignedActivity.id);

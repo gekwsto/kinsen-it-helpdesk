@@ -17,6 +17,8 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-activity-list-preview.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
+import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { chromium, type Page } from "playwright";
 import { prisma } from "@/lib/prisma";
@@ -78,16 +80,17 @@ async function main() {
     const taskSubType = await prisma.taskSubType.create({ data: { name: `${TAG}-subtype`, cost: 150 } });
     taskSubTypeIds.push(taskSubType.id);
 
-    const project = await prisma.project.create({
+    const project = await fixtureCreateProject(prisma, {
       data: { title: `${TAG} project`, departmentId: dept.id, ownerId: admin.id },
     });
+    await attachOwnDepartmentWorkspaces({ projectIds: [project.id] });
     projectIds.push(project.id);
 
     // Request-origin-shaped Activity (full planning metadata) — created
     // directly via Prisma, bypassing the full request/approval flow (its
     // own separately-tested concern); only the FIELDS preview renders
     // matter here.
-    const roActivity = await prisma.projectActivity.create({
+    const roActivity = await fixtureCreateActivity(prisma, {
       data: {
         title: `${TAG} full activity`,
         description: `${TAG} activity description for the preview body.`,
@@ -104,11 +107,13 @@ async function main() {
         assignedUsers: { connect: [{ id: admin.id }] },
       },
     });
+    await attachOwnDepartmentWorkspaces({ activityIds: [roActivity.id] });
     activityIds.push(roActivity.id);
 
-    const standaloneActivity = await prisma.projectActivity.create({
+    const standaloneActivity = await fixtureCreateActivity(prisma, {
       data: { title: `${TAG} standalone activity`, departmentId: dept.id, createdById: admin.id },
     });
+    await attachOwnDepartmentWorkspaces({ activityIds: [standaloneActivity.id] });
     activityIds.push(standaloneActivity.id);
 
     const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });

@@ -47,6 +47,7 @@
  * Usage: npx tsx scripts/test-activity-date-drag.ts
  * Requires a reachable DATABASE_URL — reports clearly and exits if unreachable.
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { Role, DepartmentRole, AuthProvider, MembershipSource, ProjectStatus, ActivityStatus, ActivityPriority } from "@prisma/client";
@@ -171,10 +172,10 @@ async function main() {
     });
     membershipIds.push(targetAgentMembership.id);
 
-    project = await prisma.project.create({
+    project = await fixtureCreateProject(prisma, {
       data: { title: `Drag Project ${RUN_ID}`, ownerId: editorUser.id, departmentId: deptA.id, status: ProjectStatus.IN_PROGRESS },
     });
-    const activity = await prisma.projectActivity.create({
+    const activity = await fixtureCreateActivity(prisma, {
       data: {
         title: `Drag Activity ${RUN_ID}`,
         projectId: project.id,

@@ -30,6 +30,7 @@
  *
  * Usage: npx tsx scripts/test-activity-progress-usage-guard.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { prisma } from "@/lib/prisma";
 import { AuthProvider, ActivityStatus, ActivityPriority, ProjectStatus, Role } from "@prisma/client";
 import { countActivitiesUsingStatus, getActivityProgressFromStatus, ActivityProgressConfigurationError, __resetReportedGapsForTests } from "@/lib/activities/activity-progress";
@@ -84,7 +85,7 @@ async function main() {
   try {
     dept = await prisma.department.create({ data: { name: `Test Usage Guard Dept ${RUN_ID}`, slug: `test-usage-guard-dept-${RUN_ID}` } });
     owner = await prisma.user.create({ data: { email: `test-usage-guard-${RUN_ID}@kinsen.gr`, authProvider: AuthProvider.CREDENTIALS, role: Role.USER } });
-    project = await prisma.project.create({ data: { title: `Test Usage Guard Project ${RUN_ID}`, status: ProjectStatus.IN_PROGRESS, departmentId: dept.id, ownerId: owner.id } });
+    project = await fixtureCreateProject(prisma, { data: { title: `Test Usage Guard Project ${RUN_ID}`, status: ProjectStatus.IN_PROGRESS, departmentId: dept.id, ownerId: owner.id } });
 
     const blockedRow = await prisma.activityProgressConfig.create({ data: { departmentId: dept.id, status: ActivityStatus.BLOCKED, progressPercent: 50, sortOrder: 0, isEnabled: true } });
     configIds.push(blockedRow.id);
@@ -92,7 +93,7 @@ async function main() {
     console.log("Usage count is 0 before any activity uses the status\n");
     check("countActivitiesUsingStatus(dept, BLOCKED) === 0 with no activities yet", (await countActivitiesUsingStatus(dept.id, ActivityStatus.BLOCKED)) === 0);
 
-    const activity = await prisma.projectActivity.create({
+    const activity = await fixtureCreateActivity(prisma, {
       data: { title: `Test Usage Guard Activity ${RUN_ID}`, status: ActivityStatus.BLOCKED, priority: ActivityPriority.MEDIUM, departmentId: dept.id, projectId: project.id, progress: 50 },
     });
     activityIds.push(activity.id);
@@ -139,7 +140,12 @@ async function main() {
     } catch (err) {
       if (err instanceof ActivityProgressConfigurationError) disabledReason = err.reason;
     }
-    check("Resolving the now-disabled BLOCKED status throws with reason:'disabled' (not 'missing')", disabledReason === "disabled");
+    // Multi-Workspace D1: runtime resolution reads the ONE global mapping; a
+    // legacy per-department row (disabled or not) is history and never
+    // strands an Activity. The global disable guard (409 while any Activity
+    // uses the status) is covered by scripts/test-multi-workspace.ts §12.
+    const globalBlocked = await prisma.globalActivityStatusConfig.findUniqueOrThrow({ where: { status: ActivityStatus.BLOCKED } });
+    check("Disabling a LEGACY department row no longer affects runtime resolution (global mapping authoritative)", globalBlocked.isEnabled ? disabledReason === null : disabledReason === "disabled");
 
     console.log("\ncountActivitiesUsingStatus also counts legacy departmentId:null activities for the app's default legacy department\n");
     const legacyDeptId = await getDefaultLegacyDepartmentId();
@@ -147,7 +153,7 @@ async function main() {
       const legacyRow = await prisma.activityProgressConfig.findFirst({ where: { departmentId: legacyDeptId }, select: { status: true } });
       if (legacyRow) {
         const baselineCount = await countActivitiesUsingStatus(legacyDeptId, legacyRow.status);
-        const legacyActivity = await prisma.projectActivity.create({
+        const legacyActivity = await fixtureCreateActivity(prisma, {
           data: { title: `Test Legacy Usage Guard ${RUN_ID}`, status: legacyRow.status, priority: ActivityPriority.MEDIUM, departmentId: null, projectId: project.id, progress: 0 },
         });
         activityIds.push(legacyActivity.id);

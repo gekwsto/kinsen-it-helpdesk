@@ -11,7 +11,6 @@ import { prisma } from "@/lib/prisma";
 import { Role, ActivityStatus, ActivityPriority, type Prisma } from "@prisma/client";
 import { resolveParticipants } from "@/lib/services/participation-service";
 import { buildResourcePlanningWhere } from "@/lib/services/department-scope-service";
-import { getDefaultLegacyDepartmentId } from "@/lib/services/department-service";
 import {
   getAssignableUsersForActivity,
   getAssignableUsersForProject,
@@ -107,12 +106,14 @@ export async function buildResourcePlanningActivityWhere(scope: ResourcePlanning
   // buildActivityListWhere/ticket lists) folds those legacy rows into
   // whichever department is configured as the app's default legacy
   // department (DEFAULT_DEPARTMENT_SLUG, "IT Department" here).
-  const legacyDepartmentId = await getDefaultLegacyDepartmentId();
-  const departmentWhere: Prisma.ProjectActivityWhereInput =
-    legacyDepartmentId && legacyDepartmentId === departmentId ? { OR: [{ departmentId }, { departmentId: null }] } : { departmentId };
+  // Multi-Workspace: the board is the selected IMPLEMENTATION Workspace —
+  // Activities implemented by it (their OWN associations), regardless of
+  // their business Department. The Sub-department filter is the
+  // IMPLEMENTATION Sub-department on THIS Workspace's association (approved);
+  // the Activity's business Sub-department is ignored on an implementation
+  // board. A shared Activity is one row per board, never multiplied.
   return {
-    ...departmentWhere,
-    ...(subDepartmentId ? { subDepartmentId } : {}),
+    implementationWorkspaces: { some: { departmentId, ...(subDepartmentId ? { subDepartmentId } : {}) } },
     ...(projectId ? { projectId } : {}),
     ...(status ? { status } : {}),
     ...(priority ? { priority } : {}),
@@ -128,9 +129,9 @@ export async function getResourcePlanningResources(
   const activityLevelFilter = !!(status || priority || subDepartmentId);
   let projectWhere: Prisma.ProjectWhereInput | null = null;
   if (!activityLevelFilter) {
-    const legacyDepartmentId = await getDefaultLegacyDepartmentId();
+    // Projects implemented by this Workspace (project-level participants).
     projectWhere = {
-      ...(legacyDepartmentId && legacyDepartmentId === departmentId ? { OR: [{ departmentId }, { departmentId: null }] } : { departmentId }),
+      implementationWorkspaces: { some: { departmentId } },
       ...(projectId ? { id: projectId } : {}),
     };
   }

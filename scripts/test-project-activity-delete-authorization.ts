@@ -80,7 +80,7 @@ async function main() {
 
   // delete must not be derivable from edit — the two permission checks must
   // be textually distinct call sites, never the same variable reused.
-  check("A7. Activity route resolves activity.delete and activity.edit as SEPARATE hasEffectiveEntityPermission calls (delete never implied by edit)", (activityRouteSrc.match(/hasEffectiveEntityPermission\([^)]*"activity\.edit"/g) ?? []).length >= 1 && (activityRouteSrc.match(/hasEffectiveEntityPermission\([^)]*"activity\.delete"/g) ?? []).length >= 1);
+  check("A7. Activity route resolves activity.delete and activity.edit as SEPARATE checks (delete never implied by edit; Multi-Workspace edit = canEditActivity, B or own Workspace)", (activityRouteSrc.match(/canEditActivity\(/g) ?? []).length >= 1 && (activityRouteSrc.match(/hasEffectiveEntityPermission\([^)]*"activity\.delete"/g) ?? []).length >= 1);
   check("A8. Project route resolves project.delete and project.edit as SEPARATE hasEffectiveEntityPermission calls (delete never implied by edit)", (projectRouteSrc.match(/hasEffectiveEntityPermission\([^)]*"project\.edit"/g) ?? []).length >= 1 && (projectRouteSrc.match(/hasEffectiveEntityPermission\([^)]*"project\.delete"/g) ?? []).length >= 1);
 
   // ══════════════════════ SECTION B — behavioral (real DB) ══════════════════════

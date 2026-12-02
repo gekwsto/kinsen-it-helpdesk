@@ -12,6 +12,7 @@
  * Must run with --experimental-test-module-mocks.
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-project-facilities-checkboxes.ts
  */
+import { withImplementedBy } from "./workspace-test-fixture";
 import { mock } from "node:test";
 import { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
@@ -64,7 +65,7 @@ async function main() {
   const realNextServer = await import("next/server");
   mock.module("next/server", { namedExports: { ...realNextServer, after: (_cb: () => unknown) => {} } });
 
-  const { POST: postProjects } = await import("@/app/api/projects/route");
+  const postProjects = withImplementedBy("project", (await import("@/app/api/projects/route")).POST);
   const { GET: getProject, PATCH: patchProjectRoute } = await import("@/app/api/projects/[id]/route");
   const { hasFacilitiesFieldsPresent } = await import("@/lib/services/project-facilities-service");
   const { createProjectFromApprovedRequest } = await import("@/lib/services/project-request-service");
@@ -183,7 +184,7 @@ async function main() {
     // ── 5. Historical preservation after a department move + write-protection outside the workspace ──
     console.log("\n5. Historical preservation after department move + write-protection ===\n");
     const moveRes = await patchProjectRoute(
-      jsonReq(`http://localhost/api/projects/${projectIds[2]}`, { departmentId: otherDept.id }, "PATCH"),
+      jsonReq(`http://localhost/api/projects/${projectIds[2]}`, { departmentId: otherDept.id, implementationWorkspaces: [{ departmentId: otherDept.id }] }, "PATCH"),
       { params: Promise.resolve({ id: projectIds[2] }) }
     );
     check("PATCH (department move) -> 200", moveRes.status === 200, `got ${moveRes.status}: ${await moveRes.clone().text()}`);
@@ -260,6 +261,7 @@ async function main() {
 
     const requestOriginResult = await createProjectFromApprovedRequest(projReq.id, admin.id, Role.ADMIN, null, {
       title: `${TAG} Request-Origin Project`,
+      implementationWorkspaces: [{ departmentId: facDept.id }],
       description: undefined,
       status: "PLANNING" as any,
       priority: 2,

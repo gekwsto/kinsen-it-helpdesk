@@ -16,6 +16,7 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-attachment-email-uploads.ts
  */
+import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import os from "os";
 import path from "path";
 import fs from "fs/promises";
@@ -91,9 +92,9 @@ async function main() {
     noopRoleId = noopRole.id;
     const outsider = await prisma.user.create({ data: { email: `${TAG}-outsider@kinsen.gr`, role: Role.USER, customRoleId: noopRole.id, authProvider: AuthProvider.CREDENTIALS, isActive: true } });
     ids.users.push(admin.id, outsider.id);
-    const project = await prisma.project.create({ data: { title: `${TAG} project`, departmentId: dept.id, ownerId: admin.id, owners: { connect: [{ id: admin.id }] } } });
+    const project = await fixtureCreateProject(prisma, { data: { title: `${TAG} project`, departmentId: dept.id, ownerId: admin.id, owners: { connect: [{ id: admin.id }] } } });
     ids.projects.push(project.id);
-    const activity = await prisma.projectActivity.create({ data: { title: `${TAG} activity`, departmentId: dept.id, projectId: project.id } });
+    const activity = await fixtureCreateActivity(prisma, { data: { title: `${TAG} activity`, departmentId: dept.id, projectId: project.id } });
     ids.activities.push(activity.id);
     const ticket = await createTicketAtomic({ title: `${TAG} ticket`, description: "Fixture.", source: "WEB", requesterId: admin.id, statusId: status.id, departmentId: dept.id }, { changedById: admin.id, description: "Fixture" });
     ids.tickets.push(ticket.id);

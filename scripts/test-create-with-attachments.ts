@@ -22,6 +22,7 @@
  *
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-create-with-attachments.ts
  */
+import { withImplementedBy } from "./workspace-test-fixture";
 import { mock } from "node:test";
 import fs from "fs/promises";
 import path from "path";
@@ -110,8 +111,8 @@ async function main() {
   };
   try {
     routes = {
-      projectsPOST: (await import("@/app/api/projects/route")).POST,
-      activitiesPOST: (await import("@/app/api/activities/route")).POST,
+      projectsPOST: withImplementedBy("project", (await import("@/app/api/projects/route")).POST),
+      activitiesPOST: withImplementedBy("activity", (await import("@/app/api/activities/route")).POST),
       projectAttachPOST: (await import("@/app/api/projects/[id]/attachments/route")).POST,
       projectAttachGET: (await import("@/app/api/projects/[id]/attachments/route")).GET,
       activityAttachPOST: (await import("@/app/api/activities/[id]/attachments/route")).POST,

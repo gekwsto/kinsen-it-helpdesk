@@ -377,6 +377,10 @@ model Department {
   // department vs. the requester's own department snapshot).
   projectRequests                     ProjectRequest[] @relation("ProjectRequestTargetDepartment")
   requesterDepartmentProjectRequests  ProjectRequest[] @relation("ProjectRequestRequesterDepartment")
+  // Multi-Workspace: this Department as an IMPLEMENTATION Workspace (see
+  // ProjectImplementationWorkspace / ActivityImplementationWorkspace).
+  projectImplementations  ProjectImplementationWorkspace[]
+  activityImplementations ActivityImplementationWorkspace[]
   categories              TicketCategory[]
   priorities              TicketPriority[]
   statuses                TicketStatus[]
@@ -773,6 +777,8 @@ model SubDepartment {
   tickets      Ticket[]
   projects     Project[]
   activities   ProjectActivity[]
+  projectImplementations  ProjectImplementationWorkspace[]
+  activityImplementations ActivityImplementationWorkspace[]
   createdAt    DateTime                  @default(now())
   updatedAt    DateTime                  @updatedAt
 
@@ -1241,6 +1247,8 @@ model User {
   projectFeedbackRequests              ProjectFeedbackRequest[]             @relation("ProjectFeedbackRequestRecipient")
   projectRequestIntermediateApprovals ProjectRequestIntermediateApprover[] @relation("ProjectRequestIntermediateApprover")
   projectRequestAuditEvents           ProjectRequestAuditEvent[]           @relation("ProjectRequestAuditActor")
+  projectImplementationsCreated       ProjectImplementationWorkspace[]     @relation("ProjectImplementationCreatedBy")
+  activityImplementationsCreated      ActivityImplementationWorkspace[]    @relation("ActivityImplementationCreatedBy")
   assignedActivities                  ProjectActivity[]                    @relation("ActivityAssignee")
   activityAssignments                 ProjectActivity[]                    @relation("ActivityAssignees")
   createdActivities                   ProjectActivity[]                    @relation("ActivityCreator")
@@ -2013,6 +2021,14 @@ model Project {
   // no join-row metadata (added-by/added-at) is needed.
   audienceDepartments   Department[]   @relation("ProjectAudienceDepartments")
   audienceBusinessUnits BusinessUnit[] @relation("ProjectAudienceBusinessUnits")
+
+  // Multi-Workspace. `departmentId` above is "Department Belongs to" (single
+  // business owner). The IMPLEMENTATION Workspaces ("Implemented by") are
+  // these associations — one or more, explicit, never derived from the
+  // business Department, never a primary/first one. Kept consistent by
+  // lib/services/workspace-assignment-service.ts (>= 1, active Departments,
+  // not removable while an Activity references the Workspace).
+  implementationWorkspaces ProjectImplementationWorkspace[]
   // Responsible People — Phase 2. A PERMANENT, independent relationship,
   // deliberately separate from Owner(s)/Members/Audience (never written
   // into any of those relations, and never populated automatically for a
@@ -2305,6 +2321,10 @@ model ProjectActivity {
   // which this field is never confused with or derived from.
   sequence           Int?
   tickets            Ticket[]
+  // Multi-Workspace: IMPLEMENTATION Workspaces of this Activity ("Implemented
+  // by") — one or more, explicit, a subset of the parent Project's (when it
+  // has one). `departmentId` above is "Department Belongs to".
+  implementationWorkspaces ActivityImplementationWorkspace[]
   predecessorDeps    ActivityDependency[] @relation("ActivityDependencyPredecessor")
   successorDeps      ActivityDependency[] @relation("ActivityDependencySuccessor")
   notes              ActivityNote[]
@@ -3687,4 +3707,121 @@ model DurationBackfillChange {
 
   @@unique([runId, entity, recordId, field])
   @@index([entity, recordId])
+}
+
+// ─── Multi-Workspace implementation ─────────────────────────────────────────
+// "Implemented by": the Department(s) responsible for implementing a Project
+// / Activity (its Workspaces) — independent of "Department Belongs to"
+// (Project.departmentId / ProjectActivity.departmentId, the business owner).
+// One row per (record, Department); no primary/first flag by design.
+// department: RESTRICT — a Department that implements work can't be deleted
+// (the Department delete guard already refuses Departments in use; this keeps
+// historical associations from silently disappearing). subDepartment: the
+// optional IMPLEMENTATION Sub-department within THIS row's Department
+// (validated in the service), SET NULL like every other sub-department link.
+model ProjectImplementationWorkspace {
+  project         Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  projectId       String
+  department      Department     @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  departmentId    String
+  subDepartment   SubDepartment? @relation(fields: [subDepartmentId], references: [id], onDelete: SetNull)
+  subDepartmentId String?
+  createdAt       DateTime       @default(now())
+  createdBy       User?          @relation("ProjectImplementationCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdById     String?
+
+  @@id([projectId, departmentId])
+  @@index([departmentId])
+  @@index([subDepartmentId])
+}
+
+model ActivityImplementationWorkspace {
+  activity        ProjectActivity @relation(fields: [activityId], references: [id], onDelete: Cascade)
+  activityId      String
+  department      Department      @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  departmentId    String
+  subDepartment   SubDepartment?  @relation(fields: [subDepartmentId], references: [id], onDelete: SetNull)
+  subDepartmentId String?
+  createdAt       DateTime        @default(now())
+  createdBy       User?           @relation("ActivityImplementationCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdById     String?
+
+  @@id([activityId, departmentId])
+  @@index([departmentId])
+  @@index([subDepartmentId])
+}
+
+// Append-only audit of business-Department / Workspace / Sub-department
+// assignment changes on Projects and Activities (incl. migration
+// reconciliation). DURABLE by design: entity and actor are stored as plain
+// ids plus label snapshots — NO foreign keys — so history survives the
+// legitimate deletion of the Project, Activity or User without restricting
+// or cascading anything (deletion policy unchanged).
+model WorkspaceAssignmentAuditEvent {
+  id             String                     @id @default(cuid())
+  entityType     WorkspaceAuditEntityType
+  entityId       String
+  entityLabel    String
+  action         WorkspaceAuditAction
+  actorId        String?
+  actorLabel     String?
+  reason         String?                    @db.Text
+  previousState  Json
+  resultingState Json
+  metadata       Json?
+  createdAt      DateTime                   @default(now())
+
+  @@index([entityType, entityId, createdAt])
+  @@index([actorId])
+}
+
+enum WorkspaceAuditEntityType {
+  PROJECT
+  ACTIVITY
+}
+
+enum WorkspaceAuditAction {
+  WORKSPACES_INITIALIZED
+  WORKSPACE_ADDED
+  WORKSPACE_REMOVED
+  IMPLEMENTATION_SUBDEPARTMENT_CHANGED
+  BUSINESS_DEPARTMENT_CHANGED
+  BUSINESS_SUBDEPARTMENT_CHANGED
+  MIGRATION_RECONCILIATION
+}
+
+// ─── Global lifecycle configuration (Projects & Activities) ─────────────────
+// Organization-wide, one row per status/priority — the ONLY runtime source
+// for Project/Activity status display, terminal flags, progress percentages
+// and priority order (the per-Department Activity*/ProjectStatusConfig tables
+// are kept as read-only historical reference). Tickets keep their own
+// Department-scoped configuration, unchanged.
+model GlobalActivityStatusConfig {
+  id              String         @id @default(cuid())
+  status          ActivityStatus @unique
+  label           String
+  color           String         @default("#94a3b8")
+  sortOrder       Int            @default(0)
+  isEnabled       Boolean        @default(true)
+  isTerminal      Boolean
+  progressPercent Int            @default(0)
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+}
+
+model GlobalActivityPriorityConfig {
+  id        String           @id @default(cuid())
+  priority  ActivityPriority @unique
+  sortOrder Int
+  isEnabled Boolean          @default(true)
+  createdAt DateTime         @default(now())
+  updatedAt DateTime         @updatedAt
+}
+
+model GlobalProjectStatusConfig {
+  id         String        @id @default(cuid())
+  status     ProjectStatus @unique
+  isTerminal Boolean
+  createdAt  DateTime      @default(now())
+  updatedAt  DateTime      @updatedAt
 }

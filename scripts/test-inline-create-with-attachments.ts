@@ -31,6 +31,7 @@
  *
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-inline-create-with-attachments.ts
  */
+import { withImplementedBy } from "./workspace-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
 (globalThis as any).React = React;
@@ -163,8 +164,8 @@ async function main() {
       CreateTicketForm: (await import("@/components/tickets/ticket-form")).CreateTicketForm,
       TicketActions: (await import("@/components/tickets/ticket-actions")).TicketActions,
       TicketDetailClient: (await import("@/components/tickets/ticket-detail-client")).TicketDetailClient,
-      projectsPOST: (await import("@/app/api/projects/route")).POST,
-      activitiesPOST: (await import("@/app/api/activities/route")).POST,
+      projectsPOST: withImplementedBy("project", (await import("@/app/api/projects/route")).POST),
+      activitiesPOST: withImplementedBy("activity", (await import("@/app/api/activities/route")).POST),
       projectAttachPOST: (await import("@/app/api/projects/[id]/attachments/route")).POST,
       activityAttachPOST: (await import("@/app/api/activities/[id]/attachments/route")).POST,
     };

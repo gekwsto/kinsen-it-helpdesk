@@ -21,6 +21,7 @@
  * Project/Activity is indistinguishable from a nonexistent one (404) and can
  * never be edited through a crafted route.
  */
+import { canEditActivity, canEditProjectFields, canViewActivity, canViewProjectByDepartment, getActivityWorkspaceIds, getProjectWorkspaceIds } from "@/lib/services/workspace-authorization-service";
 import { prisma } from "@/lib/prisma";
 import type { Role } from "@prisma/client";
 import { hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
@@ -69,9 +70,13 @@ async function loadEntity(type: RelatedLinkEntityType, id: string): Promise<{ id
     : prisma.projectActivity.findUnique({ where: { id }, select: { id: true, departmentId: true } });
 }
 
-async function authorize(actor: RelatedLinksActor, type: RelatedLinkEntityType, entity: { departmentId: string | null }, level: "view" | "modify"): Promise<boolean> {
+async function authorize(actor: RelatedLinksActor, type: RelatedLinkEntityType, entity: { id: string; departmentId: string | null }, level: "view" | "modify"): Promise<boolean> {
   const cfg = ENTITY_CONFIG[type];
-  return hasEffectiveEntityPermission(actor.id, actor.role, actor.customRoleId, entity.departmentId, level === "view" ? cfg.viewKey : cfg.editKey);
+  // Multi-Workspace matrix: view = B or any own Workspace; modify = project.edit@B (shared field) for Projects, activity.edit in B or any own Workspace for Activities.
+  const a = { userId: actor.id, role: actor.role, customRoleId: actor.customRoleId };
+  const ref = { id: entity.id, departmentId: entity.departmentId, workspaceIds: type === "project" ? await getProjectWorkspaceIds(entity.id) : await getActivityWorkspaceIds(entity.id) };
+  if (type === "project") return level === "view" ? canViewProjectByDepartment(a, ref) : canEditProjectFields(a, ref);
+  return level === "view" ? canViewActivity(a, ref) : canEditActivity(a, ref);
 }
 
 /** View + modify permission for the server-rendered Project page, which needs both without a client round trip. Null if the entity doesn't exist. */
