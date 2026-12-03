@@ -254,13 +254,32 @@ set -e
 [ "$DUMP_RC" -eq 0 ] || bad_backup "pg_dump failed (exit $DUMP_RC) — incomplete backup file deleted"
 chmod 600 "$BACKUP_FILE"
 [ -s "$BACKUP_FILE" ] && [ "$(head -c 5 "$BACKUP_FILE")" = "PGDMP" ] || bad_backup "backup file is empty or not a pg_dump custom-format archive — deleted"
-TOC="$($DOCKER exec -i "$DB_CONTAINER" pg_restore --list < "$BACKUP_FILE" 2>&1)" || bad_backup "pg_restore --list cannot read the backup — deleted"
-for t in '"Project"' '"ProjectRequest"' '"ProjectImplementationWorkspace"' '"User"' '"Department"'; do
-  printf '%s\n' "$TOC" | grep -q "TABLE DATA public $t" || bad_backup "backup does not contain table data for $t — deleted"
+# (a) Table of contents. A pg_restore --list entry is
+#       <dumpId>; <tableoid> <oid> TABLE DATA <schema> <table> <owner>
+#     e.g. "4736; 0 16607 TABLE DATA public Project kinsen_user" (PostgreSQL 16:
+#     names unquoted). Schema and table are compared as WHOLE fields (a quoted
+#     form is tolerated), so "ProjectRequest" can never satisfy "Project".
+TOC="$($DOCKER exec -i "$DB_CONTAINER" pg_restore --list < "$BACKUP_FILE" 2> >(redact >&2))" || bad_backup "pg_restore --list cannot read the backup — deleted"
+toc_has_table_data() {
+  printf '%s\n' "$TOC" | awk -v want_schema="$1" -v want_table="$2" '
+    /^[[:space:]]*;/ { next }
+    NF >= 8 && $1 ~ /^[0-9]+;$/ && $4 == "TABLE" && $5 == "DATA" {
+      sc = $6; tb = $7; gsub(/^"|"$/, "", sc); gsub(/^"|"$/, "", tb)
+      if (sc == want_schema && tb == want_table) found = 1
+    }
+    END { exit found ? 0 : 1 }'
+}
+for t in Project ProjectRequest ProjectImplementationWorkspace User Department; do
+  toc_has_table_data public "$t" || bad_backup "backup does not contain table data for public.\"$t\" — deleted"
 done
+# (b) Full archive readability: pg_restore reads EVERY entry, table data
+#     included, and writes the SQL to /dev/null — no database connection, no
+#     restore. A truncated or corrupt archive fails here.
+$DOCKER exec -i "$DB_CONTAINER" pg_restore --file=/dev/null < "$BACKUP_FILE" > /dev/null 2> >(redact >&2) \
+  || bad_backup "pg_restore cannot read the complete backup archive (truncated or corrupt) — deleted"
 BACKUP_SHA="$(sha256sum "$BACKUP_FILE" | cut -d' ' -f1)"
 echo "$BACKUP_SHA  $(basename "$BACKUP_FILE")" > "$OUT/backup-$TS.sha256"
-echo "OK: backup $BACKUP_FILE ($(wc -c < "$BACKUP_FILE") bytes, sha256 $BACKUP_SHA) — verified with pg_restore --list"
+echo "OK: backup $BACKUP_FILE ($(wc -c < "$BACKUP_FILE") bytes, sha256 $BACKUP_SHA) — table data for all 5 required tables present (pg_restore --list), complete archive readable (pg_restore --file=/dev/null)"
 
 PHASE="import"
 step "10. IMPORT (importer re-validates every gate and the fingerprint immediately before writing)"

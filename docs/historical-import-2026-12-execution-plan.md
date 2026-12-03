@@ -239,8 +239,14 @@ EXECUTE does the following, in order. Any failure before step 4 writes nothing.
    - checks free disk space;
    - `pg_dump -Fc` inside `kinsen-helpdesk-db`;
    - checks the `PGDMP` header;
-   - `pg_restore --list` must contain the Project / ProjectRequest /
-     Workspace / User / Department table data;
+   - `pg_restore --list` must contain a `TABLE DATA public <table>` entry for
+     each of `Project`, `ProjectRequest`, `ProjectImplementationWorkspace`,
+     `User` and `Department`. Schema and table name are matched as whole
+     fields, as PostgreSQL 16 prints them (unquoted), so `ProjectRequest`
+     never satisfies `Project`;
+   - `pg_restore --file=/dev/null` must read the complete archive, table data
+     included, without connecting to any database. A truncated archive passes
+     `--list` but fails here;
    - records the sha256.
 
    A failed backup is deleted, and nothing is imported.

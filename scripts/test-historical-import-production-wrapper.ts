@@ -3,8 +3,11 @@
  * production-import-server.sh) — control-flow verification on a developer
  * machine. A fake `docker` (written to a temp dir) emulates the containers,
  * but runs the REAL importer bundle from the package against the LOCAL
- * database with SYNTHETIC data; pg_dump / pg_restore are emulated (no local
- * PostgreSQL client). `flock` is a real advisory lock (fcntl on the inherited
+ * database with SYNTHETIC data. Backups use the REAL PostgreSQL client binaries
+ * (pg_dump / pg_restore from /Library/PostgreSQL/18/bin, against the local
+ * dev database, read-only, selected tables) when available; TOC-format edge
+ * cases replay the exact PostgreSQL 16 `pg_restore --list` output observed in
+ * production. `flock` is a real advisory lock (fcntl on the inherited
  * fd); `shred` is a shim. Nothing here touches production.
  *
  * Usage: node --env-file=.env --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-historical-import-production-wrapper.ts
@@ -59,13 +62,27 @@ if a[0] == "exec":
     if rest[0] == "-i": rest = rest[1:]
     cmd = rest[1:]
     if cmd[0] == "sh" and "pg_database_size" in cmd[2]: print("123456"); sys.exit(0)
+    PGBIN = os.environ.get("FAKE_PG_BIN")
     if cmd[0] == "sh" and "pg_dump" in cmd[2]:
         if os.environ.get("FAKE_PG_DUMP_FAIL"): sys.stderr.write("pg_dump: error: connection to server failed\n"); sys.exit(1)
+        if PGBIN:  # REAL pg_dump (custom format) of the selected tables of the local dev database
+            r = subprocess.run([PGBIN + "/pg_dump", "-Fc", "--dbname=" + os.environ["FAKE_PG_DUMP_URL"]] + json.loads(os.environ.get("FAKE_PG_DUMP_ARGS", "[]")), stdout=subprocess.PIPE)
+            if r.returncode: sys.exit(r.returncode)
+            out = r.stdout
+            if os.environ.get("FAKE_TRUNCATE"): out = out[: int(len(out) * float(os.environ["FAKE_TRUNCATE"]))]
+            sys.stdout.buffer.write(out); sys.exit(0)
         sys.stdout.buffer.write(b"PGDMP" + os.urandom(64)); sys.exit(0)
     if cmd[0] == "pg_restore":
+        listing = "--list" in cmd
+        if listing and os.environ.get("FAKE_RESTORE_LIST_FAIL"): sys.stdin.buffer.read(); sys.stderr.write("pg_restore: error: could not read from input file\n"); sys.exit(1)
+        if not listing and os.environ.get("FAKE_RESTORE_READ_FAIL"): sys.stdin.buffer.read(); sys.stderr.write("pg_restore: error: could not read from input file: end of file\n"); sys.exit(1)
+        if listing and os.environ.get("FAKE_TOC_FILE"): sys.stdin.buffer.read(); sys.stdout.write(open(os.environ["FAKE_TOC_FILE"]).read()); sys.exit(0)
+        if PGBIN:  # REAL pg_restore (stdin passed through; --list or --file=/dev/null, never a database)
+            sys.exit(subprocess.run([PGBIN + "/pg_restore"] + cmd[1:]).returncode)
         data = sys.stdin.buffer.read()
         if not data.startswith(b"PGDMP"): sys.stderr.write("pg_restore: error: input file does not appear to be a valid archive\n"); sys.exit(1)
-        for t in ["Department", "Project", "ProjectImplementationWorkspace", "ProjectRequest", "User"]: print('3%d; 0 1 TABLE DATA public "%s" postgres' % (len(t), t))
+        if listing:  # PostgreSQL 16 format, as observed in production
+            for i, t in enumerate(["Department", "Project", "ProjectImplementationWorkspace", "ProjectRequest", "User"]): print("47%02d; 0 16%03d TABLE DATA public %s kinsen_user" % (i, i, t))
         sys.exit(0)
     sys.exit(97)
 if a[0] == "run":
@@ -291,22 +308,56 @@ async function main() {
     await fs.rm(path.join(state, "running_kinsen-hi-import"), { force: true });
     check("A container named kinsen-hi-import already exists → abort, and that foreign container is NOT stopped", w.code !== 0 && /already exists — another import may be running/.test(w.out) && foreignStillRunning);
 
+    // ═══ Backup verification (TOC + full readability) ═══
+    console.log("\n=== Backup verification — rejected before any import ===\n");
+    const REAL_PG = "/Library/PostgreSQL/18/bin";
+    const hasRealPg = await fs.stat(path.join(REAL_PG, "pg_restore")).then(() => true).catch(() => false);
+    const dumpUrl = (() => { const u = new URL(localUrl); u.search = ""; return u.toString(); })();
+    const ALL5 = ["Project", "ProjectRequest", "ProjectImplementationWorkspace", "User", "Department"];
+    const realPg = (tables: string[] = ALL5, extra: Record<string, string> = {}): Record<string, string> =>
+      hasRealPg ? { FAKE_PG_BIN: REAL_PG, FAKE_PG_DUMP_URL: dumpUrl, FAKE_PG_DUMP_ARGS: JSON.stringify(tables.flatMap((t) => ["-t", `public."${t}"`])), ...extra } : extra;
+    if (!hasRealPg) console.log("  ! LIMITATION: no local PostgreSQL client binaries — real-archive scenarios are skipped");
+    const PG16 = ["4721; 0 16485 TABLE DATA public Department kinsen_user", "4736; 0 16607 TABLE DATA public Project kinsen_user", "4809; 0 35077 TABLE DATA public ProjectImplementationWorkspace kinsen_user", "4781; 0 27286 TABLE DATA public ProjectRequest kinsen_user", "4723; 0 16501 TABLE DATA public User kinsen_user"];
+    const tocFile = async (name: string, lines: string[]) => { const f = path.join(tmp, `toc-${name}.txt`); await fs.writeFile(f, `;\n; Archive created at 2026-12-03\n;\n${lines.join("\n")}\n`); return f; };
+    const backupRejected = async (label: string, extra: Record<string, string>, expect: RegExp) => {
+      const x = wrap(["kinsen_helpdesk", "execute", FP], extra);
+      const left = await fs.readdir(path.join(W, "backup")).catch(() => [] as string[]);
+      check(label, x.code !== 0 && expect.test(x.out) && /during backup .*NOTHING was imported/.test(x.out) && !/== 10\. IMPORT/.test(x.out) && (await batchInDb()) === 0 && left.length === 0, x.out.slice(-400));
+    };
+    check("Old matcher (quoted names) fails on the real PostgreSQL 16 TOC — the production root cause", PG16.every((l) => !l.includes('TABLE DATA public "')));
+    if (hasRealPg) {
+      const f = path.join(tmp, "real.dump");
+      const d = spawnSync(path.join(REAL_PG, "pg_dump"), ["-Fc", `--dbname=${dumpUrl}`, "-f", f, ...ALL5.flatMap((t) => ["-t", `public."${t}"`])], { encoding: "utf8" });
+      const list = spawnSync(path.join(REAL_PG, "pg_restore"), ["--list", f], { encoding: "utf8" }).stdout;
+      const ver = spawnSync(path.join(REAL_PG, "pg_restore"), ["--version"], { encoding: "utf8" }).stdout.trim();
+      check(`Real archive (${ver}): TOC lists all 5 tables in the same UNQUOTED format as PostgreSQL 16`, d.status === 0 && ALL5.every((t) => new RegExp(`^\\d+; \\d+ \\d+ TABLE DATA public ${t} \\S+$`, "m").test(list)) && !/TABLE DATA public "/.test(list), (d.stderr + list).slice(0, 300));
+      await backupRejected("REAL archive WITHOUT Project (ProjectRequest + ProjectImplementationWorkspace present — prefix collision) → rejected", realPg(ALL5.filter((t) => t !== "Project")), /table data for public\."Project"/);
+      await backupRejected("REAL archive truncated to 60% → rejected (TOC intact, full read fails)", realPg(ALL5, { FAKE_TRUNCATE: "0.6" }), /cannot read the complete backup archive|pg_restore --list cannot read/);
+      await backupRejected("REAL archive missing User → rejected", realPg(ALL5.filter((t) => t !== "User")), /table data for public\."User"/);
+    }
+    await backupRejected("PG16 TOC with Project only in another schema (audit) → rejected", { FAKE_TOC_FILE: await tocFile("schema", PG16.map((l) => l.replace("public Project kinsen", "audit Project kinsen"))) }, /table data for public\."Project"/);
+    await backupRejected("PG16 TOC without Project but with ProjectRequest / ProjectImplementationWorkspace → rejected (no prefix match)", { FAKE_TOC_FILE: await tocFile("prefix", PG16.filter((l) => !/ Project kinsen/.test(l))) }, /table data for public\."Project"/);
+    await backupRejected("PG16 TOC missing Department → rejected", { FAKE_TOC_FILE: await tocFile("dept", PG16.filter((l) => !/ Department /.test(l))) }, /table data for public\."Department"/);
+    await backupRejected("PG16 TOC with Project only as a commented-out entry → rejected", { FAKE_TOC_FILE: await tocFile("comment", PG16.map((l) => (/ Project kinsen/.test(l) ? `;${l}` : l))) }, /table data for public\."Project"/);
+    await backupRejected("pg_restore --list fails → rejected", { FAKE_RESTORE_LIST_FAIL: "1" }, /pg_restore --list cannot read/);
+    await backupRejected("TOC complete but full archive read fails (pg_restore --file=/dev/null) → rejected", { FAKE_TOC_FILE: await tocFile("ok", PG16), FAKE_RESTORE_READ_FAIL: "1" }, /cannot read the complete backup archive/);
+
     // ═══ EXECUTE with a row failure → recovery ═══
     console.log("\n=== EXECUTE — row failure, then recovery ===\n");
     await prisma.$executeRawUnsafe(`CREATE OR REPLACE FUNCTION hiw_fail_${RUN_ID}() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'injected failure'; END $f$`);
     await prisma.$executeRawUnsafe(`CREATE TRIGGER hiw_fail_${RUN_ID} BEFORE INSERT ON "ProjectRequest" FOR EACH ROW WHEN (NEW.title = '${T} Row 10') EXECUTE FUNCTION hiw_fail_${RUN_ID}()`);
-    w = wrap(["kinsen_helpdesk", "execute", FP]);
+    w = wrap(["kinsen_helpdesk", "execute", FP], realPg());
     await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS hiw_fail_${RUN_ID} ON "ProjectRequest"`);
     await prisma.$executeRawUnsafe(`DROP FUNCTION IF EXISTS hiw_fail_${RUN_ID}()`);
     const partial = await batchInDb();
     const backups = await fs.readdir(path.join(W, "backup")).catch(() => [] as string[]);
-    check("Verified backup taken before writing (custom-format, pg_restore --list)", backups.length === 1 && /OK: backup .* verified with pg_restore --list/.test(w.out), backups.join());
+    check(`Verified backup taken before writing (${hasRealPg ? "REAL pg_dump archive; " : ""}TOC + complete-archive read)`, backups.length === 1 && /OK: backup .* table data for all 5 required tables present .*complete archive readable/.test(w.out), backups.join() + w.out.slice(-300));
     check("Row 10 fails → wrapper fails closed with RECOVERY instructions naming the fingerprint and the backup", w.code !== 0 && /a row failed \(exit 4\)/.test(w.out) && /RECOVERY/.test(w.out) && w.out.includes(`execute ${FP}`) && w.out.includes(backups[0] ?? "#"), w.out.slice(-900));
     check("Partial state: rows before row 10 committed (6), row 10 nothing", partial === 6 && (await prisma.projectRequest.count({ where: { title: `${T} Row 10` } })) === 0, String(partial));
     w = wrap(["kinsen_helpdesk", "plan"]);
     const plan2 = JSON.parse(await fs.readFile(path.join(W, "out/plan.json"), "utf8"));
     check("Recovery PLAN: same fingerprint; ALREADY_IMPORTED 6 + READY 4 = approved 10", w.code === 0 && plan2.planFingerprint === FP && plan2.totals.ALREADY_IMPORTED === 6 && plan2.totals.READY === 4 && plan2.totals.batch === 10, JSON.stringify(plan2.totals));
-    w = wrap(["kinsen_helpdesk", "execute", FP], { IMPORTED_BY_EMAIL: admin.email });
+    w = wrap(["kinsen_helpdesk", "execute", FP], { IMPORTED_BY_EMAIL: admin.email, ...realPg() });
     check("Recovery EXECUTE: new backup, imports only the 4 remaining, IMPORT COMPLETE AND VERIFIED", w.code === 0 && /IMPORT COMPLETE AND VERIFIED/.test(w.out) && /Created 4, already existed 6; batch records in database 10\/10/.test(w.out) && (await fs.readdir(path.join(W, "backup"))).length === 2, w.out.slice(-600));
     check("Batch complete exactly once (10 requests, 10 projects)", (await batchInDb()) === 10 && (await prisma.project.count({ where: { projectRequest: { externalSourceId: { in: batchIds } } } })) === 10);
     w = wrap(["kinsen_helpdesk", "execute", FP]);
