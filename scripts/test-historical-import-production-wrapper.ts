@@ -149,8 +149,9 @@ async function main() {
     const sha = crypto.createHash("sha256").update(await fs.readFile(xlsx)).digest("hex");
     const manifest = path.join(tmp, "manifest.json");
     await fs.copyFile(path.join(REPO, "scripts/historical-import/manifests/project-list-2026-11-23.json"), manifest);
+    const baseEntries = JSON.parse(await fs.readFile(manifest, "utf8")).entries.length; // committed manifest size (grows with each approved batch)
     let r = spawnSync(process.execPath, ["--import", "tsx", "scripts/historical-import/generate-manifest.ts", `--source=${xlsx}`, `--manifest=${manifest}`, "--approve-new", "--exclude-rows=5,6"], { cwd: REPO, encoding: "utf8" });
-    batchIds = JSON.parse(await fs.readFile(manifest, "utf8")).entries.slice(20).map((e: any) => e.externalSourceId);
+    batchIds = JSON.parse(await fs.readFile(manifest, "utf8")).entries.slice(baseEntries).map((e: any) => e.externalSourceId);
     check("Synthetic manifest: 10 batch ids, skipped rows excluded", r.status === 0 && batchIds.length === 10, r.stderr);
     const batchInDb = () => prisma.projectRequest.count({ where: { externalSourceId: { in: batchIds } } });
 
@@ -164,15 +165,61 @@ async function main() {
     const localPw = (() => { try { return decodeURIComponent(new URL(localUrl).password); } catch { return ""; } })();
 
     // ═══ Package ═══
+    // The package script only builds from COMMITTED sources. A throwaway local
+    // clone gets the current working tree committed (never pushed; .env and
+    // build output excluded), so packaging is exercised exactly as in production.
+    console.log("\n=== Package provenance (throwaway clone) ===\n");
+    const clone = path.join(tmp, "clone");
+    const sh = (cmd: string, cwd = clone) => spawnSync("sh", ["-c", cmd], { cwd, encoding: "utf8" });
+    const git = (cmd: string) => sh(`git -c user.name=hi-test -c user.email=hi-test@invalid -c commit.gpgsign=false ${cmd}`);
+    spawnSync("git", ["clone", "-q", REPO, clone], { encoding: "utf8" });
+    sh(`rsync -a --exclude .git --exclude node_modules --exclude .next --exclude '.env*' "${REPO}/" "${clone}/"`, tmp);
+    git("add -A"); git("commit -qm 'test: working tree snapshot'");
+    await fs.symlink(path.join(REPO, "node_modules"), path.join(clone, "node_modules"));
+    const cloneHead = git("rev-parse HEAD").stdout.trim();
+    const pkgScript = path.join(clone, "scripts/historical-import/production-import-package.sh");
+    const pkgArgs = ["--skip-existing-rows=6", "--skip-no-owner-rows=5", "--expected-count=10"];
+    let n = 0;
+    const build = (extra: string[] = [], withManifest = true) => { const out = path.join(tmp, `pkg-${++n}`); const x = spawnSync("bash", [pkgScript, xlsx, sha, out, ...pkgArgs, ...(withManifest ? [`--manifest=${manifest}`, "--allow-uncommitted-manifest"] : []), ...extra], { cwd: clone, encoding: "utf8" }); return { code: x.status, out: x.stdout + x.stderr, dir: out }; };
+    const refused = async (label: string, mutate: string, expect: RegExp, undo: string) => {
+      sh(mutate);
+      const x = build();
+      sh(undo);
+      check(label, x.code !== 0 && expect.test(x.out) && !(await fs.stat(`${x.dir}.tgz`).then(() => true).catch(() => false)), x.out.slice(-300));
+    };
+    await refused("Modified TRANSITIVE bundled source (import service) → refused, names the file", `echo '// x' >> lib/services/project-request-historical-import-service.ts`, /modified:lib\/services\/project-request-historical-import-service\.ts/, "git checkout -q -- .");
+    await refused("Staged (not committed) change to a bundled source → refused", `echo '// x' >> lib/date-only.ts && git add lib/date-only.ts`, /modified:lib\/date-only\.ts/, "git reset -q --hard");
+    sh(`printf 'export const HI_EXTRA = 1;\n' > scripts/historical-import/hi-extra.ts && printf 'import { HI_EXTRA } from "./hi-extra";\nvoid HI_EXTRA;\n' >> scripts/historical-import/project-list-mapping.ts`);
+    git("commit -qam 'test: import an untracked helper'");
+    let x = build();
+    check("UNTRACKED bundled dependency (imported by a committed file) → refused", x.code !== 0 && /untracked:scripts\/historical-import\/hi-extra\.ts/.test(x.out), x.out.slice(-300));
+    git("reset -q --hard HEAD~1"); sh("rm -f scripts/historical-import/hi-extra.ts");
+    await refused("Modified server script → refused", `echo '# x' >> scripts/historical-import/production-import-server.sh`, /modified:scripts\/historical-import\/production-import-server\.sh/, "git checkout -q -- .");
+    await refused("Modified package script → refused", `echo '# x' >> scripts/historical-import/production-import-package.sh`, /modified:scripts\/historical-import\/production-import-package\.sh/, "git checkout -q -- .");
+    await refused("Modified tsconfig.json (affects bundling) → refused", `printf '\\n' >> tsconfig.json`, /modified:tsconfig\.json/, "git checkout -q -- .");
+    sh(`printf ' ' >> scripts/historical-import/manifests/project-list-2026-11-23.json`);
+    x = build([], false);
+    sh("git checkout -q -- .");
+    check("Committed-manifest requirement preserved (uncommitted manifest → refused)", x.code !== 0 && /manifest has uncommitted changes/.test(x.out), x.out.slice(-300));
+    check("Clone is clean again after the refusal scenarios", git("status --porcelain").stdout.trim() === "");
+
     console.log("\n=== Package (Mac side) ===\n");
     const pkg = path.join(tmp, "kinsen-hi-import-test");
-    const pkgArgs = ["--skip-existing-rows=6", "--skip-no-owner-rows=5", "--expected-count=10"];
-    r = spawnSync("bash", ["scripts/historical-import/production-import-package.sh", xlsx, sha, path.join(tmp, "pkg-committed"), ...pkgArgs], { cwd: REPO, encoding: "utf8" });
-    check("Packaging with the committed manifest fails closed when it does not cover the batch (offline manifest check)", r.status !== 0 && /MANIFEST CHECK FAILED|manifest does not match/.test(r.stdout + r.stderr), (r.stdout + r.stderr).slice(-300));
-    r = spawnSync("bash", ["scripts/historical-import/production-import-package.sh", xlsx, sha, pkg, ...pkgArgs, `--manifest=${manifest}`], { cwd: REPO, encoding: "utf8" });
-    check("A manifest override without --allow-uncommitted-manifest is refused", r.status !== 0 && /requires --allow-uncommitted-manifest/.test(r.stderr));
-    r = spawnSync("bash", ["scripts/historical-import/production-import-package.sh", xlsx, sha, pkg, ...pkgArgs, `--manifest=${manifest}`, "--allow-uncommitted-manifest"], { cwd: REPO, encoding: "utf8" });
-    check("Test package builds (manifest check passed, bundle dependencies allowed)", r.status === 0 && /MANIFEST CHECK PASSED: 10 batch rows/.test(r.stdout), (r.stdout + r.stderr).slice(-400));
+    let r2 = spawnSync("bash", [pkgScript, xlsx, sha, path.join(tmp, "pkg-committed"), ...pkgArgs], { cwd: clone, encoding: "utf8" });
+    check("Packaging with the committed manifest fails closed when it does not cover the batch (offline manifest check)", r2.status !== 0 && /MANIFEST CHECK FAILED|manifest does not match/.test(r2.stdout + r2.stderr), (r2.stdout + r2.stderr).slice(-300));
+    r2 = spawnSync("bash", [pkgScript, xlsx, sha, pkg, ...pkgArgs, `--manifest=${manifest}`], { cwd: clone, encoding: "utf8" });
+    check("A manifest override without --allow-uncommitted-manifest is refused", r2.status !== 0 && /requires --allow-uncommitted-manifest/.test(r2.stderr));
+    r2 = spawnSync("bash", [pkgScript, xlsx, sha, pkg, ...pkgArgs, `--manifest=${manifest}`, "--allow-uncommitted-manifest"], { cwd: clone, encoding: "utf8" });
+    check("Clean committed tree → package builds (sources == HEAD, reproducible, manifest check passed)", r2.status === 0 && /MANIFEST CHECK PASSED: 10 batch rows/.test(r2.stdout) && /bundle reproducible from HEAD/.test(r2.stdout), (r2.stdout + r2.stderr).slice(-400));
+    check("Package records the importer source commit (= clone HEAD)", (await fs.readFile(path.join(pkg, "in/source-commit.txt"), "utf8")).trim() === cloneHead);
+    const srcList = (await fs.readFile(path.join(pkg, "in/bundle-sources.txt"), "utf8")).trim().split("\n").map((l) => l.split(/\s+/));
+    check("bundle-sources.txt lists every bundled repository source with its HEAD blob (incl. mapping + import service)", srcList.length >= 8 && srcList.every(([blob, f]) => git(`rev-parse HEAD:${f}`).stdout.trim() === blob) && ["scripts/historical-import/project-list-mapping.ts", "lib/services/project-request-historical-import-service.ts"].every((f) => srcList.some(([, g]) => g === f)), String(srcList.length));
+    const sums = await fs.readFile(path.join(pkg, "SHA256SUMS"), "utf8");
+    check("source-commit.txt and bundle-sources.txt are covered by SHA256SUMS", / in\/source-commit\.txt$/m.test(sums) && / in\/bundle-sources\.txt$/m.test(sums));
+    const headDir = path.join(tmp, "head-export"); await fs.mkdir(headDir);
+    sh(`git -C "${clone}" archive ${cloneHead} | tar -x -C "${headDir}" && ln -s "${REPO}/node_modules" "${headDir}/node_modules" && npx --no-install esbuild scripts/historical-import/project-list-import.ts --bundle --platform=node --target=node22 --format=cjs --tsconfig=tsconfig.json --external:@prisma/client --external:.prisma/client --external:exceljs --log-level=warning --outfile="${tmp}/independent.cjs"`, headDir);
+    check("Independent rebuild from the recorded commit is byte-identical to the packaged bundle", Buffer.compare(await fs.readFile(path.join(tmp, "independent.cjs")), await fs.readFile(path.join(pkg, "tool/project-list-import.cjs"))) === 0);
+    r = { status: r2.status, stdout: r2.stdout, stderr: r2.stderr } as any;
     const tv = spawnSync("tar", ["-tvzf", `${pkg}.tgz`], { encoding: "utf8" }).stdout.trim().split("\n");
     check("Archive records owner 0:0 for every entry (no macOS uid 501)", tv.length > 5 && tv.every((l) => { const c = l.split(/\s+/); return c[2] === "0" && c[3] === "0"; }), tv.slice(0, 3).join(" | "));
     const srv = path.join(tmp, "server"); await fs.mkdir(srv);
@@ -189,7 +236,7 @@ async function main() {
       const srvScript = path.join(W, "production-import-server.sh");
       const s = await fs.readFile(srvScript, "utf8");
       await fs.writeFile(srvScript, s.replace('--expected-count="$EXPECTED_COUNT" "$@"', `--expected-count="$EXPECTED_COUNT" --acknowledge-nonhistorical-without-department=${legacy} "$@"`));
-      spawnSync("sh", ["-c", "sha256sum production-dry-run-server.sh >/dev/null 2>&1; shasum -a 256 production-import-server.sh tool/project-list-import.cjs in/ProjectList.xlsx in/manifest.json in/batch.env in/manifest-origin.txt in/expected-migrations.txt > SHA256SUMS"], { cwd: W });
+      spawnSync("sh", ["-c", "awk '{print $2}' SHA256SUMS | xargs shasum -a 256 > SHA256SUMS.new && mv SHA256SUMS.new SHA256SUMS"], { cwd: W });
     }
     const wrap = (args: string[], extra: Record<string, string> = {}) => {
       const x = spawnSync("bash", [path.join(W, "production-import-server.sh"), ...args], { cwd: W, env: env(extra), encoding: "utf8" });

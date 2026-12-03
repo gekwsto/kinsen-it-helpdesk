@@ -100,7 +100,9 @@ async function main() {
     console.log("\n=== 1. Manifest identity — Ticket ID removed, ids preserved, repeated runs stable ===\n");
 
     const manifestBefore = await loadManifest(REAL_MANIFEST);
-    check("The committed manifest has exactly 20 entries (the first production import batch)", manifestBefore.entries.length === 20);
+    // The committed manifest grows with each approved batch; first-batch entries are the ones without a
+    // per-entry sourceFile tag (generate-manifest.ts only tags entries added to an existing manifest).
+    check("The committed manifest still holds exactly 20 first-batch entries (untagged)", manifestBefore.entries.filter((e: any) => !e.sourceFile).length === 20);
     check(
       "No stored naturalKey has a ticketId field — removed entirely from recognition logic",
       manifestBefore.entries.every((e) => !("ticketId" in (e.naturalKey as any)))

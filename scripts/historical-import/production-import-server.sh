@@ -114,13 +114,15 @@ step "1. Package integrity"
 cd "$W"
 [ -f SHA256SUMS ] || die "SHA256SUMS missing"
 sha256sum --quiet -c SHA256SUMS || die "checksum mismatch — package altered"
-for f in tool/project-list-import.cjs in/ProjectList.xlsx in/manifest.json in/batch.env in/manifest-origin.txt; do [ -s "$f" ] || die "missing $f"; done
+for f in tool/project-list-import.cjs in/ProjectList.xlsx in/manifest.json in/batch.env in/manifest-origin.txt in/source-commit.txt in/bundle-sources.txt; do [ -s "$f" ] || die "missing $f"; done
+grep -qE '^[0-9a-f]{40}$' in/source-commit.txt || die "in/source-commit.txt is malformed"
+for f in in/source-commit.txt in/bundle-sources.txt; do grep -q " $f\$" SHA256SUMS || die "$f is not covered by SHA256SUMS"; done
 SKIP_EXISTING="$(sed -n 's/^SKIP_EXISTING_ROWS=\([0-9,]*\)$/\1/p' in/batch.env)"
 SKIP_NO_OWNER="$(sed -n 's/^SKIP_NO_OWNER_ROWS=\([0-9,]*\)$/\1/p' in/batch.env)"
 EXPECTED_COUNT="$(sed -n 's/^EXPECTED_COUNT=\([1-9][0-9]*\)$/\1/p' in/batch.env)"
 [ -n "$EXPECTED_COUNT" ] && [ "$(grep -c . in/batch.env)" -eq 3 ] || die "in/batch.env is malformed"
 if [ -n "${IMPORTED_BY_EMAIL:-}" ]; then [[ "$IMPORTED_BY_EMAIL" =~ ^[^[:space:]@\"\']+@[^[:space:]@\"\']+$ ]] || die "IMPORTED_BY_EMAIL is not an e-mail address"; fi
-echo "OK: package verified. Manifest: $(cat in/manifest-origin.txt)"
+echo "OK: package verified. Manifest: $(cat in/manifest-origin.txt). Importer source commit: $(cat in/source-commit.txt)"
 echo "Approved batch: $EXPECTED_COUNT rows; SKIPPED_EXISTING [$SKIP_EXISTING]; SKIPPED_NO_OWNER [$SKIP_NO_OWNER]; mode: $MODE"
 case "$(cat in/manifest-origin.txt)" in committed*) ;; *) [ "$MODE" = plan ] || [ "${HI_ALLOW_TEST_PACKAGE:-}" = 1 ] || die "this package does not contain the committed manifest — EXECUTE refused" ;; esac
 mkdir -p -m 700 "$OUT"

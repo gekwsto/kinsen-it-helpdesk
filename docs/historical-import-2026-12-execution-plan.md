@@ -108,30 +108,46 @@ uncommitted manifest.
 bash scripts/historical-import/production-import-package.sh \
   "$HOME/Downloads/ProjectList_ 03-12-2026 (11 01).xlsx" \
   e86afd51bc9f9979dfbf11ca4de23906558c37110ade980055c2006c1fcd9253 \
-  "$HOME/kinsen-hi-import-20261203" \
+  "$HOME/kinsen-hi-import-20261203-v2" \
   --skip-existing-rows=15,89 --skip-no-owner-rows=48,74,75,79,85 --expected-count=90
-scp -p "$HOME/kinsen-hi-import-20261203.tgz" <user>@<server>:~/
+scp -p "$HOME/kinsen-hi-import-20261203-v2.tgz" <user>@<server>:~/
 ```
 
 Write down the printed `Archive sha256`.
+
+**Source provenance (enforced by the package script):**
+- The importer bundle is built from a `git archive` export of `HEAD`.
+- Packaging is refused if any of these is modified, staged or untracked
+  relative to `HEAD`:
+  - any repository source esbuild bundles (the full transitive set, from its
+    metafile);
+  - the package and server scripts;
+  - `check-manifest.ts`;
+  - `tsconfig.json`, `package.json` or `package-lock.json`.
+- The working-tree build must be byte-identical to the HEAD build.
+- The package records the commit (`in/source-commit.txt`) and every bundled
+  source's git blob (`in/bundle-sources.txt`), both covered by `SHA256SUMS`.
+  The server prints the commit at step 1.
+- The earlier package `kinsen-hi-import-20261203(.tgz)` is superseded
+  (plan fingerprint `a3dd6973…`) and must not be used.
 
 ## Phase 4: verify and extract (Ubuntu)
 
 ```bash
 bash -c 'set -euo pipefail; umask 077; cd ~
-  echo "<ARCHIVE_SHA256>  kinsen-hi-import-20261203.tgz" | sha256sum -c -
-  [ ! -e kinsen-hi-import-20261203 ] || { echo "ABORT: already extracted"; exit 1; }
-  tar --no-same-owner --no-same-permissions -xzf kinsen-hi-import-20261203.tgz
-  [ "$(find kinsen-hi-import-20261203 ! -user "$(id -u)" | wc -l)" -eq 0 ] || { echo "ABORT: ownership"; exit 1; }
+  echo "<ARCHIVE_SHA256>  kinsen-hi-import-20261203-v2.tgz" | sha256sum -c -
+  [ ! -e kinsen-hi-import-20261203-v2 ] || { echo "ABORT: already extracted"; exit 1; }
+  tar --no-same-owner --no-same-permissions -xzf kinsen-hi-import-20261203-v2.tgz
+  [ "$(find kinsen-hi-import-20261203-v2 ! -user "$(id -u)" | wc -l)" -eq 0 ] || { echo "ABORT: ownership"; exit 1; }
   echo extracted'
 ```
 
 ## Phase 5: PLAN (Ubuntu, read-only, default mode)
 
 ```bash
-cd ~/kinsen-hi-import-20261203 && bash ./production-import-server.sh kinsen_helpdesk; echo "exit status: $?"
+cd ~/kinsen-hi-import-20261203-v2 && bash ./production-import-server.sh kinsen_helpdesk; echo "exit status: $?"
 # sudo variant:
-cd ~/kinsen-hi-import-20261203 && DOCKER="sudo docker" bash ./production-import-server.sh kinsen_helpdesk; echo "exit status: $?"
+cd ~/kinsen-hi-import-20261203-v2 && DOCKER="sudo docker" bash ./production-import-server.sh kinsen_helpdesk; echo "exit status: $?"
 ```
 
 The wrapper checks, in order, failing closed:
@@ -155,22 +171,64 @@ Expected totals in `out/plan.json`:
 It prints `PLAN FINGERPRINT: <64 hex>`. Retrieve the plan for review:
 
 ```bash
-scp -p <user>@<server>:kinsen-hi-import-20261203/out/plan.json "$HOME/kinsen-hi-dryrun-reports/plan-20261203.json"
+scp -p <user>@<server>:kinsen-hi-import-20261203-v2/out/plan.json "$HOME/kinsen-hi-dryrun-reports/plan-20261203.json"
 ```
 
-**Approval = this fingerprint.** It covers:
-- the workbook hash;
-- both skip lists and the batch size;
-- every row's external id and complete payload fingerprint (owner, status
-  definition, department, workspaces, dates, durations, audiences,
-  responsible people).
+**Approval = this fingerprint.** The plan fingerprint is the SHA-256 of:
+- the workbook's SHA-256;
+- the approved batch size and both skip lists;
+- for every batch row, its Excel row number, external id and **payload
+  fingerprint**.
 
-Any change to the data, mapping or manifest produces a different fingerprint.
+The payload fingerprint is the existing service fingerprint
+(`computeImportPayloadFingerprint`) of exactly what will be written:
+- title;
+- the resolved ids of the owner, Department Belongs to, Implementation
+  Workspaces (or "explicitly none"), Audience Departments and Responsible
+  People;
+- the exact **status definition id AND the canonical status it maps to**;
+- the four dates;
+- the manual Expected Total Initial Days;
+- metadata (null).
+
+Actual Total Days is computed deterministically from the actual dates.
+
+**What changes the fingerprint.** Any change that alters what would be
+written:
+- a different resolution of any name (rename, deactivation, a new homonym);
+- a different status definition, or a remapped canonical status;
+- a changed workbook, manifest id, skip list or batch size.
+
+**What does not change it.** Changes that alter nothing written, such as:
+- a user's e-mail;
+- a status definition's colour or sort order;
+- which rows are already imported.
+
+A recovery run therefore uses the same fingerprint. Renaming a matched
+department, user or status label is NOT such a change: the name no longer
+resolves, and the plan fails its checks.
+
+The same fingerprint therefore always means the same records will be
+written.
+
+**Status changes during EXECUTE are blocked at three levels:**
+1. The pre-write re-check recomputes the fingerprint. A change since approval
+   stops the run with exit 2, nothing written.
+2. The service rejects a row whose definition no longer maps to the planned
+   status (`invalid_status_definition`).
+3. The database trigger re-reads the definition under `FOR SHARE` at INSERT:
+   - a remap in progress makes the INSERT wait, then fail
+     (`project_status_mismatch`), and the whole row rolls back;
+   - a remap attempted after the row is written waits for the commit, then
+     is rejected (`project_status_in_use`).
+
+Definitions already used by imported Projects cannot be remapped at all, so
+a recovery run cannot mix statuses.
 
 ## Phase 6: EXECUTE (Ubuntu, only after approval of the fingerprint)
 
 ```bash
-cd ~/kinsen-hi-import-20261203 && IMPORTED_BY_EMAIL=<active ADMIN e-mail> bash ./production-import-server.sh kinsen_helpdesk execute <APPROVED_FINGERPRINT>; echo "exit status: $?"
+cd ~/kinsen-hi-import-20261203-v2 && IMPORTED_BY_EMAIL=<active ADMIN e-mail> bash ./production-import-server.sh kinsen_helpdesk execute <APPROVED_FINGERPRINT>; echo "exit status: $?"
 ```
 
 EXECUTE does the following, in order. Any failure before step 4 writes nothing.
@@ -197,7 +255,7 @@ EXECUTE does the following, in order. Any failure before step 4 writes nothing.
    removed.
 
 Success ends with `IMPORT COMPLETE AND VERIFIED — plan <fingerprint>`.
-The backup stays in `~/kinsen-hi-import-20261203/backup/` until the import is
+The backup stays in `~/kinsen-hi-import-20261203-v2/backup/` until the import is
 accepted.
 
 ## Partial failure and recovery
@@ -230,7 +288,7 @@ made after it.
 ```bash
 cd /opt/docker/apps/kinsen-helpdesk && docker stop kinsen-helpdesk
 docker exec -i kinsen-helpdesk-db sh -c 'pg_restore --clean --if-exists --single-transaction -U "$POSTGRES_USER" -d "$1"' sh kinsen_helpdesk \
-  < ~/kinsen-hi-import-20261203/backup/<file>.dump
+  < ~/kinsen-hi-import-20261203-v2/backup/<file>.dump
 docker start kinsen-helpdesk
 ```
 
@@ -245,12 +303,12 @@ docker start kinsen-helpdesk
 3. After acceptance, run on the server:
    ```bash
    bash -c 'set -euo pipefail; cd ~
-     find kinsen-hi-import-20261203 -type f -exec shred -u {} +
-     shred -u kinsen-hi-import-20261203.tgz; rm -rf kinsen-hi-import-20261203; echo cleaned'
+     find kinsen-hi-import-20261203-v2 -type f -exec shred -u {} +
+     shred -u kinsen-hi-import-20261203-v2.tgz; rm -rf kinsen-hi-import-20261203-v2; echo cleaned'
    ```
    On the Mac:
    ```bash
-   rm -rf "$HOME/kinsen-hi-import-20261203" "$HOME/kinsen-hi-import-20261203.tgz"
+   rm -rf "$HOME/kinsen-hi-import-20261203-v2" "$HOME/kinsen-hi-import-20261203-v2.tgz"
    ```
 
 Nothing in this plan deploys, migrates or imports automatically. Every phase

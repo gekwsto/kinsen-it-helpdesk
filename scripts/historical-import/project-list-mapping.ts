@@ -22,6 +22,7 @@
  * Matching: case-insensitive EXACT match after whitespace normalization; no
  * fuzzy matching; more than one candidate is AMBIGUOUS and never chosen.
  */
+import type { ProjectStatus } from "@prisma/client";
 import type { SourceRow } from "./read-source-rows";
 import { findManifestEntries, type Manifest } from "./manifest";
 import { calculateProjectDurationDays } from "@/lib/project-duration";
@@ -244,6 +245,13 @@ export type MappedRow = ReturnType<typeof mapProjectListRow>;
  * mapped columns; ignored columns are never persisted (metadata stays null).
  * No requester, submission, approval or business-assessment data — none is
  * fabricated.
+ *
+ * projectStatus = the definition's canonical status AS RESOLVED FOR THIS PLAN.
+ * Passing it explicitly binds it into the existing payload fingerprint (so the
+ * plan fingerprint changes whenever a definition's canonical status changes)
+ * and lets the existing service rule reject a write when the definition no
+ * longer maps to it ("invalid_status_definition"); the database trigger
+ * project_status_definition_sync re-checks it under FOR SHARE at insert time.
  */
 export function buildImportPayload(m: MappedRow, externalSourceId: string, importedById: string | null) {
   if (m.owner.resolution.outcome !== "RESOLVED") throw new Error(`Row ${m.excelRow}: owner not resolved`);
@@ -256,6 +264,7 @@ export function buildImportPayload(m: MappedRow, externalSourceId: string, impor
     departmentId: m.departmentBelongsTo.resolution.outcome === "RESOLVED" ? m.departmentBelongsTo.resolution.id : null,
     ...(m.implementedBy.workspaceIds.length ? { implementationDepartmentIds: m.implementedBy.workspaceIds } : { noImplementationWorkspaces: true as const }),
     projectStatusDefinitionId: m.status.definition.id,
+    projectStatus: m.status.canonicalStatus as ProjectStatus,
     expectedTotalInitialDays: m.expectedTotalInitialDays,
     startDate: dateOnlyToDate(m.dates.actualStart),
     endDate: dateOnlyToDate(m.dates.actualFinish),
