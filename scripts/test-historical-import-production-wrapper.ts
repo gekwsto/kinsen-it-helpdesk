@@ -1,0 +1,300 @@
+/**
+ * Production IMPORT wrapper (production-import-package.sh +
+ * production-import-server.sh) — control-flow verification on a developer
+ * machine. A fake `docker` (written to a temp dir) emulates the containers,
+ * but runs the REAL importer bundle from the package against the LOCAL
+ * database with SYNTHETIC data; pg_dump / pg_restore are emulated (no local
+ * PostgreSQL client). `flock` is a real advisory lock (fcntl on the inherited
+ * fd); `shred` is a shim. Nothing here touches production.
+ *
+ * Usage: node --env-file=.env --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-historical-import-production-wrapper.ts
+ */
+import { mock } from "node:test";
+import * as React from "react";
+import crypto from "crypto";
+import fs from "fs/promises";
+import os from "os";
+import path from "path";
+import { spawn, spawnSync } from "child_process";
+import { fixtureCreateProject } from "./workspace-test-fixture";
+(globalThis as any).React = React;
+
+let passed = 0;
+let failed = 0;
+function check(label: string, ok: boolean, detail?: string) {
+  if (ok) { console.log(`  ✓ ${label}`); passed++; } else { console.error(`  ✗ ${label}${detail ? ` — ${detail}` : ""}`); failed++; }
+}
+mock.module("server-only", { namedExports: {} });
+const RUN_ID = Date.now();
+const REPO = path.resolve(__dirname, "..");
+const HEADERS = ["Ενεργό", "Τίτλος", "Group/Parent", "Status", "Team", "Team's Owner", "Expected Start Date", "Expected Finish Date", "Actual Start Date", "Actual Finish Date", "Total Days", "Project Owner", "Ticket ID", "Zoho Link", "Audiences", "Responsible People", "Feedback(s) User(s)"];
+const d = (s: string) => new Date(`${s}T00:00:00.000Z`);
+
+const FAKE_DOCKER = String.raw`#!/usr/bin/env python3
+import os, sys, subprocess, json
+a = sys.argv[1:]
+S = os.environ["FAKE_STATE"]; REPO = os.environ["FAKE_REPO"]
+open(os.path.join(S, "calls.log"), "a").write(json.dumps(a) + "\n")
+def running(n): return os.path.exists(os.path.join(S, "running_" + n))
+URL = os.environ["FAKE_DB_URL"].replace("@localhost:", "@kinsen-helpdesk-db:")
+if a[0] == "version": print("24.0.7"); sys.exit(0)
+if a[0] == "run" and "--help" in a: print("      --pull string   Pull image before running"); sys.exit(0)
+if a[0] == "ps":
+    f = [x for x in a if x.startswith("name=")][0][len("name=^/"):-1]
+    if running(f): print("c0ffee")
+    sys.exit(0)
+if a[0] == "image": print("[]"); sys.exit(0)
+if a[0] == "stop": n = a[-1]; p = os.path.join(S, "running_" + n); os.path.exists(p) and os.remove(p); sys.exit(0)
+if a[0] == "inspect":
+    fmt = a[a.index("--format") + 1]; names = a[a.index("--format") + 2:]
+    if "State.Running" in fmt: print("true")
+    elif fmt == "{{.Image}}": print("sha256:" + "a" * 64)
+    elif "NetworkSettings.Networks" in fmt: print("kinsen_default\n")
+    elif "{{.Name}} {{.Id}}" in fmt:
+        for n in names: print("/%s id-%s 2026-01-01T00:00:00Z 0" % (n, n))
+    elif "Config.Env" in fmt: print("PATH=/usr/bin\nNODE_ENV=production\nDATABASE_URL=" + URL)
+    sys.exit(0)
+if a[0] == "exec":
+    rest = a[1:]
+    if rest[0] == "-i": rest = rest[1:]
+    cmd = rest[1:]
+    if cmd[0] == "sh" and "pg_database_size" in cmd[2]: print("123456"); sys.exit(0)
+    if cmd[0] == "sh" and "pg_dump" in cmd[2]:
+        if os.environ.get("FAKE_PG_DUMP_FAIL"): sys.stderr.write("pg_dump: error: connection to server failed\n"); sys.exit(1)
+        sys.stdout.buffer.write(b"PGDMP" + os.urandom(64)); sys.exit(0)
+    if cmd[0] == "pg_restore":
+        data = sys.stdin.buffer.read()
+        if not data.startswith(b"PGDMP"): sys.stderr.write("pg_restore: error: input file does not appear to be a valid archive\n"); sys.exit(1)
+        for t in ["Department", "Project", "ProjectImplementationWorkspace", "ProjectRequest", "User"]: print('3%d; 0 1 TABLE DATA public "%s" postgres' % (len(t), t))
+        sys.exit(0)
+    sys.exit(97)
+if a[0] == "run":
+    i = 1; env = dict(os.environ); mounts = []; name = None; entry = None; pull = None
+    while a[i].startswith("-"):
+        f = a[i]
+        if f in ("--rm", "--read-only"): i += 1; continue
+        v = a[i + 1]; i += 2
+        if f == "--pull": pull = v
+        elif f == "--name": name = v
+        elif f == "--entrypoint": entry = v
+        elif f == "-v": src, dst = v.split(":")[0:2]; mounts.append((dst, src))
+        elif f == "-e": k, _, val = v.partition("="); env[k] = val
+        elif f == "--env-file":
+            for line in open(v):
+                k, _, val = line.strip().partition("=")
+                if k: env[k] = val.replace("@kinsen-helpdesk-db:", "@localhost:")
+    if pull != "never": sys.stderr.write("FAKE DOCKER: --pull never missing\n"); sys.exit(98)
+    image = a[i]; args = a[i + 1:]
+    mounts.sort(key=lambda m: -len(m[0]))
+    def tr(s):
+        for dst, src in mounts: s = s.replace(dst, src)
+        return s.replace("/app/node_modules", REPO + "/node_modules").replace('process.version', '"v22.11.0"')
+    args = [tr(x) for x in args]
+    env["NODE_PATH"] = REPO + "/node_modules"; env["HOME"] = S
+    env.pop("NODE_OPTIONS", None)
+    if name: open(os.path.join(S, "running_" + name), "w").write("1")
+    try:
+        r = subprocess.run([entry] + args, env=env)
+    finally:
+        if name and os.path.exists(os.path.join(S, "running_" + name)): os.remove(os.path.join(S, "running_" + name))
+    sys.exit(r.returncode)
+sys.exit(96)
+`;
+const FAKE_FLOCK = `#!/usr/bin/env python3
+import fcntl, sys
+fd = int(sys.argv[-1])
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX | (fcntl.LOCK_NB if "-n" in sys.argv else 0))
+except BlockingIOError:
+    sys.exit(1)
+`;
+const FAKE_SHRED = `#!/bin/sh
+[ "$1" = "-u" ] && shift
+echo "$1" >> "$FAKE_STATE/shredded.log"
+rm -f "$1"
+`;
+
+async function main() {
+  const ExcelJS = (await import("exceljs")).default;
+  const { prisma } = await import("@/lib/prisma");
+  const { Role, AuthProvider, ProjectStatus } = await import("@prisma/client");
+  const { createDepartment } = await import("@/lib/services/department-service");
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "hi-wrapper-test-"));
+  const ids = { depts: [] as string[], users: [] as string[], projects: [] as string[], defs: [] as string[] };
+  const T = `HIW${RUN_ID}`;
+  let batchIds: string[] = [];
+  try {
+    // ── Synthetic data (same shapes as the batch test) ──
+    const user = async (tag: string, name: string, role: any = Role.USER) => { const u = await prisma.user.create({ data: { email: `hiw-${tag}-${RUN_ID}@kinsen.gr`, name, role, authProvider: AuthProvider.CREDENTIALS, isActive: true } }); ids.users.push(u.id); return u; };
+    const dept = async (name: string, slug: string) => { const x = await createDepartment({ name, slug: `${slug}-${RUN_ID}` }); ids.depts.push(x.id); return x; };
+    const admin = await user("admin", `${T} Admin`, Role.ADMIN);
+    const belongs = await dept(`${T} ICT`, "hiw-ict");
+    const team = await dept(`${T} Team`, "hiw-team");
+    const owner = await user("owner", `${T} Owner`);
+    const def = await prisma.projectStatusDefinition.create({ data: { key: `HIW_IP_${RUN_ID}`, label: `${T} In Progress`, canonicalStatus: ProjectStatus.IN_PROGRESS } });
+    ids.defs.push(def.id);
+    const coll = await fixtureCreateProject(prisma, { data: { title: `${T} Existing`, departmentId: belongs.id, ownerId: admin.id, status: ProjectStatus.IN_PROGRESS } }, { workspaces: [belongs.id] });
+    ids.projects.push(coll.id);
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet("Project List");
+    ws.addRow(HEADERS);
+    const row = (o: Record<string, unknown>) => ws.addRow(HEADERS.map((h) => (o[h] === undefined ? null : o[h])));
+    for (let i = 2; i <= 13; i++) {
+      if (i === 5) row({ "Τίτλος": `${T} Blank Owner`, Status: `${T} In Progress`, Team: team.name, "Project Owner": belongs.name });
+      else if (i === 6) row({ "Τίτλος": `${T} Existing`, Status: `${T} In Progress`, Team: team.name, "Team's Owner": owner.name, "Project Owner": belongs.name });
+      else row({ "Τίτλος": `${T} Row ${i}`, Status: `${T} In Progress`, Team: i % 2 ? `${T} Erp` : team.name, "Team's Owner": owner.name, "Project Owner": i % 3 ? belongs.name : `${T} Nowhere`, "Expected Start Date": d("2026-02-02"), "Total Days": i === 3 ? null : i });
+    }
+    const xlsx = path.join(tmp, "synthetic.xlsx");
+    await wb.xlsx.writeFile(xlsx);
+    const sha = crypto.createHash("sha256").update(await fs.readFile(xlsx)).digest("hex");
+    const manifest = path.join(tmp, "manifest.json");
+    await fs.copyFile(path.join(REPO, "scripts/historical-import/manifests/project-list-2026-11-23.json"), manifest);
+    let r = spawnSync(process.execPath, ["--import", "tsx", "scripts/historical-import/generate-manifest.ts", `--source=${xlsx}`, `--manifest=${manifest}`, "--approve-new", "--exclude-rows=5,6"], { cwd: REPO, encoding: "utf8" });
+    batchIds = JSON.parse(await fs.readFile(manifest, "utf8")).entries.slice(20).map((e: any) => e.externalSourceId);
+    check("Synthetic manifest: 10 batch ids, skipped rows excluded", r.status === 0 && batchIds.length === 10, r.stderr);
+    const batchInDb = () => prisma.projectRequest.count({ where: { externalSourceId: { in: batchIds } } });
+
+    // ── Fakes ──
+    const bin = path.join(tmp, "bin"); const state = path.join(tmp, "state");
+    await fs.mkdir(bin); await fs.mkdir(state);
+    await fs.writeFile(path.join(bin, "docker"), FAKE_DOCKER, { mode: 0o755 });
+    await fs.writeFile(path.join(bin, "flock"), FAKE_FLOCK, { mode: 0o755 });
+    await fs.writeFile(path.join(bin, "shred"), FAKE_SHRED, { mode: 0o755 });
+    const localUrl = process.env.DATABASE_URL!;
+    const localPw = (() => { try { return decodeURIComponent(new URL(localUrl).password); } catch { return ""; } })();
+
+    // ═══ Package ═══
+    console.log("\n=== Package (Mac side) ===\n");
+    const pkg = path.join(tmp, "kinsen-hi-import-test");
+    const pkgArgs = ["--skip-existing-rows=6", "--skip-no-owner-rows=5", "--expected-count=10"];
+    r = spawnSync("bash", ["scripts/historical-import/production-import-package.sh", xlsx, sha, path.join(tmp, "pkg-committed"), ...pkgArgs], { cwd: REPO, encoding: "utf8" });
+    check("Packaging with the committed manifest fails closed when it does not cover the batch (offline manifest check)", r.status !== 0 && /MANIFEST CHECK FAILED|manifest does not match/.test(r.stdout + r.stderr), (r.stdout + r.stderr).slice(-300));
+    r = spawnSync("bash", ["scripts/historical-import/production-import-package.sh", xlsx, sha, pkg, ...pkgArgs, `--manifest=${manifest}`], { cwd: REPO, encoding: "utf8" });
+    check("A manifest override without --allow-uncommitted-manifest is refused", r.status !== 0 && /requires --allow-uncommitted-manifest/.test(r.stderr));
+    r = spawnSync("bash", ["scripts/historical-import/production-import-package.sh", xlsx, sha, pkg, ...pkgArgs, `--manifest=${manifest}`, "--allow-uncommitted-manifest"], { cwd: REPO, encoding: "utf8" });
+    check("Test package builds (manifest check passed, bundle dependencies allowed)", r.status === 0 && /MANIFEST CHECK PASSED: 10 batch rows/.test(r.stdout), (r.stdout + r.stderr).slice(-400));
+    const tv = spawnSync("tar", ["-tvzf", `${pkg}.tgz`], { encoding: "utf8" }).stdout.trim().split("\n");
+    check("Archive records owner 0:0 for every entry (no macOS uid 501)", tv.length > 5 && tv.every((l) => { const c = l.split(/\s+/); return c[2] === "0" && c[3] === "0"; }), tv.slice(0, 3).join(" | "));
+    const srv = path.join(tmp, "server"); await fs.mkdir(srv);
+    r = spawnSync("tar", ["--no-same-owner", "-xzf", `${pkg}.tgz`, "-C", srv], { encoding: "utf8" });
+    const W = path.join(srv, "kinsen-hi-import-test");
+    const owners = spawnSync("find", [W, "!", "-user", String(process.getuid!())], { encoding: "utf8" }).stdout.trim();
+    check("Extracted with --no-same-owner: every file owned by the extracting user", r.status === 0 && owners === "", owners);
+    check("batch.env carries the approved batch definition", (await fs.readFile(path.join(W, "in/batch.env"), "utf8")) === "SKIP_EXISTING_ROWS=6\nSKIP_NO_OWNER_ROWS=5\nEXPECTED_COUNT=10\n");
+
+    const env = (extra: Record<string, string> = {}) => ({ ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_STATE: state, FAKE_REPO: REPO, FAKE_DB_URL: localUrl, HI_LOCK_FILE: path.join(tmp, "import.lock"), HI_ALLOW_TEST_PACKAGE: "1", ...extra });
+    const legacy = await prisma.project.count({ where: { departmentId: null, OR: [{ projectRequestId: null }, { projectRequest: { source: { not: "HISTORICAL_IMPORT" } } }] } });
+    // The dev database holds `legacy` leftover fixtures; production must hold 0. Acknowledge only here, via the bundle's flag.
+    if (legacy > 0) {
+      const srvScript = path.join(W, "production-import-server.sh");
+      const s = await fs.readFile(srvScript, "utf8");
+      await fs.writeFile(srvScript, s.replace('--expected-count="$EXPECTED_COUNT" "$@"', `--expected-count="$EXPECTED_COUNT" --acknowledge-nonhistorical-without-department=${legacy} "$@"`));
+      spawnSync("sh", ["-c", "sha256sum production-dry-run-server.sh >/dev/null 2>&1; shasum -a 256 production-import-server.sh tool/project-list-import.cjs in/ProjectList.xlsx in/manifest.json in/batch.env in/manifest-origin.txt in/expected-migrations.txt > SHA256SUMS"], { cwd: W });
+    }
+    const wrap = (args: string[], extra: Record<string, string> = {}) => {
+      const x = spawnSync("bash", [path.join(W, "production-import-server.sh"), ...args], { cwd: W, env: env(extra), encoding: "utf8" });
+      return { code: x.status, out: `${x.stdout}\n${x.stderr}` };
+    };
+    const secretsGone = async () => !(await fs.stat(path.join(W, "secrets")).then(() => true).catch(() => false));
+    const outputsClean = async () => {
+      const files = await fs.readdir(path.join(W, "out"));
+      for (const f of files) { const c = await fs.readFile(path.join(W, "out", f), "utf8"); if (/postgres(ql)?:\/\/[^\s:\/@]+:[^\s@]+@/i.test(c) || (localPw.length >= 3 && c.includes(localPw))) return false; }
+      return true;
+    };
+
+    // ═══ Integrity / usage ═══
+    console.log("\n=== Usage, integrity, wrong database ===\n");
+    let w = wrap(["kinsen_helpdesk", "execute", "abc"]);
+    check("execute without a 64-hex fingerprint → refused before any check", w.code !== 0 && /requires the 64-hex plan fingerprint/.test(w.out));
+    w = wrap(["wrong_db"]);
+    check("Wrong database name → abort at step 6, nothing run", w.code !== 0 && /database name is 'kinsen_helpdesk', expected 'wrong_db'/.test(w.out) && /NOTHING was imported/.test(w.out) && (await secretsGone()), w.out.slice(-300));
+    const be = path.join(W, "in/batch.env");
+    const beOrig = await fs.readFile(be, "utf8");
+    await fs.writeFile(be, beOrig.replace("EXPECTED_COUNT=10", "EXPECTED_COUNT=9"));
+    w = wrap(["kinsen_helpdesk"]);
+    await fs.writeFile(be, beOrig);
+    check("Altered batch definition → checksum abort", w.code !== 0 && /checksum mismatch/.test(w.out), w.out.slice(-200));
+
+    // ═══ PLAN ═══
+    console.log("\n=== PLAN (default, read-only) ===\n");
+    w = wrap(["kinsen_helpdesk"]);
+    const FP = (w.out.match(/PLAN FINGERPRINT: ([0-9a-f]{64})/) ?? [])[1];
+    check("PLAN: exit 0, prints the fingerprint and the exact execute command", w.code === 0 && !!FP && w.out.includes(`execute ${FP}`), w.out.slice(-600));
+    const plan = JSON.parse(await fs.readFile(path.join(W, "out/plan.json"), "utf8"));
+    check("PLAN classifies rows 6 SKIPPED_EXISTING / 5 SKIPPED_NO_OWNER and the batch of 10 READY", plan.totals.batch === 10 && plan.totals.READY === 10 && plan.totals.SKIPPED_EXISTING === 1 && plan.totals.SKIPPED_NO_OWNER === 1, JSON.stringify(plan.totals));
+    check("PLAN wrote nothing, credentials removed, outputs free of credentials", (await batchInDb()) === 0 && (await secretsGone()) && (await outputsClean()));
+    const calls = (await fs.readFile(path.join(state, "calls.log"), "utf8")).trim().split("\n").map((l) => JSON.parse(l));
+    const runs = calls.filter((c: string[]) => c[0] === "run" && !c.includes("--help"));
+    check("Every docker run uses --pull never; no pull / build / exec-install; no pg_dump in PLAN", runs.length > 0 && runs.every((c: string[]) => c[c.indexOf("--pull") + 1] === "never") && !calls.some((c: string[]) => ["pull", "build", "compose"].includes(c[0]) || (c[0] === "exec" && JSON.stringify(c).includes("pg_dump"))));
+
+    // ═══ EXECUTE refusals ═══
+    console.log("\n=== EXECUTE refusals (nothing imported, no backup) ===\n");
+    w = wrap(["kinsen_helpdesk", "execute", "0".repeat(64)]);
+    check("Fingerprint not matching the reviewed plan → abort before backup", w.code !== 0 && /does not match the reviewed plan/.test(w.out) && /NOTHING was imported/.test(w.out) && !(await fs.stat(path.join(W, "backup")).then(() => true).catch(() => false)), w.out.slice(-300));
+    w = wrap(["kinsen_helpdesk", "execute", FP], { FAKE_PG_DUMP_FAIL: "1" });
+    check("Backup failure → abort, NOTHING imported, incomplete backup deleted", w.code !== 0 && /pg_dump failed/.test(w.out) && /during backup .*NOTHING was imported/.test(w.out) && (await batchInDb()) === 0 && (await fs.readdir(path.join(W, "backup"))).length === 0, w.out.slice(-300));
+    const holder = spawn("python3", ["-c", `import fcntl,time,sys; f=open(sys.argv[1],"a"); fcntl.flock(f, fcntl.LOCK_EX); print("locked", flush=True); time.sleep(60)`, path.join(tmp, "import.lock")]);
+    await new Promise((res) => holder.stdout.once("data", res));
+    w = wrap(["kinsen_helpdesk", "execute", FP]);
+    holder.kill();
+    check("Concurrent wrapper (host lock held) → abort, nothing imported", w.code !== 0 && /another import wrapper is running/.test(w.out) && (await batchInDb()) === 0, w.out.slice(-300));
+    await fs.writeFile(path.join(state, "running_kinsen-hi-import"), "1");
+    w = wrap(["kinsen_helpdesk", "plan"]);
+    const foreignStillRunning = await fs.stat(path.join(state, "running_kinsen-hi-import")).then(() => true).catch(() => false);
+    await fs.rm(path.join(state, "running_kinsen-hi-import"), { force: true });
+    check("A container named kinsen-hi-import already exists → abort, and that foreign container is NOT stopped", w.code !== 0 && /already exists — another import may be running/.test(w.out) && foreignStillRunning);
+
+    // ═══ EXECUTE with a row failure → recovery ═══
+    console.log("\n=== EXECUTE — row failure, then recovery ===\n");
+    await prisma.$executeRawUnsafe(`CREATE OR REPLACE FUNCTION hiw_fail_${RUN_ID}() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'injected failure'; END $f$`);
+    await prisma.$executeRawUnsafe(`CREATE TRIGGER hiw_fail_${RUN_ID} BEFORE INSERT ON "ProjectRequest" FOR EACH ROW WHEN (NEW.title = '${T} Row 10') EXECUTE FUNCTION hiw_fail_${RUN_ID}()`);
+    w = wrap(["kinsen_helpdesk", "execute", FP]);
+    await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS hiw_fail_${RUN_ID} ON "ProjectRequest"`);
+    await prisma.$executeRawUnsafe(`DROP FUNCTION IF EXISTS hiw_fail_${RUN_ID}()`);
+    const partial = await batchInDb();
+    const backups = await fs.readdir(path.join(W, "backup")).catch(() => [] as string[]);
+    check("Verified backup taken before writing (custom-format, pg_restore --list)", backups.length === 1 && /OK: backup .* verified with pg_restore --list/.test(w.out), backups.join());
+    check("Row 10 fails → wrapper fails closed with RECOVERY instructions naming the fingerprint and the backup", w.code !== 0 && /a row failed \(exit 4\)/.test(w.out) && /RECOVERY/.test(w.out) && w.out.includes(`execute ${FP}`) && w.out.includes(backups[0] ?? "#"), w.out.slice(-900));
+    check("Partial state: rows before row 10 committed (6), row 10 nothing", partial === 6 && (await prisma.projectRequest.count({ where: { title: `${T} Row 10` } })) === 0, String(partial));
+    w = wrap(["kinsen_helpdesk", "plan"]);
+    const plan2 = JSON.parse(await fs.readFile(path.join(W, "out/plan.json"), "utf8"));
+    check("Recovery PLAN: same fingerprint; ALREADY_IMPORTED 6 + READY 4 = approved 10", w.code === 0 && plan2.planFingerprint === FP && plan2.totals.ALREADY_IMPORTED === 6 && plan2.totals.READY === 4 && plan2.totals.batch === 10, JSON.stringify(plan2.totals));
+    w = wrap(["kinsen_helpdesk", "execute", FP], { IMPORTED_BY_EMAIL: admin.email });
+    check("Recovery EXECUTE: new backup, imports only the 4 remaining, IMPORT COMPLETE AND VERIFIED", w.code === 0 && /IMPORT COMPLETE AND VERIFIED/.test(w.out) && /Created 4, already existed 6; batch records in database 10\/10/.test(w.out) && (await fs.readdir(path.join(W, "backup"))).length === 2, w.out.slice(-600));
+    check("Batch complete exactly once (10 requests, 10 projects)", (await batchInDb()) === 10 && (await prisma.project.count({ where: { projectRequest: { externalSourceId: { in: batchIds } } } })) === 10);
+    w = wrap(["kinsen_helpdesk", "execute", FP]);
+    check("Re-run EXECUTE: nothing new (10 already existed), still verified", w.code === 0 && /Created 0, already existed 10/.test(w.out), w.out.slice(-300));
+    check("Credentials removed and outputs clean after every run", (await secretsGone()) && (await outputsClean()));
+    check("Skipped rows created nothing; existing record untouched", (await prisma.projectRequest.count({ where: { title: { in: [`${T} Existing`, `${T} Blank Owner`] } } })) === 0 && (await prisma.project.count({ where: { title: `${T} Existing` } })) === 1);
+
+    // ═══ Interruption ═══
+    console.log("\n=== Interruption (SIGTERM) ===\n");
+    const child = spawn("bash", [path.join(W, "production-import-server.sh"), "kinsen_helpdesk"], { cwd: W, env: env() });
+    let seen = "";
+    const code = await new Promise<number | null>((res) => {
+      child.stdout.on("data", (b) => { seen += String(b); if (/== 7\. PLAN/.test(seen) && !child.killed) child.kill("SIGTERM"); });
+      child.on("exit", (c) => res(c));
+    });
+    check("SIGTERM → exit 143, credentials file removed", code === 143 && (await secretsGone()), `${code}`);
+  } catch (e) {
+    console.error(e);
+    failed++;
+  } finally {
+    const steps: [string, () => Promise<unknown>][] = [
+      ["batch projects", () => prisma.project.deleteMany({ where: { OR: [{ projectRequest: { externalSourceId: { in: batchIds } } }, { id: { in: ids.projects } }] } })],
+      ["batch requests", () => prisma.projectRequest.deleteMany({ where: { externalSourceId: { in: batchIds } } })],
+      ["audit", () => prisma.workspaceAssignmentAuditEvent.deleteMany({ where: { entityLabel: { contains: String(RUN_ID) } } })],
+      ["defs", () => prisma.projectStatusDefinition.deleteMany({ where: { id: { in: ids.defs } } })],
+      ["users", () => prisma.user.deleteMany({ where: { id: { in: ids.users } } })],
+      ...["ticketCategory", "ticketPriority", "ticketStatus", "activityStatusConfig", "activityProgressConfig", "activityPriorityConfig", "projectStatusConfig", "subDepartment"].map((t) => [t, () => (prisma as any)[t].deleteMany({ where: { departmentId: { in: ids.depts } } })] as [string, () => Promise<unknown>]),
+      ["departments", () => prisma.department.deleteMany({ where: { id: { in: ids.depts } } })],
+      ["tmp", () => fs.rm(tmp, { recursive: true, force: true })],
+    ];
+    for (const [label, fn] of steps) { try { await fn(); } catch (err) { console.warn(`Cleanup step failed (non-fatal): ${label}`, err instanceof Error ? err.message.split("\n").slice(-1)[0] : err); } }
+    await prisma.$disconnect();
+  }
+  console.log(`\n${passed} passed, ${failed} failed`);
+  process.exit(failed > 0 ? 1 : 0);
+}
+
+main();

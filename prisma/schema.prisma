@@ -2722,8 +2722,14 @@ model ProjectRequest {
   // relations to Department now exist on this model) but otherwise
   // completely unchanged: same column, same semantics, same every
   // existing read/write path.
-  department   Department @relation("ProjectRequestTargetDepartment", fields: [departmentId], references: [id])
-  departmentId String
+  // Nullable ONLY for source = HISTORICAL_IMPORT (Department Belongs to
+  // missing or unmatched in the source data — never guessed). Enforced by
+  // the DB CHECK "ProjectRequest_departmentId_required_unless_historical"
+  // (migration 20261211090000) and by every STANDARD write path, which
+  // still always sets it. A null value never falls back to any department
+  // for authorization (see hasEffectiveProjectPermission).
+  department   Department? @relation("ProjectRequestTargetDepartment", fields: [departmentId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  departmentId String?
   // A SNAPSHOT of the requester's own department (User.departmentId — the
   // legacy "home department" FK, kept in sync with the primary
   // DepartmentMembership by the one canonical write path,

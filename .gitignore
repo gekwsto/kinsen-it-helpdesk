@@ -53,3 +53,8 @@ public/uploads/*
 /dist/
 # Operational run artifacts (backfill reports, snapshots) written by the ops container
 /ops-output/
+
+# Historical import source workbooks and generated dry-run reports contain business data — never commit
+/ProjectList_*.xlsx
+/historical-import-dry-run*.json
+/historical-import-dry-run*.md

@@ -2,7 +2,7 @@ import { resolveProjectStatusWrite, type ProjectStatusWriteError } from "@/lib/s
 import { prisma } from "@/lib/prisma";
 import { getUserDepartmentMemberships } from "@/lib/services/department-membership-service";
 import { hasPermission, hasDepartmentPermission } from "@/lib/permissions";
-import { hasEffectiveEntityPermission, getAccessibleDepartmentSummaries } from "@/lib/services/department-scope-service";
+import { hasEffectiveEntityPermission, hasEffectiveProjectPermission, getAccessibleDepartmentSummaries } from "@/lib/services/department-scope-service";
 import { userHasAssignablePermissionForEntity } from "@/lib/services/assignment-eligibility-service";
 import { validateSubDepartmentInDepartment } from "@/lib/services/sub-department-service";
 import { listAccessibleWorkspaces, isAccessibleDepartment } from "@/lib/services/workspace-service";
@@ -502,10 +502,13 @@ export async function canViewProjectRequest(
   // requester — `null === userId` is never true for a real session user,
   // so this naturally, correctly denies the "I am the requester" path for
   // such a row without any special-casing.
-  request: { id: string; requesterId: string | null; departmentId: string }
+  // departmentId is null only for a HISTORICAL_IMPORT request whose target
+  // department is unknown — then ONLY a global approve grant (or a view-all
+  // role) applies, never the legacy-department fallback.
+  request: { id: string; requesterId: string | null; departmentId: string | null }
 ): Promise<boolean> {
   if (request.requesterId === userId) return true;
-  const isFinalApprover = await hasEffectiveEntityPermission(userId, role, customRoleId, request.departmentId, APPROVE_PERMISSION_KEY);
+  const isFinalApprover = await hasEffectiveProjectPermission(userId, role, customRoleId, request.departmentId, APPROVE_PERMISSION_KEY);
   if (isFinalApprover) return true;
   const intermediateRow = await prisma.projectRequestIntermediateApprover.findUnique({
     where: { projectRequestId_approverId: { projectRequestId: request.id, approverId: userId } },
@@ -648,6 +651,9 @@ export async function decideApproval(
   // would mean this invariant was somehow violated elsewhere.
   if (!existing.requesterId) throw new Error(`STANDARD ProjectRequest ${existing.id} has no requesterId — data integrity violation`);
   const requesterId = existing.requesterId;
+  // Same invariant for the target department (DB CHECK: only
+  // HISTORICAL_IMPORT rows may have none).
+  if (!existing.departmentId) throw new Error(`STANDARD ProjectRequest ${existing.id} has no departmentId — data integrity violation`);
 
   const allowed = await hasEffectiveEntityPermission(userId, role, customRoleId, existing.departmentId, APPROVE_PERMISSION_KEY);
   if (!allowed) return { ok: false, error: { code: "forbidden" } };
@@ -831,6 +837,8 @@ export async function createProjectFromApprovedRequest(
   // through this normal-workflow entry point — it fails explicitly instead.
   if (existing.source !== "STANDARD") return { ok: false, error: { code: "not_standard_request" } };
   if (existing.status !== "APPROVED") return { ok: false, error: { code: "invalid_status", currentStatus: existing.status } };
+  // DB CHECK: only HISTORICAL_IMPORT rows may have no target department.
+  if (!existing.departmentId) throw new Error(`STANDARD ProjectRequest ${existing.id} has no departmentId — data integrity violation`);
   const allowed = await hasEffectiveEntityPermission(userId, role, customRoleId, existing.departmentId, APPROVE_PERMISSION_KEY);
   if (!allowed) return { ok: false, error: { code: "forbidden" } };
 
@@ -1303,7 +1311,7 @@ export async function completeIntermediateStageInTx(tx: Prisma.TransactionClient
     where: { id: requestId },
     select: { title: true, requesterId: true, departmentId: true, finalApprovalSkipped: true },
   });
-  if (!current?.requesterId) return null;
+  if (!current?.requesterId || !current.departmentId) return null;
   const nextStatus = nextProjectRequestStatus("intermediate_completed", { intermediateRequired: true, finalRequired: !current.finalApprovalSkipped });
   const parentUpdate = await tx.projectRequest.updateMany({
     where: { id: requestId, status: "PENDING_INTERMEDIATE_APPROVAL" },

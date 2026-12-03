@@ -151,7 +151,9 @@ async function processOne(id: string, token: string, now: Date, hooks: ProcessHo
   if (request.project) return cancel("already_set_up");
   if (request.status !== "APPROVED") return cancel("status_changed");
 
-  const recipientIds = await getEligibleApproverUserIds(request.departmentId);
+  // Only STANDARD requests (always with a department) ever reach APPROVED;
+  // a department-less request has nobody to remind, never a fallback.
+  const recipientIds = request.departmentId ? await getEligibleApproverUserIds(request.departmentId) : [];
   if (recipientIds.length === 0) return cancel("no_eligible_recipients");
 
   await hooks.beforeFinalTransaction?.();

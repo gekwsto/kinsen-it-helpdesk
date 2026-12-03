@@ -46,7 +46,7 @@
 import { getActivityWorkspaceIds, getProjectWorkspaceIds } from "@/lib/services/workspace-authorization-service";
 import { prisma } from "@/lib/prisma";
 import { Role, DepartmentRole } from "@prisma/client";
-import { canViewTicket, hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
+import { canViewTicket, hasEffectiveEntityPermission, hasEffectiveProjectPermission } from "@/lib/services/department-scope-service";
 import { getDefaultLegacyDepartmentId } from "@/lib/services/department-service";
 import { DEPARTMENT_ROLE_OPTIONS } from "@/lib/services/department-role-translation";
 
@@ -218,7 +218,11 @@ async function candidateCanView(entityType: MentionEntityType, candidate: Candid
   // ticket.linkProjectActivity fix.
   const permKey = entityType === "project" ? "project.view" : "activity.view";
   // Multi-Workspace: view in Department Belongs to OR any implementation Workspace (same rule as canViewProjectByDepartment / canViewActivity).
-  for (const d of new Set<string | null>([ctx.departmentId ?? null, ...(ctx.workspaceIds ?? [])])) {
+  // A Project with no Department Belongs to (historical import only) never
+  // falls back to the legacy department (hasEffectiveProjectPermission).
+  if (entityType === "project" && (await hasEffectiveProjectPermission(candidate.id, candidate.role, candidate.customRoleId, ctx.departmentId ?? null, permKey))) return true;
+  const scopeIds = entityType === "project" ? (ctx.workspaceIds ?? []) : [ctx.departmentId ?? null, ...(ctx.workspaceIds ?? [])];
+  for (const d of new Set<string | null>(scopeIds)) {
     if (await hasEffectiveEntityPermission(candidate.id, candidate.role, candidate.customRoleId, d, permKey)) return true;
   }
   return false;

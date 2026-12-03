@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/permissions";
-import { hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
+import { hasEffectiveProjectPermission } from "@/lib/services/department-scope-service";
 import { hasProjectViewAccess } from "@/lib/services/project-access-service";
 import path from "path";
 import fs from "fs/promises";
@@ -72,7 +72,7 @@ export async function POST(
     });
     if (!project) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
-    const canUpload = await hasEffectiveEntityPermission(session.user.id, session.user.role, session.user.customRoleId, project.departmentId, "project.edit");
+    const canUpload = await hasEffectiveProjectPermission(session.user.id, session.user.role, session.user.customRoleId, project.departmentId, "project.edit");
     if (!canUpload) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
     const formData = await req.formData();

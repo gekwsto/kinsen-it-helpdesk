@@ -25,6 +25,8 @@ export interface ManifestEntry {
     team: string | null;
     expectedStartDate: string | null;
   };
+  /** Source export the entry was assigned from (entries added after the first batch). */
+  sourceFile?: string;
 }
 
 export interface Manifest {

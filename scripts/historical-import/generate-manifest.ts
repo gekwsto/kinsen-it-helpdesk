@@ -35,8 +35,17 @@
  * case requires a human to edit the manifest file directly, since this
  * script has no way to know which existing entry (if any) is correct.
  *
+ * ─── Explicit exclusions (2026-12 batch) ───
+ * --exclude-rows=<n,n,...> (Excel row numbers of THIS source file) removes
+ * those rows from identity assignment entirely: they never receive an
+ * externalSourceId and never appear in the manifest or its review file.
+ * Used for rows the owner excluded (blank Project Owner, or conflicts with
+ * existing records). A listed row that does not exist aborts the run.
+ * New entries record the source file they came from (`sourceFile`); the
+ * manifest's own top-level sourceFile (its FIRST batch) is preserved.
+ *
  * Usage:
- *   node --import tsx scripts/historical-import/generate-manifest.ts [--source=<xlsx path>] [--manifest=<json path>] [--approve-new]
+ *   node --import tsx scripts/historical-import/generate-manifest.ts [--source=<xlsx path>] [--manifest=<json path>] [--approve-new] [--exclude-rows=<n,n,...>]
  *
  * All arguments are optional; sensible defaults point at the known source
  * file location and the committed manifest for the first production
@@ -61,7 +70,13 @@ function parseArgs() {
   const source = args.find((a) => a.startsWith("--source="))?.slice("--source=".length) ?? DEFAULT_SOURCE_XLSX;
   const manifestPath = args.find((a) => a.startsWith("--manifest="))?.slice("--manifest=".length) ?? DEFAULT_MANIFEST_JSON;
   const approveNew = args.includes("--approve-new");
-  return { source, manifestPath, approveNew };
+  const excludeArg = args.find((a) => a.startsWith("--exclude-rows="))?.slice("--exclude-rows=".length) ?? "";
+  const excludeRows = new Set(excludeArg.split(",").map((t) => t.trim()).filter(Boolean).map((t) => {
+    const n = Number(t);
+    if (!Number.isInteger(n) || n < 2) throw new Error(`--exclude-rows: "${t}" is not an Excel data row number`);
+    return n;
+  }));
+  return { source, manifestPath, approveNew, excludeRows };
 }
 
 function naturalKeyOf(row: SourceRow): ManifestEntry["naturalKey"] {
@@ -73,10 +88,14 @@ function naturalKeysMatch(a: ManifestEntry["naturalKey"], b: ManifestEntry["natu
 }
 
 async function main() {
-  const { source: sourcePath, manifestPath, approveNew } = parseArgs();
+  const { source: sourcePath, manifestPath, approveNew, excludeRows } = parseArgs();
   const reviewRequiredPath = manifestPath.replace(/\.json$/, "") + ".review-required.json";
 
-  const rows = await readProjectListRows(sourcePath);
+  const allRows = await readProjectListRows(sourcePath);
+  const unknownExcluded = [...excludeRows].filter((n) => !allRows.some((r) => r.excelRow === n));
+  if (unknownExcluded.length) throw new Error(`--exclude-rows lists row(s) not in the source file: ${unknownExcluded.join(", ")} — refusing to guess.`);
+  const excluded = allRows.filter((r) => excludeRows.has(r.excelRow));
+  const rows = allRows.filter((r) => !excludeRows.has(r.excelRow));
 
   let existing: Manifest | null = null;
   try {
@@ -94,6 +113,7 @@ async function main() {
     ? existing.entries.map((e) => ({
         externalSourceId: e.externalSourceId,
         naturalKey: { title: e.naturalKey.title, team: e.naturalKey.team, expectedStartDate: e.naturalKey.expectedStartDate },
+        ...(e.sourceFile ? { sourceFile: e.sourceFile } : {}),
       }))
     : [];
 
@@ -119,7 +139,7 @@ async function main() {
 
     // Zero matches — genuinely unmatched. Never silently assigned.
     if (approveNew) {
-      entries.push({ externalSourceId: `historical-import:project-list:${crypto.randomUUID()}`, naturalKey: key });
+      entries.push({ externalSourceId: `historical-import:project-list:${crypto.randomUUID()}`, naturalKey: key, ...(existing ? { sourceFile: path.basename(sourcePath) } : {}) });
       newlyAssigned++;
     } else {
       reviewRequired.push({ reason: "NO_MATCH", naturalKey: key, candidateExternalSourceIds: [] });
@@ -127,7 +147,7 @@ async function main() {
   }
 
   const manifest: Manifest = {
-    sourceFile: path.basename(sourcePath),
+    sourceFile: existing?.sourceFile ?? path.basename(sourcePath),
     generatedAt: existing?.generatedAt ?? new Date().toISOString(),
     note:
       "Stable externalSourceId assignments for each source Project row — generated ONCE by scripts/historical-import/generate-manifest.ts and never regenerated for a row already matched here. The natural key is title + team + expectedStartDate ONLY — Ticket ID and Zoho Link are REMOVED entirely from recognition logic (both out of scope for import — see Phase 4.1's own 'Explicit exclusions'). A row matching no existing entry, or more than one, is NEVER silently assigned/kept — see this script's own 'reviewRequired' output and its --approve-new flag.",
@@ -144,6 +164,7 @@ async function main() {
   }
 
   console.log(`Manifest written to ${manifestPath}`);
+  if (excluded.length) console.log(`Excluded (no id, no manifest entry): ${excluded.map((r) => `row ${r.excelRow} "${r.title}"`).join("; ")}`);
   console.log(`${rows.length} source rows processed — ${kept} kept their existing id, ${newlyAssigned} newly assigned, ${reviewRequired.length} require explicit review.`);
   if (reviewRequired.length > 0) {
     console.log(`Review-required rows written to ${reviewRequiredPath} — resolve manually (ambiguous matches) or re-run with --approve-new (unambiguous new rows only).`);

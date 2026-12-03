@@ -148,8 +148,28 @@
  * without that evidence. Ticket ID and Zoho Link are NEVER accepted here —
  * both are explicitly out of scope for import (see this feature's own
  * "Explicit exclusions") and this function has no field for either.
+ *
+ * ─── 2026-12 batch — historical-only extensions (all OPTIONAL; omitted =
+ * exactly the previous behaviour, so earlier imports' fingerprints and
+ * idempotency are unchanged) ───
+ *  - projectStatusDefinitionId: the EXACT Project Status Definition (must
+ *    exist and be active). Its canonicalStatus becomes Project.status; when
+ *    projectStatus is also given it must agree. Never a different definition
+ *    that merely shares the canonical status.
+ *  - expectedTotalInitialDays: explicit MANUAL value (number OR null),
+ *    persisted verbatim with expectedTotalInitialDaysOverridden = true, so a
+ *    later date edit never silently recalculates it. Omitted = automatic.
+ *  - noImplementationWorkspaces: true = the Project is created with NO
+ *    implementation Workspace (never defaulted from Department Belongs to);
+ *    audited. Allowed by the DB only for HISTORICAL_IMPORT Projects.
+ *  - departmentId: null = Department Belongs to unknown (both Project and
+ *    ProjectRequest). Allowed by the DB CHECK only for HISTORICAL_IMPORT;
+ *    a null department never falls back to any department for access
+ *    (hasEffectiveProjectPermission).
+ * Actual Total Days stays automatic (working days, both actual dates).
+ * Project Owner stays mandatory.
  */
-import { initializeProjectWorkspaces, auditActorFor } from "@/lib/services/workspace-assignment-service";
+import { initializeProjectWorkspaces, recordHistoricalEmptyProjectWorkspaces, auditActorFor } from "@/lib/services/workspace-assignment-service";
 import { prisma } from "@/lib/prisma";
 import { resolveProjectStatusWrite } from "@/lib/services/project-status-service";
 import { Prisma, type ProjectStatus } from "@prisma/client";
@@ -194,10 +214,12 @@ export interface CreateHistoricalProjectRequestInput {
   // The ONE shared target department — becomes BOTH
   // ProjectRequest.departmentId and Project.departmentId, same invariant
   // createProjectFromApprovedRequest enforces ("Department is ALWAYS the
-  // request's own").
-  departmentId: string;
-  /** Implementation Workspaces; omitted → [departmentId] (historical-record rule, audited). */
+  // request's own"). null = unknown (historical only — see doc comment).
+  departmentId: string | null;
+  /** Implementation Workspaces; omitted → [departmentId] (historical-record rule, audited) unless noImplementationWorkspaces. */
   implementationDepartmentIds?: string[];
+  /** true → explicitly NO implementation Workspace (never defaulted). Mutually exclusive with implementationDepartmentIds. */
+  noImplementationWorkspaces?: boolean;
   /** The importing user (audit actor). */
   importedById?: string | null;
 
@@ -216,7 +238,12 @@ export interface CreateHistoricalProjectRequestInput {
   // The Project's OWN current lifecycle state — independent of the
   // request's approval status (always APPROVED for a historical import —
   // see this file's own doc comment).
-  projectStatus: ProjectStatus;
+  // Optional when projectStatusDefinitionId is given (then derived from it).
+  projectStatus?: ProjectStatus;
+  /** The EXACT Project Status Definition — see doc comment. */
+  projectStatusDefinitionId?: string;
+  /** Manual Expected Total Initial Days (number or null) — see doc comment. Omitted = automatic. */
+  expectedTotalInitialDays?: number | null;
   // Optional overrides — default to the shared title/description above
   // when omitted, since most historical imports describe the same record
   // on both sides; a caller importing from source data where they
@@ -285,13 +312,16 @@ export function computeImportPayloadFingerprint(input: CreateHistoricalProjectRe
     // Only when explicitly supplied — keeps fingerprints of earlier imports
     // (which had no such field) stable, so their re-runs stay idempotent.
     ...(input.implementationDepartmentIds?.length ? { implementationDepartmentIds: normalizeIdSet(input.implementationDepartmentIds) } : {}),
+    ...(input.noImplementationWorkspaces ? { noImplementationWorkspaces: true } : {}),
+    ...(input.projectStatusDefinitionId ? { projectStatusDefinitionId: input.projectStatusDefinitionId } : {}),
+    ...(input.expectedTotalInitialDays !== undefined ? { expectedTotalInitialDays: input.expectedTotalInitialDays } : {}),
     requesterId: input.requesterId ?? null,
     requesterDepartmentId: input.requesterDepartmentId ?? null,
     submittedAt: normalizeDate(input.submittedAt),
     approverId: input.approverId ?? null,
     approvedAt: normalizeDate(input.approvedAt),
     businessAssessment: input.businessAssessment ?? null,
-    projectStatus: input.projectStatus,
+    projectStatus: input.projectStatus ?? null,
     projectTitle: input.projectTitle ?? null,
     projectDescription: input.projectDescription !== undefined ? input.projectDescription : null,
     startDate: normalizeDate(input.startDate),
@@ -311,6 +341,8 @@ export function computeImportPayloadFingerprint(input: CreateHistoricalProjectRe
 export type CreateHistoricalProjectRequestError =
   | { code: "invalid_department" }
   | { code: "invalid_workspace" }
+  | { code: "invalid_status_definition" }
+  | { code: "invalid_input" }
   | { code: "invalid_project_owner" }
   | { code: "invalid_audience" }
   | { code: "invalid_audience_department" }
@@ -356,11 +388,42 @@ export async function createHistoricalProjectRequest(
     return { ok: true, projectRequestId: existingByExternalId.id, projectId: existingByExternalId.project.id, alreadyExisted: true };
   }
 
-  const department = await prisma.department.findUnique({ where: { id: input.departmentId }, select: { id: true, isActive: true } });
-  if (!department || !department.isActive) return { ok: false, error: { code: "invalid_department" } };
-  const implementationDepartmentIds = input.implementationDepartmentIds?.length ? Array.from(new Set(input.implementationDepartmentIds)) : [department.id];
-  const workspaceDefaulted = !input.implementationDepartmentIds?.length;
-  if (!workspaceDefaulted) {
+  // Structural rules for the historical-only extensions (no DB access).
+  if (input.noImplementationWorkspaces && input.implementationDepartmentIds?.length) return { ok: false, error: { code: "invalid_input" } };
+  if (!input.projectStatus && !input.projectStatusDefinitionId) return { ok: false, error: { code: "invalid_input" } };
+  if (typeof input.expectedTotalInitialDays === "number" && (!Number.isInteger(input.expectedTotalInitialDays) || input.expectedTotalInitialDays < 0)) return { ok: false, error: { code: "invalid_input" } };
+
+  // Department Belongs to — optional for historical imports only.
+  let departmentId: string | null = null;
+  if (input.departmentId !== null) {
+    const department = await prisma.department.findUnique({ where: { id: input.departmentId }, select: { id: true, isActive: true } });
+    if (!department || !department.isActive) return { ok: false, error: { code: "invalid_department" } };
+    departmentId = department.id;
+  }
+
+  // Exact Project Status Definition (when supplied) — its canonical status
+  // is THE Project status; a contradicting projectStatus is rejected.
+  let projectStatus: ProjectStatus;
+  let exactStatusDefinitionId: string | null = null;
+  if (input.projectStatusDefinitionId) {
+    const def = await prisma.projectStatusDefinition.findUnique({ where: { id: input.projectStatusDefinitionId }, select: { id: true, isActive: true, canonicalStatus: true } });
+    if (!def || !def.isActive) return { ok: false, error: { code: "invalid_status_definition" } };
+    if (input.projectStatus && input.projectStatus !== def.canonicalStatus) return { ok: false, error: { code: "invalid_status_definition" } };
+    projectStatus = def.canonicalStatus;
+    exactStatusDefinitionId = def.id;
+  } else {
+    projectStatus = input.projectStatus!;
+  }
+
+  // Implementation Workspaces: explicit list, explicitly none, or (legacy
+  // behaviour, earlier imports) defaulted to Department Belongs to.
+  let implementationDepartmentIds: string[];
+  if (input.noImplementationWorkspaces) implementationDepartmentIds = [];
+  else if (input.implementationDepartmentIds?.length) implementationDepartmentIds = Array.from(new Set(input.implementationDepartmentIds));
+  else if (departmentId) implementationDepartmentIds = [departmentId];
+  else return { ok: false, error: { code: "invalid_workspace" } }; // no department to default from — must be explicit
+  const workspaceDefaulted = !input.noImplementationWorkspaces && !input.implementationDepartmentIds?.length;
+  if (implementationDepartmentIds.length > 0 && !workspaceDefaulted) {
     const active = await prisma.department.count({ where: { id: { in: implementationDepartmentIds }, isActive: true } });
     if (active !== implementationDepartmentIds.length) return { ok: false, error: { code: "invalid_workspace" } };
   }
@@ -403,8 +466,17 @@ export async function createHistoricalProjectRequest(
   // from Total Days or any other proxy.
   // Both via the ONE canonical resolver (lib/project-duration.ts) —
   // automatic mode, null whenever either date is unknown.
-  const expectedTotalInitialDays = resolveProjectDuration({ start: input.expectedStartDate, finish: input.expectedFinishDate, override: undefined }).value ?? undefined;
+  // Explicit manual value (including null) when supplied; else automatic.
+  const expectedManual = input.expectedTotalInitialDays !== undefined;
+  const expectedTotalInitialDays = expectedManual
+    ? input.expectedTotalInitialDays
+    : resolveProjectDuration({ start: input.expectedStartDate, finish: input.expectedFinishDate, override: undefined }).value ?? undefined;
   const actualTotalDays = resolveProjectDuration({ start: input.startDate, finish: input.endDate, override: undefined }).value ?? undefined;
+
+  // Resolved BEFORE the transaction: a read on the global client inside the
+  // transaction would need a second connection (and could deadlock a
+  // single-connection importer — see scripts/historical-import/project-list-import.ts).
+  const auditActor = await auditActorFor(input.importedById ?? null);
 
   const { projectRequestId, projectId } = await prisma.$transaction(async (tx) => {
     const projectRequest = await tx.projectRequest.create({
@@ -416,7 +488,7 @@ export async function createHistoricalProjectRequest(
         expectedBenefits: input.expectedBenefits ?? null,
         replacesExisting: input.replacesExisting ?? false,
         replacementDescription: input.replacesExisting ? input.replacementDescription ?? null : null,
-        departmentId: department.id,
+        departmentId,
         requesterId: input.requesterId ?? null,
         requesterDepartmentId: input.requesterDepartmentId ?? null,
         submittedAt: input.submittedAt ?? null,
@@ -446,28 +518,32 @@ export async function createHistoricalProjectRequest(
     // import records a historical fact, not a new user selection) — never
     // left to the DB trigger, which rejects canonical-only writes when no
     // active definition exists.
-    const statusResolution = await resolveProjectStatusWrite({ status: input.projectStatus }, null, tx);
+    // An exact definition (validated above) is used verbatim; otherwise the
+    // previous canonical-status resolution applies unchanged.
+    const statusResolution = exactStatusDefinitionId ? null : await resolveProjectStatusWrite({ status: projectStatus }, null, tx);
     const importStatusDefinitionId =
-      statusResolution.ok && statusResolution.write
+      exactStatusDefinitionId ??
+      (statusResolution && statusResolution.ok && statusResolution.write
         ? statusResolution.write.statusDefinitionId
-        : (await tx.projectStatusDefinition.findFirstOrThrow({ where: { isSystem: true, canonicalStatus: input.projectStatus }, select: { id: true } })).id;
+        : (await tx.projectStatusDefinition.findFirstOrThrow({ where: { isSystem: true, canonicalStatus: projectStatus }, select: { id: true } })).id);
     const project = await tx.project.create({
       data: {
         title: input.projectTitle ?? input.title,
         description: input.projectDescription !== undefined ? input.projectDescription : input.description ?? null,
-        status: input.projectStatus,
+        status: projectStatus,
         statusDefinitionId: importStatusDefinitionId,
         // Omitted (not `null`) when unknown, so Project's OWN column
         // default (2/Medium) applies — see this file's own doc comment on
         // mandatory-field relaxation ("never a fabricated HISTORICAL fact
         // ... a live-field default").
         priority: input.importance ?? undefined,
-        departmentId: department.id,
+        departmentId,
         startDate: input.startDate ?? undefined,
         endDate: input.endDate ?? undefined,
         expectedStartDate: input.expectedStartDate ?? undefined,
         expectedFinishDate: input.expectedFinishDate ?? undefined,
         expectedTotalInitialDays,
+        ...(expectedManual ? { expectedTotalInitialDaysOverridden: true } : {}),
         actualTotalDays,
         projectRequestId: projectRequest.id,
         ownerId: ownerIds[0],
@@ -485,13 +561,18 @@ export async function createHistoricalProjectRequest(
 
     // Multi-Workspace: same transaction, same service as every other
     // creation path (validation + WORKSPACES_INITIALIZED audit).
-    await initializeProjectWorkspaces(
-      tx,
-      { id: project.id, title: input.projectTitle ?? input.title },
-      implementationDepartmentIds.map((departmentId) => ({ departmentId })),
-      await auditActorFor(input.importedById ?? null),
-      { metadata: { source: "historical_import", defaultedFromRecordedDepartment: workspaceDefaulted } }
-    );
+    if (implementationDepartmentIds.length === 0) {
+      // Explicitly NO Workspace (historical only; DB-enforced) — audited.
+      await recordHistoricalEmptyProjectWorkspaces(tx, { id: project.id, title: input.projectTitle ?? input.title }, auditActor);
+    } else {
+      await initializeProjectWorkspaces(
+        tx,
+        { id: project.id, title: input.projectTitle ?? input.title },
+        implementationDepartmentIds.map((departmentId) => ({ departmentId })),
+        auditActor,
+        { metadata: { source: "historical_import", defaultedFromRecordedDepartment: workspaceDefaulted } }
+      );
+    }
 
     return { projectRequestId: projectRequest.id, projectId: project.id };
   });

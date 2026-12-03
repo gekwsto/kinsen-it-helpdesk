@@ -2,7 +2,7 @@ import { resolveProjectStatusWrite } from "@/lib/services/project-status-service
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/permissions";
-import { hasEffectiveEntityPermission, getAccessibleDepartmentSummaries } from "@/lib/services/department-scope-service";
+import { hasEffectiveProjectPermission, getAccessibleDepartmentSummaries } from "@/lib/services/department-scope-service";
 import { canDeleteProject, canEditProjectFields, canChangeProjectBusinessDepartment, canAddProjectWorkspace, canRemoveProjectWorkspace, canEditProjectWorkspaceSubDepartment, getProjectWorkspaceIds } from "@/lib/services/workspace-authorization-service";
 import { changeProjectBusinessDepartment, diffProjectWorkspaces, setProjectWorkspaces, auditActorFor, WorkspaceRuleError, previewProjectBusinessDepartmentChange, lockProject } from "@/lib/services/workspace-assignment-service";
 
@@ -169,7 +169,7 @@ export async function GET(
       : null;
 
     // Project Edit's Workspace picker + transfer confirmation — editors only.
-    const canEditProject = await hasEffectiveEntityPermission(session.user.id, session.user.role, session.user.customRoleId, project.departmentId, "project.edit");
+    const canEditProject = await hasEffectiveProjectPermission(session.user.id, session.user.role, session.user.customRoleId, project.departmentId, "project.edit");
     const workspaceTransfer = canEditProject
       ? {
           options: await getProjectWorkspaceOptions(session.user.id, session.user.role, project.department ? { id: project.department.id, name: project.department.name } : null),
@@ -832,7 +832,7 @@ export async function DELETE(
     // project.edit and never requiring global Role.ADMIN. canActOnEntity's
     // own canViewAllDepartments(role) bypass keeps a real System Admin's
     // behavior exactly as it was.
-    const canDelete = await hasEffectiveEntityPermission(session.user.id, session.user.role, session.user.customRoleId, project.departmentId, "project.delete");
+    const canDelete = await hasEffectiveProjectPermission(session.user.id, session.user.role, session.user.customRoleId, project.departmentId, "project.delete");
     if (!canDelete) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }

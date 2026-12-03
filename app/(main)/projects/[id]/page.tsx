@@ -4,7 +4,7 @@ import { buildActivityListWhere } from "@/lib/services/department-scope-service"
 import type { Prisma } from "@prisma/client";
 import { SkippedIntermediateStage, SkippedFinalStage, intermediateRowStatusLabel } from "@/components/project-requests/skipped-stage";
 import { prisma } from "@/lib/prisma";
-import { hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
+import { hasEffectiveProjectPermission } from "@/lib/services/department-scope-service";
 import { hasProjectViewAccess } from "@/lib/services/project-access-service";
 import { canViewProjectRequest } from "@/lib/services/project-request-service";
 import { notFound, redirect } from "next/navigation";
@@ -161,20 +161,20 @@ export default async function ProjectDetailPage({
   // interactivity. In both cases this is only a UI convenience; POST
   // /api/projects/[id]/notes and PATCH /api/projects/[id] independently
   // re-check this same permission and are the actual authority.
-  const canEditProject = await hasEffectiveEntityPermission(session.user.id, session.user.role, session.user.customRoleId, project.departmentId, "project.edit");
+  const canEditProject = await hasEffectiveProjectPermission(session.user.id, session.user.role, session.user.customRoleId, project.departmentId, "project.edit");
   // Deliberately its OWN hasEffectiveEntityPermission call (never derived from
   // canEditProject above) — project.delete is a separate, independently-
   // grantable permission (see prisma/seed.ts — DEPARTMENT_ADMIN has both,
   // but they are not implied by each other), so edit access must never be
   // treated as delete access. DELETE /api/projects/[id] independently
   // re-checks this and is the actual authority; this is only a UI hint.
-  const canDeleteProject = await hasEffectiveEntityPermission(session.user.id, session.user.role, session.user.customRoleId, project.departmentId, "project.delete");
+  const canDeleteProject = await hasEffectiveProjectPermission(session.user.id, session.user.role, session.user.customRoleId, project.departmentId, "project.delete");
   // activity.edit for this Project's own department — the SAME canonical
   // permission every other Activity mutation already requires. Gates ONLY
   // whether the request-origin Activity sequence card's drag handles
   // render; PATCH /api/projects/[id]/activities/order independently
   // re-checks this exact permission and is the real authority.
-  const canEditActivities = await hasEffectiveEntityPermission(session.user.id, session.user.role, session.user.customRoleId, project.departmentId, "activity.edit");
+  const canEditActivities = await hasEffectiveProjectPermission(session.user.id, session.user.role, session.user.customRoleId, project.departmentId, "activity.edit");
   // Reorder hint mirrors the server rule (reorderProjectActivities): the
   // caller must be able to edit every Activity a reorder could move —
   // canEditActivity (Department Belongs to OR the Activity's own Workspaces).
@@ -195,7 +195,7 @@ export default async function ProjectDetailPage({
   // "Link Project / Activity" dialog, which already gates on this).
   // Gates ONLY whether the new "Link Ticket" button renders here; the
   // route is the real authority regardless.
-  const canLinkTickets = await hasEffectiveEntityPermission(session.user.id, session.user.role, session.user.customRoleId, project.departmentId, "ticket.linkProjectActivity");
+  const canLinkTickets = await hasEffectiveProjectPermission(session.user.id, session.user.role, session.user.customRoleId, project.departmentId, "ticket.linkProjectActivity");
   const notes = await prisma.projectNote.findMany({
     where: { projectId: id },
     include: {
@@ -469,12 +469,11 @@ export default async function ProjectDetailPage({
                     Request) — sm:grid-cols-2 wraps the third onto its own
                     row, single column on mobile, as before. */}
                 <div className="grid gap-3 sm:grid-cols-2">
-                  {project.department && (
-                    <div data-testid="project-belongs-to">
-                      <p className="text-xs text-muted-foreground mb-1">Department Belongs to</p>
-                      <p className="font-medium">{project.department.name}</p>
-                    </div>
-                  )}
+                  {/* Historical imports may have no Department Belongs to (unknown in the source) — shown explicitly, never guessed. */}
+                  <div data-testid="project-belongs-to">
+                    <p className="text-xs text-muted-foreground mb-1">Department Belongs to</p>
+                    {project.department ? <p className="font-medium">{project.department.name}</p> : <p className="text-muted-foreground">Not assigned</p>}
+                  </div>
                   <div data-testid="project-implemented-by">
                     <p className="text-xs text-muted-foreground mb-1">Implemented by</p>
                     <div className="flex flex-wrap gap-1">
@@ -483,6 +482,7 @@ export default async function ProjectDetailPage({
                           <span className="truncate">{w.department.name}{w.subDepartment ? ` · ${w.subDepartment.name}` : ""}{w.department.isActive ? "" : " (inactive)"}</span>
                         </span>
                       ))}
+                      {project.implementationWorkspaces.length === 0 && <span className="text-muted-foreground">Not assigned</span>}
                     </div>
                   </div>
                   <div data-testid="project-parent-field">

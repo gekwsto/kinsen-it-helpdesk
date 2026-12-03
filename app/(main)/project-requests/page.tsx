@@ -130,12 +130,14 @@ export default async function ProjectRequestsPage({
   // those departments) — the exact same rule buildAwaitingMyApprovalWhere
   // already encodes, just evaluated per already-fetched row instead of in
   // SQL.
+  // A department-less (HISTORICAL_IMPORT) row is never in a department-scoped approve scope.
+  const inApproveScope = (departmentId: string | null) => departmentId !== null && scope.approveDepartmentIds.includes(departmentId);
   const rowsWithActions = requests.map((r) => ({
     ...r,
     canDecideNow:
       r.status === "PENDING_APPROVAL" &&
-      (scope.hasGlobalApprove || scope.approveDepartmentIds.includes(r.departmentId)) &&
-      (session.user.role !== Role.ADMIN || adminOrdinaryGlobalApprove || scope.approveDepartmentIds.includes(r.departmentId)),
+      (scope.hasGlobalApprove || inApproveScope(r.departmentId)) &&
+      (session.user.role !== Role.ADMIN || adminOrdinaryGlobalApprove || inApproveScope(r.departmentId)),
     // INTERMEDIATE stage — the exact rule buildAwaitingMyIntermediateApprovalWhere
     // encodes (request still PENDING_INTERMEDIATE_APPROVAL AND this viewer's
     // own selected-approver row is still PENDING), evaluated on the
@@ -155,7 +157,7 @@ export default async function ProjectRequestsPage({
     // whoever originally made the decision. See ApprovalActions'
     // canCompleteSetup and createProjectFromApprovedRequest's doc comment.
     canCompleteSetup:
-      r.status === "APPROVED" && !r.project && (scope.hasGlobalApprove || scope.approveDepartmentIds.includes(r.departmentId)),
+      r.status === "APPROVED" && !r.project && (scope.hasGlobalApprove || inApproveScope(r.departmentId)),
   }));
 
   return (

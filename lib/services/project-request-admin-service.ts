@@ -231,17 +231,21 @@ const lockedSelect = {
   intermediateApprovers: { select: { id: true, approverId: true, status: true }, orderBy: { createdAt: "asc" } },
 } as const satisfies Prisma.ProjectRequestSelect;
 
-type LockedRequest = Prisma.ProjectRequestGetPayload<{ select: typeof lockedSelect }>;
+// STANDARD rows only (lockAndLoad) — and a STANDARD row always has its
+// target department (DB CHECK), so departmentId is narrowed to string here.
+type LockedRequest = Omit<Prisma.ProjectRequestGetPayload<{ select: typeof lockedSelect }>, "departmentId"> & { departmentId: string };
 
 async function lockAndLoad(tx: Prisma.TransactionClient, requestId: string): Promise<LockedRequest> {
   await tx.$queryRaw`SELECT id FROM "ProjectRequest" WHERE id = ${requestId} FOR UPDATE`;
   const r = await tx.projectRequest.findUnique({ where: { id: requestId }, select: lockedSelect });
   if (!r) throw new AdminAbort({ code: "not_found" });
   if (r.source !== "STANDARD") throw new AdminAbort({ code: "not_standard_request" });
-  return r;
+  const { departmentId } = r;
+  if (!departmentId) throw new Error(`STANDARD ProjectRequest ${r.id} has no departmentId — data integrity violation`);
+  return { ...r, departmentId };
 }
 
-function workflowState(r: LockedRequest) {
+function workflowState(r: Prisma.ProjectRequestGetPayload<{ select: typeof lockedSelect }>) {
   return {
     status: r.status,
     departmentId: r.departmentId,
@@ -657,7 +661,7 @@ export async function adminSkipFinal(requestId: string, adminId: string, reason:
       }
       after.push(async () => {
         const fresh = await prisma.projectRequest.findUnique({ where: { id: requestId }, select: { departmentId: true } });
-        if (fresh) await notifyEligibleApproversReadyForProjectCreation(fresh.departmentId, requestId, r.title);
+        if (fresh?.departmentId) await notifyEligibleApproversReadyForProjectCreation(fresh.departmentId, requestId, r.title);
       });
     } else {
       // Still in Intermediate Approval: the request will go straight to

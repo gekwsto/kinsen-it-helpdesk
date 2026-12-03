@@ -29,7 +29,7 @@
  */
 import type { Prisma, Role } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
+import { hasEffectiveEntityPermission, hasEffectiveProjectPermission } from "@/lib/services/department-scope-service";
 import { userHasAssignablePermissionForEntity } from "@/lib/services/assignment-eligibility-service";
 import { canTransferProjectToDepartment } from "@/lib/services/project-workspace-transfer-service";
 
@@ -42,6 +42,14 @@ export interface Actor {
 type Db = Prisma.TransactionClient | typeof prisma;
 
 export const permAt = (a: Actor, departmentId: string | null, key: string) => hasEffectiveEntityPermission(a.userId, a.role, a.customRoleId ?? null, departmentId, key);
+
+/**
+ * perm@B for a PROJECT's own "Department Belongs to": identical to permAt when
+ * B is set; when B is missing (historical import only) ONLY a global grant /
+ * view-all role applies — never the legacy-department fallback, so a missing
+ * assignment never broadens access. Workspace ids are never null.
+ */
+export const projectPermAt = (a: Actor, departmentId: string | null, key: string) => hasEffectiveProjectPermission(a.userId, a.role, a.customRoleId ?? null, departmentId, key);
 
 async function permAtAny(a: Actor, departmentIds: (string | null)[], key: string): Promise<boolean> {
   for (const d of new Set(departmentIds)) if (await permAt(a, d, key)) return true;
@@ -67,16 +75,18 @@ export interface ProjectRef {
 }
 
 /** Department-based part of Project visibility (audience/owner rules are added by hasProjectViewAccess). */
-export const canViewProjectByDepartment = (a: Actor, p: ProjectRef) => permAtAny(a, [p.departmentId, ...p.workspaceIds], "project.view");
-export const canEditProjectFields = (a: Actor, p: ProjectRef) => permAt(a, p.departmentId, "project.edit");
+export async function canViewProjectByDepartment(a: Actor, p: ProjectRef): Promise<boolean> {
+  return (await projectPermAt(a, p.departmentId, "project.view")) || (await permAtAny(a, p.workspaceIds, "project.view"));
+}
+export const canEditProjectFields = (a: Actor, p: ProjectRef) => projectPermAt(a, p.departmentId, "project.edit");
 export const canEditProjectFinancials = canEditProjectFields;
-export const canDeleteProject = (a: Actor, p: ProjectRef) => permAt(a, p.departmentId, "project.delete");
+export const canDeleteProject = (a: Actor, p: ProjectRef) => projectPermAt(a, p.departmentId, "project.delete");
 
 export async function canChangeProjectBusinessDepartment(a: Actor, p: ProjectRef, newDepartmentId: string): Promise<boolean> {
-  return (await permAt(a, p.departmentId, "project.edit")) && (await canTransferProjectToDepartment(a.userId, a.role, newDepartmentId));
+  return (await projectPermAt(a, p.departmentId, "project.edit")) && (await canTransferProjectToDepartment(a.userId, a.role, newDepartmentId));
 }
 export async function canAddProjectWorkspace(a: Actor, p: ProjectRef, departmentId: string): Promise<boolean> {
-  return (await permAt(a, p.departmentId, "project.edit")) && (await permAt(a, departmentId, "project.create"));
+  return (await projectPermAt(a, p.departmentId, "project.edit")) && (await permAt(a, departmentId, "project.create"));
 }
 export const canRemoveProjectWorkspace = (a: Actor, _p: ProjectRef, departmentId: string) => permAt(a, departmentId, "project.edit");
 export const canEditProjectWorkspaceSubDepartment = (a: Actor, _p: ProjectRef, departmentId: string) => permAt(a, departmentId, "project.edit");

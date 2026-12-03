@@ -48,7 +48,7 @@ export interface ProjectRequestRow {
   // NEW request never has one, since that classification moved to
   // Activity. Null for every request submitted after that change.
   projectType: { id: string; name: string } | null;
-  department: { id: string; name: string };
+  department: { id: string; name: string } | null;
   // Phase 3 — distinguishes a STANDARD request (always has a real
   // requester/submittedAt, same as before) from a HISTORICAL_IMPORT one,
   // which may not.
@@ -309,7 +309,7 @@ export function ProjectRequestTable({ requests, emptyMessage }: ProjectRequestTa
                       </button>
                     </TableCell>
                     <TableCell className="text-muted-foreground">{r.projectType?.name ?? "—"}</TableCell>
-                    <TableCell className="text-muted-foreground">{r.department.name}</TableCell>
+                    <TableCell className="text-muted-foreground">{r.department?.name ?? "Not recorded"}</TableCell>
                     <TableCell className="text-muted-foreground">{r.requester ? r.requester.name ?? r.requester.email : "Not recorded"}</TableCell>
                     <TableCell>
                       {/* Phase 3.1: the status badge alone now already
@@ -382,7 +382,7 @@ export function ProjectRequestTable({ requests, emptyMessage }: ProjectRequestTa
                 </div>
                 <div>
                   <span className="text-muted-foreground">Department: </span>
-                  <span className="font-medium">{previewTarget.department.name}</span>
+                  <span className="font-medium">{previewTarget.department?.name ?? "Not recorded"}</span>
                 </div>
                 <div>
                   <span className="text-muted-foreground">Submitted: </span>

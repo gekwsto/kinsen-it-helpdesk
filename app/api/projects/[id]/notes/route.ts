@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/permissions";
-import { hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
+import { hasEffectiveProjectPermission } from "@/lib/services/department-scope-service";
 import { hasProjectViewAccess } from "@/lib/services/project-access-service";
 import { createNoteSchema } from "@/lib/validations";
 import { resolveEligibleMentionUsers } from "@/lib/services/mention-service";
@@ -70,7 +70,7 @@ export async function POST(
 
     // Write access follows project.edit — deliberately a stricter gate than
     // read (project.view). Never Admin-only, never inferred from the UI.
-    const canAddNote = await hasEffectiveEntityPermission(session.user.id, session.user.role, session.user.customRoleId, project.departmentId, "project.edit");
+    const canAddNote = await hasEffectiveProjectPermission(session.user.id, session.user.role, session.user.customRoleId, project.departmentId, "project.edit");
     if (!canAddNote) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
     const body = await req.json();

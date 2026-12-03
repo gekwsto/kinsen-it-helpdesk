@@ -59,6 +59,7 @@ export class WorkspaceRuleError extends Error {
       | "workspace_in_use"
       | "not_subset_of_project"
       | "project_not_found"
+      | "project_department_required"
       | "activity_not_found",
     message: string,
     public readonly details?: Record<string, unknown>
@@ -128,6 +129,18 @@ export async function initializeProjectWorkspaces(tx: Tx, project: { id: string;
   await validateSelection(tx, desired, new Set());
   await tx.projectImplementationWorkspace.createMany({ data: desired.map((d) => ({ projectId: project.id, departmentId: d.departmentId, subDepartmentId: d.subDepartmentId ?? null, createdById: actor.userId })) });
   await audit(tx, "PROJECT", project.id, project.title, "WORKSPACES_INITIALIZED", actor, { implementationWorkspaces: [] }, { implementationWorkspaces: sel(desired.map((d) => ({ departmentId: d.departmentId, subDepartmentId: d.subDepartmentId ?? null }))) }, extra);
+}
+
+/**
+ * Historical import ONLY: records (audit) that a Project was created with NO
+ * implementation Workspace — the source named a Team that matches no
+ * Department, and the approved rule forbids defaulting it from Department
+ * Belongs to. Writes no association; the DB integrity trigger permits an
+ * empty set only for a Project linked to a HISTORICAL_IMPORT request.
+ * Every other path keeps the >= 1 rule (validateSelection).
+ */
+export async function recordHistoricalEmptyProjectWorkspaces(tx: Tx, project: { id: string; title: string }, actor: AuditActor): Promise<void> {
+  await audit(tx, "PROJECT", project.id, project.title, "WORKSPACES_INITIALIZED", actor, { implementationWorkspaces: [] }, { implementationWorkspaces: [] }, { metadata: { source: "historical_import", explicitlyEmpty: true } });
 }
 
 export interface WorkspaceDiff {
@@ -313,6 +326,8 @@ export async function linkActivityToProject(
   await lockActivity(tx, activity.id);
   const project = await tx.project.findUnique({ where: { id: destinationProjectId }, select: { departmentId: true } });
   if (!project) throw new WorkspaceRuleError("project_not_found", "Project not found.");
+  // Historical import without "Department Belongs to": an Activity must never inherit a missing department.
+  if (!project.departmentId) throw new WorkspaceRuleError("project_department_required", "Assign this project's Department Belongs to before linking activities to it.");
   const current = await tx.activityImplementationWorkspace.findMany({ where: { activityId: activity.id }, select: { departmentId: true, subDepartmentId: true } });
   await assertSubsetOfProject(tx, destinationProjectId, current);
   const a = await tx.projectActivity.findUniqueOrThrow({ where: { id: activity.id }, select: { departmentId: true, subDepartmentId: true, subDepartment: { select: { departmentId: true } } } });

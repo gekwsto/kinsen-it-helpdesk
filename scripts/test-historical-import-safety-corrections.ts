@@ -59,7 +59,12 @@ mock.module("next/headers", {
 });
 
 const RUN_ID = Date.now();
-const REAL_SOURCE_XLSX = "/Users/pavloschatzisavvas/Downloads/ProjectList_ 23-11-2026 (15 10).xlsx";
+// The first batch's real export. When it is not available on this machine,
+// HISTORICAL_IMPORT_FIRST_BATCH_XLSX may point at an identity fixture rebuilt
+// from the COMMITTED manifest's own natural keys
+// (scripts/historical-import/build-identity-fixture.ts) — section 1 only
+// depends on title + team + expectedStartDate. The manifest is never modified.
+const REAL_SOURCE_XLSX = process.env.HISTORICAL_IMPORT_FIRST_BATCH_XLSX || "/Users/pavloschatzisavvas/Downloads/ProjectList_ 23-11-2026 (15 10).xlsx";
 const REAL_MANIFEST = path.join(process.cwd(), "scripts/historical-import/manifests/project-list-2026-11-23.json");
 
 async function main() {
@@ -113,7 +118,7 @@ async function main() {
     const { execFile } = await import("child_process");
     const { promisify } = await import("util");
     const execFileAsync = promisify(execFile);
-    await execFileAsync("npx", ["tsx", "scripts/historical-import/generate-manifest.ts", `--manifest=${tmpManifestPath}`], { cwd: process.cwd() });
+    await execFileAsync("npx", ["tsx", "scripts/historical-import/generate-manifest.ts", `--source=${REAL_SOURCE_XLSX}`, `--manifest=${tmpManifestPath}`], { cwd: process.cwd() });
     const after = await fs.readFile(tmpManifestPath, "utf8");
     check("Running generate-manifest.ts again against the SAME source file produces byte-identical output (stable ids, no drift)", before === after);
 
@@ -131,7 +136,7 @@ async function main() {
     manifestForAmbiguity.entries.push(duplicatedEntry);
     await fs.writeFile(tmpManifestPath, JSON.stringify(manifestForAmbiguity, null, 2), "utf8");
 
-    await execFileAsync("npx", ["tsx", "scripts/historical-import/generate-manifest.ts", `--manifest=${tmpManifestPath}`], { cwd: process.cwd() });
+    await execFileAsync("npx", ["tsx", "scripts/historical-import/generate-manifest.ts", `--source=${REAL_SOURCE_XLSX}`, `--manifest=${tmpManifestPath}`], { cwd: process.cwd() });
     const manifestAfterAmbiguity = JSON.parse(await fs.readFile(tmpManifestPath, "utf8"));
     check(
       "A row with ZERO manifest matches is NOT silently given a new id (entry count unchanged, not 20 again)",
@@ -148,7 +153,7 @@ async function main() {
     );
 
     // --approve-new resolves ONLY the unambiguous NO_MATCH case, never the ambiguous one.
-    await execFileAsync("npx", ["tsx", "scripts/historical-import/generate-manifest.ts", `--manifest=${tmpManifestPath}`, "--approve-new"], { cwd: process.cwd() });
+    await execFileAsync("npx", ["tsx", "scripts/historical-import/generate-manifest.ts", `--source=${REAL_SOURCE_XLSX}`, `--manifest=${tmpManifestPath}`, "--approve-new"], { cwd: process.cwd() });
     const manifestAfterApprove = JSON.parse(await fs.readFile(tmpManifestPath, "utf8"));
     check("--approve-new assigns a fresh id for the unambiguous NO_MATCH row", manifestAfterApprove.entries.length === manifestForAmbiguity.entries.length + 1);
     const reviewRequiredAfterApprove = JSON.parse(await fs.readFile(reviewRequiredPath, "utf8"));

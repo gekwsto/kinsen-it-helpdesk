@@ -470,13 +470,17 @@ export const createHistoricalProjectRequestSchema = z.object({
   // id a re-run couldn't recognize.
   externalSourceId: z.string().trim().min(1, "External source id is required"),
 
-  departmentId: z.string().trim().min(1, "Department is required"),
+  // null = Department Belongs to unknown (historical only; DB CHECK allows it
+  // only for HISTORICAL_IMPORT). Never defaulted.
+  departmentId: z.string().trim().min(1, "Department is required").nullable(),
   // Multi-Workspace: the historical Project's implementation Workspaces.
   // Explicit when known; omitted → the record is implemented by its own
   // recorded Department (the same documented rule the multi-workspace
   // migration applied to every historical record), audited as such.
   implementationDepartmentIds: z.array(z.string().trim().min(1)).min(1).optional()
     .refine((ids) => !ids || new Set(ids).size === ids.length, "Each implementing department can be selected only once."),
+  // true = explicitly NO implementation Workspace (never defaulted).
+  noImplementationWorkspaces: z.literal(true).optional(),
 
   // All optional/nullable — set ONLY when the source data genuinely
   // supports them. `null` and omission are both "unknown", never a
@@ -493,7 +497,12 @@ export const createHistoricalProjectRequestSchema = z.object({
   // The Project's OWN current lifecycle state — independent of the
   // request's (always APPROVED) status; see this feature's own "Preserve
   // Project lifecycle status independently from Request approval state."
-  projectStatus: z.nativeEnum(ProjectStatus),
+  // Either the canonical status, the EXACT status definition (canonical
+  // status derived from it), or both (must agree — checked by the service).
+  projectStatus: z.nativeEnum(ProjectStatus).optional(),
+  projectStatusDefinitionId: z.string().trim().min(1).optional(),
+  // Manual Expected Total Initial Days (null allowed); omitted = automatic.
+  expectedTotalInitialDays: z.number().int().min(0).nullable().optional(),
   projectTitle: z.string().trim().min(3).max(200).optional(),
   projectDescription: z.string().trim().max(5000).nullable().optional(),
   startDate: z.string().min(1).nullable().optional(),
@@ -512,7 +521,9 @@ export const createHistoricalProjectRequestSchema = z.object({
   audienceDepartmentIds: z.array(z.string()).default([]),
   audienceBusinessUnitIds: z.array(z.string()).default([]),
   responsiblePeopleIds: z.array(z.string()).default([]),
-});
+})
+  .refine((d) => !!d.projectStatus || !!d.projectStatusDefinitionId, { message: "Project status or status definition is required", path: ["projectStatus"] })
+  .refine((d) => !(d.noImplementationWorkspaces && d.implementationDepartmentIds?.length), { message: "Choose implementing departments or none, not both.", path: ["implementationDepartmentIds"] });
 
 export type CreateHistoricalProjectRequestSchemaInput = z.infer<typeof createHistoricalProjectRequestSchema>;
 

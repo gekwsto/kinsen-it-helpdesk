@@ -52,10 +52,11 @@ export default async function NewProjectPage({
     // tied to whoever originally clicked Approve. Never a distinguishable
     // error state here; just send them back to the request itself, where
     // canViewProjectRequest decides what (if anything) they're allowed to see.
+    // A department-less request (HISTORICAL_IMPORT only) is never set up here.
     const canCompleteSetup =
-      !!request &&
+      !!request?.departmentId &&
       (await hasEffectiveEntityPermission(session.user.id, session.user.role, session.user.customRoleId, request.departmentId, "projectRequest.approve"));
-    if (!request || request.status !== "APPROVED" || !canCompleteSetup) {
+    if (!request || !request.department || request.status !== "APPROVED" || !canCompleteSetup) {
       redirect(`/project-requests/${projectRequestId}`);
     }
 

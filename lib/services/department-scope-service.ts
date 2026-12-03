@@ -942,6 +942,28 @@ export async function hasEffectiveEntityPermission(
 }
 
 /**
+ * hasEffectiveEntityPermission for a PROJECT or PROJECT REQUEST record.
+ * Identical when the record has a department. When it has NONE, the legacy
+ * default-department fallback is NOT applied: only a global grant or a
+ * view-all role authorizes. Since the multi-workspace migration (which
+ * refused to finish while any Project had a NULL departmentId), a null
+ * department on these records only ever means "historical import, Department
+ * Belongs to unknown" — and a missing assignment must never grant the
+ * legacy department's members access.
+ */
+export async function hasEffectiveProjectPermission(
+  userId: string,
+  role: Role,
+  customRoleId: string | null | undefined,
+  recordDepartmentId: string | null,
+  permissionKey: string
+): Promise<boolean> {
+  if (recordDepartmentId) return hasEffectiveEntityPermission(userId, role, customRoleId, recordDepartmentId, permissionKey);
+  if (canViewAllDepartments(role)) return true;
+  return hasPermission(role, permissionKey, customRoleId);
+}
+
+/**
  * Resolves the single department a new Ticket/Project/Activity should be
  * created in. An explicit requestedDepartmentId is validated against real
  * membership + the given permission key (ADMIN bypasses). Omitted -> falls

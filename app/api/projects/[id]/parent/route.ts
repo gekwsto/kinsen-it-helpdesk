@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/permissions";
-import { hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
+import { hasEffectiveProjectPermission } from "@/lib/services/department-scope-service";
 import { parseAssociationBody, setProjectParent } from "@/lib/services/project-parent-service";
 import { publishProjectListInvalidation } from "@/lib/realtime/project-list-invalidation";
 import { projectParentErrorResponse } from "@/lib/project-parent-route-helpers";
@@ -20,7 +20,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
     const session = await requireAuth();
     const project = await prisma.project.findUnique({ where: { id }, select: { id: true, departmentId: true } });
     if (!project) return NextResponse.json({ code: "project_not_found", error: "Project not found." }, { status: 404 });
-    const canEdit = await hasEffectiveEntityPermission(session.user.id, session.user.role, session.user.customRoleId, project.departmentId, "project.edit");
+    const canEdit = await hasEffectiveProjectPermission(session.user.id, session.user.role, session.user.customRoleId, project.departmentId, "project.edit");
     if (!canEdit) return NextResponse.json({ code: "forbidden", error: "Forbidden" }, { status: 403 });
 
     const body = await req.json();

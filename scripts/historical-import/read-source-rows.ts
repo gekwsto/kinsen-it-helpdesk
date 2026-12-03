@@ -68,6 +68,8 @@ const HEADER_TO_KEY: Record<string, keyof SourceRow> = {
   "Περιγραφή": "description",
 };
 
+const OPTIONAL_HEADERS = new Set(["Department Type", "ProjectsList_RES_LIST_ProjectList_COLUMN_EstimatedCost", "Actual Cost", "Περιγραφή"]);
+
 function cellToPlain(value: ExcelJS.CellValue): string | number | boolean | null {
   if (value === null || value === undefined) return null;
   if (value instanceof Date) return value.toISOString();
@@ -92,7 +94,10 @@ export async function readProjectListRows(filePath: string): Promise<SourceRow[]
     }
   });
 
-  const missingHeaders = Object.keys(HEADER_TO_KEY).filter((h) => !Array.from(columnKeyByIndex.values()).includes(HEADER_TO_KEY[h]));
+  // Columns a later export may legitimately omit (the 2026-12-03 export has
+  // no Department Type / cost / description columns). A missing OPTIONAL
+  // column reads as null for every row; every other column stays mandatory.
+  const missingHeaders = Object.keys(HEADER_TO_KEY).filter((h) => !OPTIONAL_HEADERS.has(h) && !Array.from(columnKeyByIndex.values()).includes(HEADER_TO_KEY[h]));
   if (missingHeaders.length > 0) {
     throw new Error(`Source file is missing expected column(s): ${missingHeaders.join(", ")} — refusing to guess a different mapping.`);
   }
@@ -101,7 +106,10 @@ export async function readProjectListRows(filePath: string): Promise<SourceRow[]
   for (let rowNumber = 2; rowNumber <= sheet.rowCount; rowNumber++) {
     const row = sheet.getRow(rowNumber);
     if (row.cellCount === 0) continue;
-    const partial: Partial<SourceRow> = { excelRow: rowNumber };
+    // Every known key starts as null, so an absent optional column (or an
+    // empty cell) is an explicit null — never undefined.
+    const partial: Partial<SourceRow> = Object.fromEntries(Object.values(HEADER_TO_KEY).map((k) => [k, null]));
+    partial.excelRow = rowNumber;
     row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
       const key = columnKeyByIndex.get(colNumber);
       if (!key) return;

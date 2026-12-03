@@ -103,6 +103,15 @@ export async function POST(req: NextRequest) {
       if (!project) {
         return NextResponse.json({ error: "Project not found" }, { status: 404 });
       }
+      // A Project with no "Department Belongs to" (historical import only)
+      // gets no Activities until one is assigned — an Activity must never
+      // inherit a missing department (that would fall back to the legacy one).
+      if (!project.departmentId) {
+        return NextResponse.json(
+          { error: "Assign this project's Department Belongs to before adding activities.", code: "project_department_required" },
+          { status: 400 }
+        );
+      }
       // A new Project Activity INHERITS the Project's "Department Belongs to".
       if (data.departmentId && project.departmentId && data.departmentId !== project.departmentId) {
         return NextResponse.json(

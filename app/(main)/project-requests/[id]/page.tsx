@@ -8,7 +8,7 @@ import { canViewProjectRequest, listProjectRequestDestinationDepartments } from 
 import { isActiveGlobalAdmin, adminActionAvailability, getProjectRequestAuditEvents } from "@/lib/services/project-request-admin-service";
 import { AdminManagementPanel } from "@/components/project-requests/admin-management-panel";
 import { ProjectRequestAuditHistory } from "@/components/project-requests/project-request-audit-history";
-import { hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
+import { hasEffectiveProjectPermission } from "@/lib/services/department-scope-service";
 import { hasExplicitProjectRequestGrant, APPROVE_PERMISSION_KEY } from "@/lib/services/project-request-approver-eligibility-service";
 import { Role } from "@prisma/client";
 import { PROJECT_PRIORITY_LABEL } from "@/lib/project-priority";
@@ -58,7 +58,9 @@ export default async function ProjectRequestDetailPage({
   // yet instead) — the same underlying authority, "may finalize this
   // department's requests right now," just applied at two different stages
   // of the same request's lifecycle. One permission lookup either way.
-  const hasApprovePermission = await hasEffectiveEntityPermission(
+  // No target department (HISTORICAL_IMPORT only): global grant only, never
+  // the legacy-department fallback.
+  const hasApprovePermission = await hasEffectiveProjectPermission(
     session.user.id,
     session.user.role,
     session.user.customRoleId,
@@ -72,7 +74,7 @@ export default async function ProjectRequestDetailPage({
   // instead. decideApproval enforces the same rule server-side.
   const adminNeedsFinalOverride =
     session.user.role === Role.ADMIN &&
-    !(await hasExplicitProjectRequestGrant(session.user.id, session.user.role, session.user.customRoleId, request.departmentId, APPROVE_PERMISSION_KEY));
+    !(request.departmentId && (await hasExplicitProjectRequestGrant(session.user.id, session.user.role, session.user.customRoleId, request.departmentId, APPROVE_PERMISSION_KEY)));
   const canDecideNow = request.status === "PENDING_APPROVAL" && hasApprovePermission && !adminNeedsFinalOverride;
 
   // THIS viewer's own intermediate-approver row, only if the requester
@@ -129,7 +131,7 @@ export default async function ProjectRequestDetailPage({
                 classification moved to Activity still shows its original
                 type; a NEW request never has one. */}
             {request.projectType ? `${request.projectType.name} · ` : ""}
-            {request.department.name}
+            {request.department?.name ?? "Department not recorded"}
           </p>
         </div>
         <ProjectRequestStatusBadge status={request.status} />
@@ -148,10 +150,10 @@ export default async function ProjectRequestDetailPage({
             expectedBenefits: request.expectedBenefits ?? "",
             replacesExisting: request.replacesExisting,
             replacementDescription: request.replacementDescription ?? "",
-            departmentId: request.departmentId,
+            departmentId: request.departmentId ?? "",
           }}
           departments={
-            destinationDepartments.some((d) => d.id === request.departmentId)
+            !request.department || destinationDepartments.some((d) => d.id === request.departmentId)
               ? destinationDepartments
               : [{ id: request.department.id, name: `${request.department.name} (inactive)` }, ...destinationDepartments]
           }

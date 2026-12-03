@@ -142,7 +142,9 @@ async function main() {
   check("16. ...no new per-request 'preview' API route was added — Preview is purely a client-side dialog over already-fetched list data", !previewRouteExists);
 
   // 7. The page computes canDecideNow from ONE already-resolved scope — never a per-row permission query.
-  check("7. The page computes canDecideNow from the SAME scope object already resolved once for the where-clause — not a second per-row lookup", /scope\.hasGlobalApprove \|\| scope\.approveDepartmentIds\.includes\(r\.departmentId\)/.test(pageSrc));
+  check("7. The page computes canDecideNow from the SAME scope object already resolved once for the where-clause — not a second per-row lookup", /scope\.hasGlobalApprove \|\| (scope\.approveDepartmentIds\.includes\(r\.departmentId\)|inApproveScope\(r\.departmentId\))/.test(pageSrc) &&
+      // The null-safe helper (department-less HISTORICAL_IMPORT rows) reads the SAME resolved scope — no per-row query.
+      (!/inApproveScope\(/.test(pageSrc) || /const inApproveScope = \(departmentId: string \| null\) => departmentId !== null && scope\.approveDepartmentIds\.includes\(departmentId\)/.test(pageSrc)));
   check("...and it maps over the already-fetched `requests` array in plain JS — no additional Prisma query inside the map", /requests\.map\(\(r\) => \(\{[\s\S]{0,600}canDecideNow:/.test(pageSrc));
 
   let prisma: typeof import("@/lib/prisma").prisma;
