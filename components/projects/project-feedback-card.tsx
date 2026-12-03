@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -8,24 +9,24 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Separator } from "@/components/ui/separator";
 import { formatDate, cn } from "@/lib/utils";
-import { MessageSquareHeart } from "lucide-react";
+import { Loader2, MessageSquareHeart } from "lucide-react";
 
 const SCALE = [
-  { value: 1, label: "Καθόλου" },
-  { value: 2, label: "Λίγο" },
-  { value: 3, label: "Ούτε λίγο ούτε πολύ" },
-  { value: 4, label: "Αρκετά" },
-  { value: 5, label: "Πολύ" },
+  { value: 1, label: "Not at all" },
+  { value: 2, label: "Slightly" },
+  { value: 3, label: "Neutral" },
+  { value: 4, label: "Quite" },
+  { value: 5, label: "Very" },
 ] as const;
 
 export type RatingField = "deliverySpeedRating" | "communicationRating" | "functionalityRating" | "easeOfUseRating" | "overallRating";
 
 const QUESTIONS: { field: RatingField; label: string }[] = [
-  { field: "deliverySpeedRating", label: "Πόσο ικανοποιημένοι είστε με την ταχύτητα παράδοσης του έργου;" },
-  { field: "communicationRating", label: "Πόσο ικανοποιημένοι είστε με την επικοινωνία με την ομάδα;" },
-  { field: "functionalityRating", label: "Πόσο ικανοποιημένοι είστε με τις λειτουργίες που παραδόθηκαν;" },
-  { field: "easeOfUseRating", label: "Πόσο ικανοποιημένοι είστε με την ευκολία χρήσης;" },
-  { field: "overallRating", label: "Πόσο ικανοποιημένοι είστε συνολικά από την υλοποίηση;" },
+  { field: "deliverySpeedRating", label: "How satisfied are you with the delivery speed of the project?" },
+  { field: "communicationRating", label: "How satisfied are you with the communication with the team?" },
+  { field: "functionalityRating", label: "How satisfied are you with the delivered functionality?" },
+  { field: "easeOfUseRating", label: "How satisfied are you with the ease of use?" },
+  { field: "overallRating", label: "How satisfied are you with the project overall?" },
 ];
 
 export interface SubmittedProjectFeedback {
@@ -73,13 +74,13 @@ function ratingsFromFeedback(feedback: SubmittedProjectFeedback): RatingValues {
   };
 }
 
-/** Read-only "Σχετικό Έργο" section — existing Project information only, never an editable control. Shared by both the editable-form and readonly-summary render paths below. */
+/** Read-only "Related Project" section — existing Project information only, never an editable control. Shared by both the editable-form and readonly-summary render paths below. */
 function ProjectSummarySection({ summary }: { summary: ProjectFeedbackSummaryInfo }) {
   return (
     <div className="rounded-lg border bg-muted/20 p-4 space-y-2 text-sm">
-      <h3 className="text-sm font-semibold mb-1">Σχετικό Έργο</h3>
+      <h3 className="text-sm font-semibold mb-1">Related Project</h3>
       <p>
-        <span className="text-muted-foreground">Τίτλος: </span>
+        <span className="text-muted-foreground">Title: </span>
         <span className="font-medium">{summary.title}</span>
       </p>
       <p>
@@ -87,11 +88,11 @@ function ProjectSummarySection({ summary }: { summary: ProjectFeedbackSummaryInf
         {summary.departmentName ?? "—"}
       </p>
       <p>
-        <span className="text-muted-foreground">Ημερομηνία Έναρξης: </span>
+        <span className="text-muted-foreground">Start Date: </span>
         {summary.expectedStartDate ? formatDate(summary.expectedStartDate) : "—"}
       </p>
       <p>
-        <span className="text-muted-foreground">Ημερομηνία Ολοκλήρωσης: </span>
+        <span className="text-muted-foreground">End Date: </span>
         {summary.expectedFinishDate ? formatDate(summary.expectedFinishDate) : "—"}
       </p>
       <p>
@@ -175,6 +176,12 @@ export function ProjectFeedbackCard({ projectId, isProjectCompleted, initialFeed
   const [requirementsDelivered, setRequirementsDelivered] = useState(initialFeedback?.requirementsDelivered ?? false);
   const [comments, setComments] = useState(initialFeedback?.comments ?? "");
   const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  // Synchronous re-entry guard — `submitting` state only disables the
+  // button on the NEXT render, so a fast double click / double Enter could
+  // otherwise fire two POSTs before React re-renders.
+  const inFlight = useRef(false);
+  const router = useRouter();
 
   const isUpdate = feedback !== null;
 
@@ -186,7 +193,7 @@ export function ProjectFeedbackCard({ projectId, isProjectCompleted, initialFeed
         <CardHeader className="pb-3">
           <CardTitle className="text-sm flex items-center gap-2">
             <MessageSquareHeart className="h-4 w-4" />
-            Αξιολόγηση Έργου
+            Project Feedback
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -199,16 +206,16 @@ export function ProjectFeedbackCard({ projectId, isProjectCompleted, initialFeed
             ))}
           </div>
           <p className="text-sm">
-            <span className="text-muted-foreground">Παραδόθηκαν όλες οι συμφωνημένες προδιαγραφές: </span>
-            <span className="font-medium">{feedback.requirementsDelivered ? "Ναι" : "Όχι"}</span>
+            <span className="text-muted-foreground">Requirements Delivered: </span>
+            <span className="font-medium">{feedback.requirementsDelivered ? "Yes" : "No"}</span>
           </p>
           {feedback.comments && (
             <div className="text-sm">
-              <p className="text-muted-foreground mb-1">Σχόλια:</p>
+              <p className="text-muted-foreground mb-1">Comments:</p>
               <p className="whitespace-pre-wrap">&ldquo;{feedback.comments}&rdquo;</p>
             </div>
           )}
-          <p className="text-xs text-muted-foreground">Υποβλήθηκε: {formatDate(feedback.createdAt)}</p>
+          <p className="text-xs text-muted-foreground">Submitted: {formatDate(feedback.createdAt)}</p>
           <Separator />
           <ProjectSummarySection summary={projectSummary} />
         </CardContent>
@@ -220,11 +227,17 @@ export function ProjectFeedbackCard({ projectId, isProjectCompleted, initialFeed
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (inFlight.current) return;
     if (!allRatingsSelected) {
-      toast.error("Επιλέξτε μία απάντηση για κάθε ερώτηση.");
+      const message = "Please select an answer for each question.";
+      setSubmitError(message);
+      toast.error(message);
       return;
     }
+    inFlight.current = true;
     setSubmitting(true);
+    setSubmitError(null);
+    let succeeded = false;
     try {
       const res = await fetch(`/api/projects/${projectId}/feedback`, {
         method: "POST",
@@ -241,7 +254,7 @@ export function ProjectFeedbackCard({ projectId, isProjectCompleted, initialFeed
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        throw new Error(err.error ?? "Η υποβολή της αξιολόγησης απέτυχε.");
+        throw new Error(err.error ?? "Failed to submit feedback.");
       }
       const saved = await res.json();
       setFeedback({
@@ -255,11 +268,27 @@ export function ProjectFeedbackCard({ projectId, isProjectCompleted, initialFeed
         createdAt: saved.createdAt,
         updatedAt: saved.updatedAt,
       });
-      toast.success("Ευχαριστούμε για την αξιολόγησή σας");
+      succeeded = true;
+      // The shared root <Toaster /> outlives client-side navigation, so the
+      // toast stays visible on the Project page. `created` comes from the
+      // existing API response (201 first submission / 200 update).
+      toast.success(saved.created === false ? "Feedback updated successfully." : "Feedback submitted successfully. Thank you for sharing your feedback.");
+      router.push(`/projects/${projectId}`);
+      // Re-fetch the Project page's server data so its Feedback CTA shows
+      // the submitted state immediately (never a stale router-cache copy).
+      router.refresh();
     } catch (error: any) {
-      toast.error(error.message ?? "Η υποβολή της αξιολόγησης απέτυχε.");
+      // Stay on the form: every entered value is untouched component state.
+      const message = error?.message || "Failed to submit feedback.";
+      setSubmitError(message);
+      toast.error(message);
     } finally {
-      setSubmitting(false);
+      // On success the form stays locked until the navigation unmounts it —
+      // no second submission can start in between.
+      if (!succeeded) {
+        inFlight.current = false;
+        setSubmitting(false);
+      }
     }
   };
 
@@ -268,9 +297,9 @@ export function ProjectFeedbackCard({ projectId, isProjectCompleted, initialFeed
       <CardHeader className="pb-3">
         <CardTitle className="text-sm flex items-center gap-2">
           <MessageSquareHeart className="h-4 w-4" />
-          Αξιολόγηση Έργου
+          Project Feedback
         </CardTitle>
-        <p className="text-xs text-muted-foreground">Αξιολογήστε το ολοκληρωμένο έργο επιλέγοντας μία απάντηση για κάθε ερώτηση.</p>
+        <p className="text-xs text-muted-foreground">Rate the completed project by selecting one answer for each question.</p>
       </CardHeader>
       <CardContent>
         <form onSubmit={handleSubmit} className="space-y-4">
@@ -288,15 +317,15 @@ export function ProjectFeedbackCard({ projectId, isProjectCompleted, initialFeed
               onChange={(e) => setRequirementsDelivered(e.target.checked)}
             />
             <Label htmlFor="requirements-delivered" className="cursor-pointer font-normal">
-              Παραδόθηκαν όλες οι συμφωνημένες προδιαγραφές
+              All agreed requirements were delivered
             </Label>
           </div>
 
           <div className="space-y-2">
-            <Label htmlFor="feedback-comments">Προαιρετικά Σχόλια</Label>
+            <Label htmlFor="feedback-comments">Comments (optional)</Label>
             <Textarea
               id="feedback-comments"
-              placeholder="Προσθέστε οποιοδήποτε επιπλέον σχόλιο για το έργο..."
+              placeholder="Add any additional comments about the project..."
               value={comments}
               disabled={submitting}
               onChange={(e) => setComments(e.target.value)}
@@ -308,9 +337,16 @@ export function ProjectFeedbackCard({ projectId, isProjectCompleted, initialFeed
           <Separator />
           <ProjectSummarySection summary={projectSummary} />
 
+          {submitError && (
+            <p role="alert" className="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm text-destructive" data-testid="feedback-submit-error">
+              {submitError}
+            </p>
+          )}
+
           <div className="flex justify-end">
-            <Button type="submit" disabled={submitting || !allRatingsSelected}>
-              {isUpdate ? "Ενημέρωση Αξιολόγησης" : "Υποβολή Αξιολόγησης"}
+            <Button type="submit" disabled={submitting || !allRatingsSelected} aria-busy={submitting}>
+              {submitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />}
+              {isUpdate ? "Update Feedback" : "Submit Feedback"}
             </Button>
           </div>
         </form>

@@ -165,7 +165,7 @@ async function main() {
     await page.goto(`${BASE_URL}/projects/${project.id}`, { waitUntil: "load" });
     await page.waitForTimeout(800);
     check("(sanity) Badge shows COMPLETED on initial load", (await page.locator("[data-project-status-id]").first().innerText()).includes("Completed"));
-    check("(sanity) 'Αξιολόγηση Έργου' form is visible (COMPLETED, eligible requester, no feedback yet)", (await page.getByText("Αξιολόγηση Έργου", { exact: true }).count()) === 1);
+    check("(sanity) 'Project Feedback' form is visible (COMPLETED, eligible requester, no feedback yet)", (await page.locator("main").getByRole("heading", { name: "Project Feedback", exact: true }).count()) === 1);
 
     // ══════════════════════ 14-19. Real dropdown: COMPLETED -> IN_PROGRESS ══════════════════════
     console.log("\n=== 14-19. Real dropdown interaction: COMPLETED -> IN_PROGRESS ===\n");
@@ -176,7 +176,7 @@ async function main() {
     check("16. Dropdown immediately displays IN PROGRESS — no reload", (await page.getByRole("button", { name: /change project status/i }).innerText()).toUpperCase().includes("IN PROGRESS"));
     check("17. Status badge immediately displays IN PROGRESS", (await page.locator("[data-project-status-id]").first().innerText()).includes("In Progress"));
     check("18. No manual page refresh was performed between the click and these checks (by construction of this test)", true);
-    check("22. Completion-dependent UI ('Αξιολόγηση Έργου' form) disappears immediately — status is no longer COMPLETED, and no feedback exists yet", (await page.getByText("Αξιολόγηση Έργου", { exact: true }).count()) === 0);
+    check("22. Completion-dependent UI ('Project Feedback' form) disappears immediately — status is no longer COMPLETED, and no feedback exists yet", (await page.locator("main").getByRole("heading", { name: "Project Feedback", exact: true }).count()) === 0);
 
     await page.reload({ waitUntil: "load" });
     await page.waitForTimeout(600);
@@ -189,7 +189,7 @@ async function main() {
     check("20. DB status becomes COMPLETED again", dbAfter2?.status === "COMPLETED");
     check("...dropdown immediately displays COMPLETED", (await page.getByRole("button", { name: /change project status/i }).innerText()).toUpperCase().includes("COMPLETED"));
     check("...badge immediately displays COMPLETED", (await page.locator("[data-project-status-id]").first().innerText()).includes("Completed"));
-    check("...'Αξιολόγηση Έργου' form reappears immediately (status is COMPLETED again, still no feedback submitted)", (await page.getByText("Αξιολόγηση Έργου", { exact: true }).count()) === 1);
+    check("...'Project Feedback' form reappears immediately (status is COMPLETED again, still no feedback submitted)", (await page.locator("main").getByRole("heading", { name: "Project Feedback", exact: true }).count()) === 1);
 
     // ══════════════════════ 21. Failed mutation never leaves false/stale dropdown state ══════════════════════
     console.log("\n=== 21. A FAILED status mutation leaves the dropdown showing the real, unchanged status ===\n");
@@ -210,39 +210,39 @@ async function main() {
     // ══════════════════════ 23. Existing submitted Feedback remains visible, but becomes readonly, after status moves away from COMPLETED ══════════════════════
     console.log("\n=== 23. Existing submitted Feedback stays visible (historical record) but becomes readonly once status moves away from COMPLETED ===\n");
     const QUESTIONS = [
-      "Πόσο ικανοποιημένοι είστε με την ταχύτητα παράδοσης του έργου;",
-      "Πόσο ικανοποιημένοι είστε με την επικοινωνία με την ομάδα;",
-      "Πόσο ικανοποιημένοι είστε με τις λειτουργίες που παραδόθηκαν;",
-      "Πόσο ικανοποιημένοι είστε με την ευκολία χρήσης;",
-      "Πόσο ικανοποιημένοι είστε συνολικά από την υλοποίηση;",
+      "How satisfied are you with the delivery speed of the project?",
+      "How satisfied are you with the communication with the team?",
+      "How satisfied are you with the delivered functionality?",
+      "How satisfied are you with the ease of use?",
+      "How satisfied are you with the project overall?",
     ];
     // The full form no longer lives on /projects/[id] at all — the CTA
     // there only ever links to the dedicated standalone page.
     await Promise.all([
       page.waitForURL((url) => url.pathname === `/projects/${project.id}/feedback`, { timeout: 10000 }),
-      page.getByRole("link", { name: "Μετάβαση στην Αξιολόγηση", exact: true }).click(),
+      page.getByRole("link", { name: "Give Feedback", exact: true }).click(),
     ]);
     for (const q of QUESTIONS) await selectRating(page, q, 4);
-    await page.getByLabel("Παραδόθηκαν όλες οι συμφωνημένες προδιαγραφές", { exact: true }).check();
+    await page.getByLabel("All agreed requirements were delivered", { exact: true }).check();
     await page.fill("#feedback-comments", `${TAG} status-refresh regression comment`);
     await Promise.all([
-      page.waitForResponse((r) => r.url().includes(`/api/projects/${project.id}/feedback`) && r.request().method() === "POST"),
-      page.getByRole("button", { name: "Υποβολή Αξιολόγησης", exact: true }).click(),
+      page.waitForURL((url) => url.pathname === `/projects/${project.id}`, { timeout: 60000 }),
+      page.getByRole("button", { name: "Submit Feedback", exact: true }).click(),
     ]);
-    await page.waitForTimeout(500);
-    check("(fixture) Feedback submitted successfully -> button becomes 'Ενημέρωση Αξιολόγησης' (editable update)", (await page.getByRole("button", { name: "Ενημέρωση Αξιολόγησης", exact: true }).count()) === 1);
+    await page.getByTestId("feedback-submitted-indicator").waitFor({ timeout: 30000 });
+    check("(fixture) Feedback submitted successfully -> back on the Project page, CTA shows the submitted state", (await page.getByRole("link", { name: "View / Edit Feedback", exact: true }).count()) === 1);
 
     await page.goto(`${BASE_URL}/projects/${project.id}`, { waitUntil: "load" });
     await page.waitForTimeout(500);
     await changeStatusViaDropdown(page, /in progress/i);
-    check("23. After moving status AWAY from COMPLETED, the CTA (and thus the ALREADY-SUBMITTED Feedback it links to) remains visible — historical record, not re-hidden", (await page.getByText("Αξιολόγηση Έργου", { exact: true }).count()) === 1);
-    check("...the CTA still offers 'Προβολή / Ενημέρωση Αξιολόγησης' (feedback exists, even though the Project is no longer COMPLETED)", (await page.getByRole("link", { name: "Προβολή / Ενημέρωση Αξιολόγησης", exact: true }).count()) === 1);
+    check("23. After moving status AWAY from COMPLETED, the CTA (and thus the ALREADY-SUBMITTED Feedback it links to) remains visible — historical record, not re-hidden", (await page.locator("main").getByRole("heading", { name: "Project Feedback", exact: true }).count()) === 1);
+    check("...the CTA still offers 'View / Edit Feedback' (feedback exists, even though the Project is no longer COMPLETED)", (await page.getByRole("link", { name: "View / Edit Feedback", exact: true }).count()) === 1);
 
-    await page.getByRole("link", { name: "Προβολή / Ενημέρωση Αξιολόγησης", exact: true }).click();
+    await page.getByRole("link", { name: "View / Edit Feedback", exact: true }).click();
     await page.waitForURL((url) => url.pathname === `/projects/${project.id}/feedback`, { timeout: 10000 });
     await page.waitForTimeout(300);
     check("...the dedicated page still shows the real submitted rating (4 / 5)", (await page.getByText("4 / 5", { exact: true }).first().count()) === 1);
-    check("...but is now READONLY — no editable scale inputs and no update button, since the Project is no longer COMPLETED", (await page.locator('input[type="radio"]').count()) === 0 && (await page.getByRole("button", { name: /Ενημέρωση Αξιολόγησης|Υποβολή Αξιολόγησης/, exact: true }).count()) === 0);
+    check("...but is now READONLY — no editable scale inputs and no update button, since the Project is no longer COMPLETED", (await page.locator('input[type="radio"]').count()) === 0 && (await page.getByRole("button", { name: /Update Feedback|Submit Feedback/, exact: true }).count()) === 0);
   } finally {
     await browser.close();
     try {

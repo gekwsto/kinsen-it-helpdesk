@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
-import { ProjectStatus, type Prisma } from "@prisma/client";
+import { ProjectStatus, type Prisma, type Role } from "@prisma/client";
+import { hasPermission } from "@/lib/permissions";
 import type { ProjectFeedbackInput } from "@/lib/validations";
 import { createInAppNotification } from "@/lib/notifications/create-notification";
 import { microsoftGraph } from "@/lib/microsoft-graph";
@@ -459,6 +460,169 @@ export async function getProjectFeedbackTrackingOverview(filter: { departmentId?
   });
 }
 
+// ─── Global read-only review (Administration -> Project Feedback) ──────────
+
+/** The single GLOBAL permission behind every feedback REVIEW page and API. */
+export const PROJECT_FEEDBACK_REVIEW_PERMISSION = "projectFeedback.view";
+
+/**
+ * Can this user review ALL Project Feedback (every Company, Department and
+ * Workspace)? Exactly the GLOBAL `projectFeedback.view` permission, granted
+ * through Role Management (system role or custom role) — independent of
+ * memberships, the active workspace, recipient eligibility and Project
+ * access. It grants review only: never Project access, never submit/edit/
+ * delete (upsertProjectFeedback keeps its own recipient-only rule).
+ */
+export async function canReviewAllProjectFeedback(user: { role: Role; customRoleId?: string | null }): Promise<boolean> {
+  return hasPermission(user.role, PROJECT_FEEDBACK_REVIEW_PERMISSION, user.customRoleId);
+}
+
+const REVIEW_USER_SELECT = { select: { id: true, name: true, email: true, isActive: true } } as const;
+
+const REVIEW_SUBMISSION_SELECT = {
+  id: true,
+  deliverySpeedRating: true,
+  communicationRating: true,
+  functionalityRating: true,
+  easeOfUseRating: true,
+  overallRating: true,
+  requirementsDelivered: true,
+  legacySatisfactionScore: true,
+  comments: true,
+  createdAt: true,
+  updatedAt: true,
+  submittedByUserId: true,
+  submittedByUser: REVIEW_USER_SELECT,
+} as const;
+
+export type ProjectFeedbackReviewUser = { id: string; name: string | null; email: string; isActive: boolean };
+
+export type ProjectFeedbackReviewSubmission = {
+  id: string;
+  deliverySpeedRating: number | null;
+  communicationRating: number | null;
+  functionalityRating: number | null;
+  easeOfUseRating: number | null;
+  overallRating: number | null;
+  requirementsDelivered: boolean | null;
+  legacySatisfactionScore: number | null;
+  comments: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+  submittedByUserId: string;
+  submittedByUser: ProjectFeedbackReviewUser;
+  /** A legacy (pre five-rating) row: all five ratings are null; its legacy score is shown instead. */
+  isLegacy: boolean;
+  /** Whether the submitter holds a persisted obligation on this Project (otherwise a historical/other submission). */
+  isObligated: boolean;
+};
+
+export type ProjectFeedbackReview = {
+  project: {
+    id: string;
+    title: string;
+    status: ProjectStatus;
+    feedbackRequestedAt: Date | null;
+    departmentId: string | null;
+    projectRequestId: string | null;
+    department: { id: string; name: string } | null;
+    projectRequest: { id: string; title: string } | null;
+  };
+  tracking: ProjectFeedbackTracking;
+  /** Every persisted obligation (active and inactive recipients), oldest first. */
+  obligations: { user: ProjectFeedbackReviewUser; requestedAt: Date; required: boolean; submissionId: string | null }[];
+  /** Every submission on the Project (obligated, historical and legacy), oldest first. */
+  submissions: ProjectFeedbackReviewSubmission[];
+  users: Record<string, ProjectFeedbackReviewUser>;
+};
+
+function toReviewSubmission(row: Omit<ProjectFeedbackReviewSubmission, "isLegacy" | "isObligated">, requested: Set<string>): ProjectFeedbackReviewSubmission {
+  return { ...row, isLegacy: !isCompleteFiveRatingRecord(row), isObligated: requested.has(row.submittedByUserId) };
+}
+
+/**
+ * One Project's complete, read-only feedback picture for the review page /
+ * API: persisted obligations (incl. inactive recipients), the canonical
+ * tracking (computeProjectFeedbackTracking — same numbers as the overview)
+ * and every submission. Never scoped by membership / workspace: callers
+ * gate it with canReviewAllProjectFeedback. Returns null when the Project
+ * does not exist.
+ */
+export async function getProjectFeedbackReview(projectId: string): Promise<ProjectFeedbackReview | null> {
+  const p = await prisma.project.findUnique({
+    where: { id: projectId },
+    select: {
+      id: true,
+      title: true,
+      status: true,
+      feedbackRequestedAt: true,
+      departmentId: true,
+      projectRequestId: true,
+      department: { select: { id: true, name: true } },
+      projectRequest: { select: { id: true, title: true } },
+      feedbackRequests: { orderBy: { requestedAt: "asc" }, select: { userId: true, requestedAt: true, user: REVIEW_USER_SELECT } },
+      feedback: { orderBy: { createdAt: "asc" }, select: REVIEW_SUBMISSION_SELECT },
+    },
+  });
+  if (!p) return null;
+  const requested = new Set(p.feedbackRequests.map((r) => r.userId));
+  const submissionByUser = new Map(p.feedback.map((f) => [f.submittedByUserId, f.id]));
+  const users: Record<string, ProjectFeedbackReviewUser> = {};
+  for (const r of p.feedbackRequests) users[r.userId] = r.user;
+  for (const f of p.feedback) users[f.submittedByUserId] = f.submittedByUser;
+  return {
+    project: {
+      id: p.id,
+      title: p.title,
+      status: p.status,
+      feedbackRequestedAt: p.feedbackRequestedAt,
+      departmentId: p.departmentId,
+      projectRequestId: p.projectRequestId,
+      department: p.department,
+      projectRequest: p.projectRequest,
+    },
+    tracking: computeProjectFeedbackTracking({
+      feedbackRequestedAt: p.feedbackRequestedAt,
+      requests: p.feedbackRequests.map((r) => ({ userId: r.userId, isActive: r.user.isActive })),
+      submittedUserIds: p.feedback.map((f) => f.submittedByUserId),
+    }),
+    obligations: p.feedbackRequests.map((r) => ({ user: r.user, requestedAt: r.requestedAt, required: r.user.isActive, submissionId: submissionByUser.get(r.userId) ?? null })),
+    submissions: p.feedback.map((f) => toReviewSubmission(f, requested)),
+    users,
+  };
+}
+
+export type ProjectFeedbackSubmissionReview = ProjectFeedbackReviewSubmission & {
+  project: ProjectFeedbackReview["project"];
+};
+
+/** One submission (by its unique ID) with its Project — read-only review. Null when it does not exist. */
+export async function getProjectFeedbackSubmissionReview(feedbackId: string): Promise<ProjectFeedbackSubmissionReview | null> {
+  const f = await prisma.projectFeedback.findUnique({
+    where: { id: feedbackId },
+    select: {
+      ...REVIEW_SUBMISSION_SELECT,
+      project: {
+        select: {
+          id: true,
+          title: true,
+          status: true,
+          feedbackRequestedAt: true,
+          departmentId: true,
+          projectRequestId: true,
+          department: { select: { id: true, name: true } },
+          projectRequest: { select: { id: true, title: true } },
+          feedbackRequests: { select: { userId: true } },
+        },
+      },
+    },
+  });
+  if (!f) return null;
+  const { project, ...row } = f;
+  const { feedbackRequests, ...projectFields } = project;
+  return { ...toReviewSubmission(row, new Set(feedbackRequests.map((r) => r.userId))), project: projectFields };
+}
+
 // ─── Completion notification + email ────────────────────────────────────────
 
 // Deliberately NOT NEXT_PUBLIC_* — this module is server-only (imports
@@ -475,8 +639,8 @@ const APP_URL = process.env.APP_URL || "http://localhost:3000";
 /**
  * The completion-triggered email's HTML body — same established visual
  * style as lib/email-ticket-parser.ts's own templates (header bar, white
- * content card, blue CTA button, footer), Greek copy per this feature's
- * own spec.
+ * content card, blue CTA button, footer), English copy consistent with
+ * the rest of the Project Feedback UI.
  */
 function buildProjectFeedbackCompletionEmailHtml(params: { projectTitle: string; feedbackUrl: string }): string {
   const { projectTitle, feedbackUrl } = params;
@@ -489,11 +653,11 @@ function buildProjectFeedbackCompletionEmailHtml(params: { projectTitle: string;
     <h1 style="color: white; margin: 0; font-size: 20px;">Kinsen IT Support</h1>
   </div>
   <div style="background: #f9fafb; padding: 24px; border: 1px solid #e5e7eb; border-top: none; border-radius: 0 0 8px 8px;">
-    <p>Το έργο <strong>&quot;${projectTitle}&quot;</strong> ολοκληρώθηκε.</p>
-    <p>Παρακαλούμε αφιερώστε λίγο χρόνο για να συμπληρώσετε την αξιολόγησή σας.</p>
+    <p>The project <strong>&quot;${projectTitle}&quot;</strong> has been completed.</p>
+    <p>Your Project Feedback has been requested. Please take a few minutes to share your evaluation of the delivered project — your input helps us improve future projects.</p>
     <p>
       <a href="${feedbackUrl}" style="background: #3b82f6; color: white; padding: 10px 20px; border-radius: 6px; text-decoration: none; display: inline-block;">
-        Αξιολόγηση Έργου
+        Submit Project Feedback
       </a>
     </p>
     <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 24px 0;">
@@ -531,15 +695,15 @@ export async function notifyNewProjectFeedbackObligations(project: { id: string;
   for (const recipient of recipients) {
     await createInAppNotification({
       userId: recipient.id,
-      title: "Το έργο ολοκληρώθηκε",
-      body: `Το έργο "${project.title}" ολοκληρώθηκε. Παρακαλούμε υποβάλετε την αξιολόγησή σας.`,
+      title: "Project Completed – Feedback Requested",
+      body: `The project "${project.title}" has been completed. Please submit your Project Feedback.`,
       link: feedbackUrl,
     });
 
     try {
       await microsoftGraph.sendMail({
         message: {
-          subject: `Αξιολόγηση ολοκληρωμένου έργου: ${project.title}`,
+          subject: `Project Completed – Feedback Requested: ${project.title}`,
           body: {
             contentType: "HTML",
             content: buildProjectFeedbackCompletionEmailHtml({ projectTitle: project.title, feedbackUrl: `${APP_URL}${feedbackUrl}` }),

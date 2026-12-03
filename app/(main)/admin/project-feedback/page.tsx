@@ -1,20 +1,13 @@
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { redirect } from "next/navigation";
-import { hasPermission } from "@/lib/permissions";
 import Link from "next/link";
 import { Card, CardContent } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Badge } from "@/components/ui/badge";
 import { formatDate } from "@/lib/utils";
-import { getProjectFeedbackTrackingOverview, type ProjectFeedbackTrackingStatus } from "@/lib/services/project-feedback-service";
-
-const TRACKING_STATUS: Record<ProjectFeedbackTrackingStatus, { label: string; variant: "default" | "secondary" | "outline" | "destructive" }> = {
-  COMPLETE: { label: "Complete", variant: "default" },
-  IN_PROGRESS: { label: "In progress", variant: "secondary" },
-  NO_ELIGIBLE_RECIPIENTS: { label: "No eligible active recipients", variant: "destructive" },
-  NOT_TRACKED: { label: "Not tracked (historical)", variant: "outline" },
-};
+import { canReviewAllProjectFeedback, getProjectFeedbackTrackingOverview } from "@/lib/services/project-feedback-service";
+import { projectFeedbackReviewHref, projectFeedbackSubmissionHref } from "@/lib/project-feedback-review-links";
+import { TrackingStatusBadge } from "@/components/admin/project-feedback-review-shared";
 
 interface SearchParams {
   departmentId?: string;
@@ -49,6 +42,13 @@ interface SearchParams {
  * (historical)", decided by Project.feedbackRequestedAt, never by the
  * absence of rows.
  *
+ * Navigation: a Project title / "View Feedback" opens that Project's
+ * read-only review (/admin/project-feedback/projects/[id]) and a submission
+ * opens its own evaluation (/admin/project-feedback/submissions/[feedbackId])
+ * — never /projects/[id], which keeps its own Project access rules. Every
+ * review link carries the list's filters so "Back to Project Feedback"
+ * returns to the same filtered list.
+ *
  * Gated on its OWN dedicated permission (projectFeedback.view), never bare
  * admin.access and never a hardcoded role === "ADMIN" check — see
  * components/layout/sidebar.tsx's matching nav-visibility gate
@@ -64,10 +64,10 @@ export default async function ProjectFeedbackAdminPage({
   const session = await auth();
   if (!session?.user) redirect("/login");
 
-  const allowed = await hasPermission(session.user.role, "projectFeedback.view", session.user.customRoleId);
-  if (!allowed) redirect("/dashboard");
+  if (!(await canReviewAllProjectFeedback(session.user))) redirect("/dashboard");
 
   const { departmentId, minRating } = await searchParams;
+  const filters = { departmentId, minRating };
   const minRatingNum = minRating ? Number(minRating) : undefined;
 
   const [tracking, feedbacks, departments] = await Promise.all([
@@ -170,24 +170,24 @@ export default async function ProjectFeedbackAdminPage({
                       <TableHead>Submitted</TableHead>
                       <TableHead>Pending</TableHead>
                       <TableHead>Requested</TableHead>
+                      <TableHead className="sr-only">Open</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {tracking.map(({ project, tracking: t, users, allSubmittedUserIds, otherSubmissionUserIds }) => {
                       const name = (id: string) => users[id]?.name ?? users[id]?.email ?? "—";
                       const list = (ids: string[]) => (ids.length ? ids.map(name).join(", ") : <span className="text-muted-foreground">—</span>);
-                      const meta = TRACKING_STATUS[t.status];
                       return (
                         <TableRow key={project.id} data-project-id={project.id}>
                           <TableCell>
-                            <Link href={`/projects/${project.id}`} className="text-primary hover:underline">
+                            <Link href={projectFeedbackReviewHref(project.id, filters)} className="text-primary hover:underline" data-testid="tracking-project-link">
                               {project.title}
                             </Link>
                             {project.status !== "COMPLETED" && <div className="text-xs text-muted-foreground">Project reopened ({project.status})</div>}
                           </TableCell>
                           <TableCell>{project.department?.name ?? "—"}</TableCell>
                           <TableCell>
-                            <Badge variant={meta.variant} className="whitespace-nowrap" data-testid="tracking-status">{meta.label}</Badge>
+                            <TrackingStatusBadge status={t.status} />
                           </TableCell>
                           <TableCell className="font-medium" data-testid="tracking-counts">
                             {t.status === "NOT_TRACKED" ? "—" : `${t.submitted.length} / ${t.required.length}`}
@@ -208,6 +208,11 @@ export default async function ProjectFeedbackAdminPage({
                           </TableCell>
                           <TableCell data-testid="tracking-pending">{list(t.pending)}</TableCell>
                           <TableCell className="whitespace-nowrap">{project.feedbackRequestedAt ? formatDate(project.feedbackRequestedAt) : "—"}</TableCell>
+                          <TableCell>
+                            <Link href={projectFeedbackReviewHref(project.id, filters)} className="text-primary hover:underline whitespace-nowrap" data-testid="view-feedback">
+                              View Feedback
+                            </Link>
+                          </TableCell>
                         </TableRow>
                       );
                     })}
@@ -241,13 +246,14 @@ export default async function ProjectFeedbackAdminPage({
                     <TableHead>Legacy Score</TableHead>
                     <TableHead>Comments</TableHead>
                     <TableHead>Submitted / Updated</TableHead>
+                    <TableHead className="sr-only">Open</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {feedbacks.map((fb) => (
-                    <TableRow key={fb.id}>
+                    <TableRow key={fb.id} data-testid="submitted-feedback-row" data-feedback-id={fb.id}>
                       <TableCell>
-                        <Link href={`/projects/${fb.project.id}`} className="text-primary hover:underline">
+                        <Link href={projectFeedbackReviewHref(fb.project.id, filters)} className="text-primary hover:underline">
                           {fb.project.title}
                         </Link>
                       </TableCell>
@@ -266,6 +272,11 @@ export default async function ProjectFeedbackAdminPage({
                       <TableCell className="whitespace-nowrap">
                         {formatDate(fb.createdAt)}
                         {fb.updatedAt.getTime() !== fb.createdAt.getTime() && <span className="text-muted-foreground"> (upd. {formatDate(fb.updatedAt)})</span>}
+                      </TableCell>
+                      <TableCell>
+                        <Link href={projectFeedbackSubmissionHref(fb.id, filters)} className="text-primary hover:underline whitespace-nowrap" data-testid="view-submission">
+                          View evaluation
+                        </Link>
                       </TableCell>
                     </TableRow>
                   ))}

@@ -585,25 +585,25 @@ export const projectExpenseTypeSchema = z.object({
 // from the authenticated session and the already-verified Project row.
 //
 // Integer 1-5 inclusive, one factory reused for all five questions so every
-// field gets its own Greek-labeled error message. z.coerce is deliberately
+// field gets its own labeled error message. z.coerce is deliberately
 // NOT used — this repo's other rating-shaped inputs are sent as real
 // numbers by their own client components (a real <input type="radio">
 // value, parsed to a number before it ever reaches this schema), never
 // form-encoded strings.
 function fiveScaleRatingSchema(label: string) {
-  return z.number().int(`${label}: η βαθμολογία πρέπει να είναι ακέραιος αριθμός.`).min(1, `${label}: επιλέξτε μια βαθμολογία από 1 έως 5.`).max(5, `${label}: επιλέξτε μια βαθμολογία από 1 έως 5.`);
+  return z.number().int(`${label}: the rating must be a whole number.`).min(1, `${label}: select a rating from 1 to 5.`).max(5, `${label}: select a rating from 1 to 5.`);
 }
 
 export const projectFeedbackSchema = z.object({
-  deliverySpeedRating: fiveScaleRatingSchema("Ταχύτητα παράδοσης"),
-  communicationRating: fiveScaleRatingSchema("Επικοινωνία"),
-  functionalityRating: fiveScaleRatingSchema("Λειτουργίες"),
-  easeOfUseRating: fiveScaleRatingSchema("Ευκολία χρήσης"),
-  overallRating: fiveScaleRatingSchema("Συνολική αξιολόγηση"),
+  deliverySpeedRating: fiveScaleRatingSchema("Delivery"),
+  communicationRating: fiveScaleRatingSchema("Communication"),
+  functionalityRating: fiveScaleRatingSchema("Functionality"),
+  easeOfUseRating: fiveScaleRatingSchema("Ease of Use"),
+  overallRating: fiveScaleRatingSchema("Overall"),
   // A separate, explicit boolean answer — required (never defaulted),
   // same reasoning as the five ratings: an unanswered question must fail
   // validation rather than silently resolving to false.
-  requirementsDelivered: z.boolean({ invalid_type_error: "Επιλέξτε αν παραδόθηκαν όλες οι συμφωνημένες προδιαγραφές." }),
+  requirementsDelivered: z.boolean({ invalid_type_error: "Please indicate whether all agreed requirements were delivered." }),
   // Optional — an empty/whitespace-only string normalizes to undefined
   // (never persisted as an empty string), same convention as this
   // feature's own comments field is documented to use in the Prisma
@@ -614,7 +614,7 @@ export const projectFeedbackSchema = z.object({
   comments: z
     .string()
     .trim()
-    .max(2000, "Τα σχόλια δεν πρέπει να υπερβαίνουν τους 2.000 χαρακτήρες.")
+    .max(2000, "Comments must not exceed 2,000 characters.")
     .optional()
     .transform((v) => (v === "" ? undefined : v)),
 });

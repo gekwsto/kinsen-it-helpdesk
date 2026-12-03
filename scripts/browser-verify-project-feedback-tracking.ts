@@ -23,11 +23,11 @@ const RUN_ID = Date.now();
 const TAG = `BV FbTrack ${RUN_ID}`;
 const PASSWORD = "BvFbTrack123!";
 const QUESTIONS = [
-  "Πόσο ικανοποιημένοι είστε με την ταχύτητα παράδοσης του έργου;",
-  "Πόσο ικανοποιημένοι είστε με την επικοινωνία με την ομάδα;",
-  "Πόσο ικανοποιημένοι είστε με τις λειτουργίες που παραδόθηκαν;",
-  "Πόσο ικανοποιημένοι είστε με την ευκολία χρήσης;",
-  "Πόσο ικανοποιημένοι είστε συνολικά από την υλοποίηση;",
+  "How satisfied are you with the delivery speed of the project?",
+  "How satisfied are you with the communication with the team?",
+  "How satisfied are you with the delivered functionality?",
+  "How satisfied are you with the ease of use?",
+  "How satisfied are you with the project overall?",
 ];
 let passed = 0;
 let failed = 0;
@@ -54,13 +54,13 @@ async function completeViaEditPage(page: Page, projectId: string) {
 }
 async function submitFeedback(page: Page, projectId: string): Promise<number> {
   await page.goto(`${BASE_URL}/projects/${projectId}/feedback`);
-  const submit = page.getByRole("button", { name: "Υποβολή Αξιολόγησης", exact: true });
+  const submit = page.getByRole("button", { name: "Submit Feedback", exact: true });
   await submit.waitFor({ timeout: 60000 });
   for (const [i, q] of QUESTIONS.entries()) {
     const row = page.locator("div.rounded-lg.border", { has: page.locator("label", { hasText: q }) }).last();
     await row.locator(`input[type="radio"][value="${(i % 5) + 1}"]`).click({ force: true });
   }
-  await page.getByLabel("Παραδόθηκαν όλες οι συμφωνημένες προδιαγραφές", { exact: true }).check();
+  await page.getByLabel("All agreed requirements were delivered", { exact: true }).check();
   const [res] = await Promise.all([
     page.waitForResponse((r) => r.url().includes(`/api/projects/${projectId}/feedback`) && r.request().method() === "POST"),
     submit.click(),

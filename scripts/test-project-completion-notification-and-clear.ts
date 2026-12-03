@@ -224,14 +224,15 @@ async function main() {
     check("6. Completing a request-origin Project creates exactly ONE notification for the PRIMARY OWNER (never the original requester)", notif1 !== null);
     if (notif1) notificationIds.push(notif1.id);
     check("...and NOT for the original requester (a different person in this fixture)", (await prisma.notification.count({ where: { userId: requester.id, link: `/projects/${proj1}/feedback` } })) === 0);
-    check("7. Its title is the Greek 'Το έργο ολοκληρώθηκε'", notif1?.title === "Το έργο ολοκληρώθηκε");
-    check("8. Its body names the real Project title and mentions the Greek feedback prompt", (notif1?.body ?? "").includes(`${TAG} proj1 request`) && (notif1?.body ?? "").includes("αξιολόγησή"));
+    check("7. Its title is 'Project Completed – Feedback Requested'", notif1?.title === "Project Completed – Feedback Requested");
+    check("8. Its body names the real Project title and asks for Project Feedback (English)", notif1?.body === `The project "${TAG} proj1 request" has been completed. Please submit your Project Feedback.`, notif1?.body ?? undefined);
     check("9. Its link points straight at the DEDICATED feedback page, never the Project detail page", notif1?.link === `/projects/${proj1}/feedback`);
     check("...exactly one such notification, never duplicated by this single completion", (await prisma.notification.count({ where: { userId: adminUser.id, link: `/projects/${proj1}/feedback` } })) === 1);
 
     check("(email) Exactly one completion email sent, to the real Owner's email", sentCalls.length === 1 && sentCalls[0]?.to === adminUser.email);
-    check("(email) Subject is the Greek 'Αξιολόγηση ολοκληρωμένου έργου: {title}'", sentCalls[0]?.subject === `Αξιολόγηση ολοκληρωμένου έργου: ${TAG} proj1 request`);
-    check("(email) Body contains a direct CTA link to the dedicated feedback page (canonical APP_URL-based, not a Host-header guess)", sentCalls[0]?.html.includes(`/projects/${proj1}/feedback`) && sentCalls[0]?.html.includes("Αξιολόγηση Έργου"));
+    check("(email) Subject is 'Project Completed – Feedback Requested: {title}'", sentCalls[0]?.subject === `Project Completed – Feedback Requested: ${TAG} proj1 request`, sentCalls[0]?.subject);
+    check("(email) Body contains a direct 'Submit Project Feedback' CTA link to the dedicated feedback page (canonical APP_URL-based, not a Host-header guess)", sentCalls[0]?.html.includes(`/projects/${proj1}/feedback`) && sentCalls[0]?.html.includes("Submit Project Feedback"));
+    check("(email) Body is English, keeps the branded template and names the Project", !/[\u0370-\u03FF\u1F00-\u1FFF]/.test(sentCalls[0]?.html ?? "") && (sentCalls[0]?.html ?? "").includes("Kinsen IT Support") && (sentCalls[0]?.html ?? "").includes("#1e3a5f") && (sentCalls[0]?.html ?? "").includes(`The project <strong>&quot;${TAG} proj1 request&quot;</strong> has been completed.`) && (sentCalls[0]?.html ?? "").includes("Project Feedback"));
 
     // 10: an unrelated edit on the ALREADY-completed Project must not fire a second notification or email.
     await projectsPATCH(jsonReq({ title: "Renamed after completion" }, "PATCH"), { params: Promise.resolve({ id: proj1 }) });

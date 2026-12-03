@@ -22,11 +22,11 @@ const BASE_URL = process.env.BASE_URL || "http://localhost:3000";
 const RUN_ID = Date.now();
 const PASSWORD = "BvMemFb123!";
 const QUESTIONS = [
-  "Πόσο ικανοποιημένοι είστε με την ταχύτητα παράδοσης του έργου;",
-  "Πόσο ικανοποιημένοι είστε με την επικοινωνία με την ομάδα;",
-  "Πόσο ικανοποιημένοι είστε με τις λειτουργίες που παραδόθηκαν;",
-  "Πόσο ικανοποιημένοι είστε με την ευκολία χρήσης;",
-  "Πόσο ικανοποιημένοι είστε συνολικά από την υλοποίηση;",
+  "How satisfied are you with the delivery speed of the project?",
+  "How satisfied are you with the communication with the team?",
+  "How satisfied are you with the delivered functionality?",
+  "How satisfied are you with the ease of use?",
+  "How satisfied are you with the project overall?",
 ];
 let passed = 0;
 let failed = 0;
@@ -84,17 +84,17 @@ async function main() {
 
     const rpPage = await login(browser, rp.email);
     await rpPage.goto(`${BASE_URL}/projects/${project.id}`);
-    const cta = rpPage.getByRole("link", { name: "Μετάβαση στην Αξιολόγηση", exact: true });
+    const cta = rpPage.getByRole("link", { name: "Give Feedback", exact: true });
     await cta.waitFor({ timeout: 60000 }).catch(() => undefined);
     check("Responsible Person (no memberships) sees the Feedback prompt on the Project page", (await cta.count()) === 1);
     await rpPage.goto(`${BASE_URL}/projects/${project.id}/feedback`);
-    const submit = rpPage.getByRole("button", { name: "Υποβολή Αξιολόγησης", exact: true });
+    const submit = rpPage.getByRole("button", { name: "Submit Feedback", exact: true });
     await submit.waitFor({ timeout: 60000 });
     for (const [i, q] of QUESTIONS.entries()) {
       const qRow = rpPage.locator("div.rounded-lg.border", { has: rpPage.locator("label", { hasText: q }) }).last();
       await qRow.locator(`input[type="radio"][value="${(i % 5) + 1}"]`).click({ force: true });
     }
-    await rpPage.getByLabel("Παραδόθηκαν όλες οι συμφωνημένες προδιαγραφές", { exact: true }).check();
+    await rpPage.getByLabel("All agreed requirements were delivered", { exact: true }).check();
     await rpPage.fill("#feedback-comments", "Responsible Person feedback");
     const [res] = await Promise.all([
       rpPage.waitForResponse((r) => r.url().includes(`/api/projects/${project.id}/feedback`) && r.request().method() === "POST"),
@@ -106,7 +106,7 @@ async function main() {
     const ownerPage = await login(browser, owner.email);
     await ownerPage.goto(`${BASE_URL}/projects/${project.id}`);
     await ownerPage.getByRole("heading", { name: project.title }).first().waitFor({ timeout: 60000 });
-    check("The primary Owner (not a Responsible Person) sees NO Feedback prompt", (await ownerPage.getByRole("link", { name: "Μετάβαση στην Αξιολόγηση", exact: true }).count()) === 0);
+    check("The primary Owner (not a Responsible Person) sees NO Feedback prompt", (await ownerPage.getByRole("link", { name: "Give Feedback", exact: true }).count()) === 0);
     await ownerPage.goto(`${BASE_URL}/projects/${project.id}/feedback`);
     await ownerPage.waitForURL((u) => !u.pathname.endsWith("/feedback"), { timeout: 30000 }).catch(() => undefined);
     check("...and is redirected away from the Feedback page", !new URL(ownerPage.url()).pathname.endsWith("/feedback"), ownerPage.url());

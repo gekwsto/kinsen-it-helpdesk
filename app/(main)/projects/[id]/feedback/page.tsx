@@ -8,7 +8,7 @@ import { ProjectFeedbackCard } from "@/components/projects/project-feedback-card
 
 /**
  * The dedicated, standalone Project Feedback evaluation page — the ONLY
- * place the full five-rating Greek evaluation form is ever rendered (see
+ * place the full five-rating evaluation form is ever rendered (see
  * components/projects/project-feedback-card.tsx; the Project detail page
  * itself now shows only a small CTA linking here, never the form).
  *
@@ -70,12 +70,12 @@ export default async function ProjectFeedbackPage({ params }: { params: Promise<
           {project.title}
         </Link>
         <ChevronRight className="h-4 w-4" />
-        <span className="text-foreground font-medium">Αξιολόγηση</span>
+        <span className="text-foreground font-medium">Feedback</span>
       </div>
 
       <div>
-        <h1 className="text-2xl font-bold">Αξιολόγηση Έργου</h1>
-        <p className="text-muted-foreground mt-1">Παρακαλούμε αξιολογήστε το ολοκληρωμένο έργο.</p>
+        <h1 className="text-2xl font-bold">Project Feedback</h1>
+        <p className="text-muted-foreground mt-1">Please rate the completed project.</p>
       </div>
 
       {canEvaluate ? (
@@ -100,7 +100,7 @@ export default async function ProjectFeedbackPage({ params }: { params: Promise<
                 }
               : null
           }
-          // Read-only "Σχετικό Έργο" section — existing Project data only,
+          // Read-only "Related Project" section — existing Project data only,
           // never an editable control (no Activity management, Project
           // edit, Members, attachments, notes, financials, or status
           // actions anywhere on this page).
@@ -119,10 +119,10 @@ export default async function ProjectFeedbackPage({ params }: { params: Promise<
         // feedback"). Never a silent redirect loop; a clear explanation
         // plus a way back.
         <div className="rounded-lg border bg-muted/20 p-6 text-sm text-muted-foreground">
-          Η αξιολόγηση δεν είναι διαθέσιμη αυτή τη στιγμή — το έργο δεν είναι ολοκληρωμένο.
+          Feedback is not available yet — the project has not been completed.
           <div className="mt-3">
             <Link href={`/projects/${id}`} className="text-primary hover:underline">
-              Επιστροφή στο έργο
+              Back to Project
             </Link>
           </div>
         </div>

@@ -10,14 +10,14 @@
  *      shows no CTA at all.
  *   B. Complete the Project through the REAL completion flow — the
  *      Project Edit page's Status select.
- *   C. Project detail now shows the small "Αξιολόγηση Έργου" CTA ->
- *      "Μετάβαση στην Αξιολόγηση". Following it lands on the dedicated
+ *   C. Project detail now shows the small "Project Feedback" CTA ->
+ *      "Give Feedback". Following it lands on the dedicated
  *      page: all five Greek questions render, each a 1-5 radiogroup.
  *      Submitting without answering every question is blocked
  *      client-side. Answer all five + the checkbox + a comment, submit.
  *   D. Reload: the SAME answers are pre-filled, button now reads
- *      "Ενημέρωση Αξιολόγησης" (update, not a second submission); the
- *      Project detail CTA now reads "Προβολή / Ενημέρωση Αξιολόγησης".
+ *      "Update Feedback" (update, not a second submission); the
+ *      Project detail CTA now reads "View / Edit Feedback".
  *   E. Update one rating and resubmit -> persists the new value, still one row.
  *   F. The ORIGINAL REQUESTER (a different, real demo account, NOT the
  *      Owner) sees no CTA on Project detail, and is redirected away if
@@ -73,11 +73,11 @@ async function login(page: Page, email: string, password: string) {
 }
 
 const QUESTIONS = [
-  "Πόσο ικανοποιημένοι είστε με την ταχύτητα παράδοσης του έργου;",
-  "Πόσο ικανοποιημένοι είστε με την επικοινωνία με την ομάδα;",
-  "Πόσο ικανοποιημένοι είστε με τις λειτουργίες που παραδόθηκαν;",
-  "Πόσο ικανοποιημένοι είστε με την ευκολία χρήσης;",
-  "Πόσο ικανοποιημένοι είστε συνολικά από την υλοποίηση;",
+  "How satisfied are you with the delivery speed of the project?",
+  "How satisfied are you with the communication with the team?",
+  "How satisfied are you with the delivered functionality?",
+  "How satisfied are you with the ease of use?",
+  "How satisfied are you with the project overall?",
 ];
 
 /** Clicks the Nth (1-5) scale option within the question row identified by its exact Greek label text. */
@@ -202,10 +202,10 @@ async function main() {
     await login(adminPage, ADMIN_EMAIL, ADMIN_PASSWORD);
 
     // ══════════════════════ A. Before completion: no CTA ══════════════════════
-    console.log("\n=== A. As the primary Owner (admin), BEFORE completion: no 'Αξιολόγηση Έργου' CTA ===\n");
+    console.log("\n=== A. As the primary Owner (admin), BEFORE completion: no 'Project Feedback' CTA ===\n");
     await adminPage.goto(`${BASE_URL}/projects/${project.id}`, { waitUntil: "load" });
     await adminPage.waitForTimeout(500);
-    check("A. No 'Αξιολόγηση Έργου' CTA before completion", (await adminPage.getByText("Αξιολόγηση Έργου", { exact: true }).count()) === 0);
+    check("A. No 'Project Feedback' CTA before completion", (await adminPage.locator("main").getByRole("heading", { name: "Project Feedback", exact: true }).count()) === 0);
 
     // ══════════════════════ B. Complete via the REAL Project edit UI ══════════════════════
     console.log("\n=== B. Completing the Project through the real Edit page Status control ===\n");
@@ -226,71 +226,70 @@ async function main() {
     console.log("\n=== C. Project detail shows the CTA; following it lands on the dedicated page; all five Greek questions render ===\n");
     await adminPage.goto(`${BASE_URL}/projects/${project.id}`, { waitUntil: "load" });
     await adminPage.waitForTimeout(500);
-    check("C. 'Αξιολόγηση Έργου' CTA now appears on Project detail, now that the Project is COMPLETED", (await adminPage.getByText("Αξιολόγηση Έργου", { exact: true }).count()) === 1);
+    check("C. 'Project Feedback' CTA now appears on Project detail, now that the Project is COMPLETED", (await adminPage.locator("main").getByRole("heading", { name: "Project Feedback", exact: true }).count()) === 1);
     check("C. ...and the Project detail page itself has NO rating questions anywhere (full form removed from this surface)", (await adminPage.locator('input[type="radio"]').count()) === 0);
 
     await Promise.all([
       adminPage.waitForURL((url) => url.pathname === `/projects/${project.id}/feedback`, { timeout: 10000 }),
-      adminPage.getByRole("link", { name: "Μετάβαση στην Αξιολόγηση", exact: true }).click(),
+      adminPage.getByRole("link", { name: "Give Feedback", exact: true }).click(),
     ]);
     check("C. Following the CTA navigates to the dedicated /projects/[id]/feedback page", adminPage.url().endsWith(`/projects/${project.id}/feedback`));
     // Two headings legitimately share this exact text: the page's own <h1>
-    // AND the ProjectFeedbackCard's <h3> CardTitle — both say "Αξιολόγηση
-    // Έργου", so this only asserts it appears (>= 1), not an exact count.
-    check("C. Page header reads 'Αξιολόγηση Έργου'", (await adminPage.getByRole("heading", { name: "Αξιολόγηση Έργου", exact: true }).count()) >= 1);
-    check("C. Context line renders 'Παρακαλούμε αξιολογήστε το ολοκληρωμένο έργο.'", (await adminPage.getByText("Παρακαλούμε αξιολογήστε το ολοκληρωμένο έργο.", { exact: true }).count()) === 1);
+    // AND the ProjectFeedbackCard's <h3> CardTitle — both say "Project
+    // Feedback", so this only asserts it appears (>= 1), not an exact count.
+    check("C. Page header reads 'Project Feedback'", (await adminPage.getByRole("heading", { name: "Project Feedback", exact: true }).count()) >= 1);
+    check("C. Context line renders 'Please rate the completed project.'", (await adminPage.getByText("Please rate the completed project.", { exact: true }).count()) === 1);
     for (const q of QUESTIONS) {
       check(`C. Question renders: "${q}"`, (await adminPage.getByText(q, { exact: true }).count()) === 1);
     }
-    check("C. 'Παραδόθηκαν όλες οι συμφωνημένες προδιαγραφές' checkbox renders", (await adminPage.getByText("Παραδόθηκαν όλες οι συμφωνημένες προδιαγραφές", { exact: true }).count()) === 1);
-    check("C. 'Προαιρετικά Σχόλια' label renders", (await adminPage.getByText("Προαιρετικά Σχόλια", { exact: true }).count()) === 1);
-    check("C. 'Σχετικό Έργο' read-only summary renders", (await adminPage.getByText("Σχετικό Έργο", { exact: true }).count()) === 1);
+    check("C. 'All agreed requirements were delivered' checkbox renders", (await adminPage.getByText("All agreed requirements were delivered", { exact: true }).count()) === 1);
+    check("C. 'Comments (optional)' label renders", (await adminPage.getByText("Comments (optional)", { exact: true }).count()) === 1);
+    check("C. 'Related Project' read-only summary renders", (await adminPage.getByText("Related Project", { exact: true }).count()) === 1);
     check("C. No Activity management / Members / attachments / notes / financial controls anywhere on this page", (await adminPage.getByText(/Activities \(|Members|Attachments|Notes/i).count()) === 0);
-    check("C. Submit button reads 'Υποβολή Αξιολόγησης' (first submission, not an update)", (await adminPage.getByRole("button", { name: "Υποβολή Αξιολόγησης", exact: true }).count()) === 1);
+    check("C. Submit button reads 'Submit Feedback' (first submission, not an update)", (await adminPage.getByRole("button", { name: "Submit Feedback", exact: true }).count()) === 1);
 
     // Answer only 4 of 5 questions — submit must still be blocked (required, client-side).
     await selectRating(adminPage, QUESTIONS[0], 4);
     await selectRating(adminPage, QUESTIONS[1], 5);
     await selectRating(adminPage, QUESTIONS[2], 3);
     await selectRating(adminPage, QUESTIONS[3], 4);
-    check("C. Submit button still DISABLED with one question unanswered", await adminPage.getByRole("button", { name: "Υποβολή Αξιολόγησης", exact: true }).isDisabled());
+    check("C. Submit button still DISABLED with one question unanswered", await adminPage.getByRole("button", { name: "Submit Feedback", exact: true }).isDisabled());
 
     await selectRating(adminPage, QUESTIONS[4], 5);
-    check("C. Submit button becomes ENABLED once all five are answered", !(await adminPage.getByRole("button", { name: "Υποβολή Αξιολόγησης", exact: true }).isDisabled()));
+    check("C. Submit button becomes ENABLED once all five are answered", !(await adminPage.getByRole("button", { name: "Submit Feedback", exact: true }).isDisabled()));
 
-    await adminPage.getByLabel("Παραδόθηκαν όλες οι συμφωνημένες προδιαγραφές", { exact: true }).check();
+    await adminPage.getByLabel("All agreed requirements were delivered", { exact: true }).check();
     const commentText = "Πολύ ικανοποιημένος/η από το αποτέλεσμα και την επικοινωνία.";
     await adminPage.fill("#feedback-comments", commentText);
     await Promise.all([
-      adminPage.waitForResponse((r) => r.url().includes(`/api/projects/${project.id}/feedback`) && r.request().method() === "POST"),
-      adminPage.getByRole("button", { name: "Υποβολή Αξιολόγησης", exact: true }).click(),
+      adminPage.waitForURL((url) => url.pathname === `/projects/${project.id}`, { timeout: 60000 }),
+      adminPage.getByRole("button", { name: "Submit Feedback", exact: true }).click(),
     ]);
-    await adminPage.waitForTimeout(600);
-    check("C. After submitting, the button now reads 'Ενημέρωση Αξιολόγησης' (editable update, not a second submission)", (await adminPage.getByRole("button", { name: "Ενημέρωση Αξιολόγησης", exact: true }).count()) === 1);
-    check("C. ...and the comment is retained in the textarea", (await adminPage.inputValue("#feedback-comments")) === commentText);
+    // Post-submission UX: back on the Project page, CTA already in its submitted state.
+    await adminPage.getByTestId("feedback-submitted-indicator").waitFor({ timeout: 30000 });
+    check("C. After submitting, the user lands on the Project page whose CTA now offers 'View / Edit Feedback'", (await adminPage.getByRole("link", { name: "View / Edit Feedback", exact: true }).count()) === 1);
 
-    // ══════════════════════ D. Reload: same answers pre-filled; CTA label updates too ══════════════════════
-    console.log("\n=== D. Reloading pre-fills the SAME answers; Project detail CTA now offers update ===\n");
-    await adminPage.reload({ waitUntil: "load" });
+    // ══════════════════════ D. Reopening the form: same answers pre-filled; CTA label updates too ══════════════════════
+    console.log("\n=== D. Reopening the form pre-fills the SAME answers; Project detail CTA now offers update ===\n");
+    await adminPage.goto(`${BASE_URL}/projects/${project.id}/feedback`, { waitUntil: "load" });
     await adminPage.waitForTimeout(500);
-    check("D. 'Ενημέρωση Αξιολόγησης' button shows immediately after reload (pre-filled form, not a blank one)", (await adminPage.getByRole("button", { name: "Ενημέρωση Αξιολόγησης", exact: true }).count()) === 1);
+    check("D. 'Update Feedback' button shows immediately after reload (pre-filled form, not a blank one)", (await adminPage.getByRole("button", { name: "Update Feedback", exact: true }).count()) === 1);
     check("D. ...comment pre-filled with the previously submitted text", (await adminPage.inputValue("#feedback-comments")) === commentText);
-    check("D. ...the checkbox stays checked", await adminPage.getByLabel("Παραδόθηκαν όλες οι συμφωνημένες προδιαγραφές", { exact: true }).isChecked());
+    check("D. ...the checkbox stays checked", await adminPage.getByLabel("All agreed requirements were delivered", { exact: true }).isChecked());
 
     await adminPage.goto(`${BASE_URL}/projects/${project.id}`, { waitUntil: "load" });
     await adminPage.waitForTimeout(500);
-    check("D. Project detail CTA now reads 'Προβολή / Ενημέρωση Αξιολόγησης'", (await adminPage.getByRole("link", { name: "Προβολή / Ενημέρωση Αξιολόγησης", exact: true }).count()) === 1);
+    check("D. Project detail CTA now reads 'View / Edit Feedback'", (await adminPage.getByRole("link", { name: "View / Edit Feedback", exact: true }).count()) === 1);
 
     // ══════════════════════ E. Update a rating and resubmit ══════════════════════
     console.log("\n=== E. Updating one rating and resubmitting persists the new value, still one row ===\n");
-    await adminPage.getByRole("link", { name: "Προβολή / Ενημέρωση Αξιολόγησης", exact: true }).click();
+    await adminPage.getByRole("link", { name: "View / Edit Feedback", exact: true }).click();
     await adminPage.waitForURL((url) => url.pathname === `/projects/${project.id}/feedback`, { timeout: 10000 });
     await selectRating(adminPage, QUESTIONS[0], 2);
     await Promise.all([
-      adminPage.waitForResponse((r) => r.url().includes(`/api/projects/${project.id}/feedback`) && r.request().method() === "POST"),
-      adminPage.getByRole("button", { name: "Ενημέρωση Αξιολόγησης", exact: true }).click(),
+      adminPage.waitForURL((url) => url.pathname === `/projects/${project.id}`, { timeout: 60000 }),
+      adminPage.getByRole("button", { name: "Update Feedback", exact: true }).click(),
     ]);
-    await adminPage.waitForTimeout(600);
     const updatedRow = await prisma.projectFeedback.findFirstOrThrow({ where: { projectId: project.id } });
     check("E. The DB row's deliverySpeedRating is now 2 (the update), not the original 4", updatedRow.deliverySpeedRating === 2);
     check("E. Still exactly ONE ProjectFeedback row for this Project", (await prisma.projectFeedback.count({ where: { projectId: project.id } })) === 1);
@@ -299,7 +298,7 @@ async function main() {
     console.log("\n=== F. The original requester (a real, distinct account, NOT the primary Owner) has no Feedback access at all ===\n");
     await requesterPage.goto(`${BASE_URL}/projects/${project.id}`, { waitUntil: "load" });
     await requesterPage.waitForTimeout(500);
-    check("F. The original requester sees no 'Αξιολόγηση Έργου' CTA — they are no longer special-cased", (await requesterPage.getByText("Αξιολόγηση Έργου", { exact: true }).count()) === 0);
+    check("F. The original requester sees no 'Project Feedback' CTA — they are no longer special-cased", (await requesterPage.locator("main").getByRole("heading", { name: "Project Feedback", exact: true }).count()) === 0);
 
     await requesterPage.goto(`${BASE_URL}/projects/${project.id}/feedback`, { waitUntil: "load" });
     await requesterPage.waitForTimeout(500);
@@ -309,7 +308,7 @@ async function main() {
     console.log("\n=== G. Administration -> Feedback: the submitted row appears, with the five individual ratings, readonly ===\n");
     await adminPage.getByRole("button", { name: "Administration" }).click();
     await adminPage.waitForTimeout(200);
-    check("G. The 'Feedback' sidebar entry is visible to admin", (await adminPage.getByRole("link", { name: "Feedback", exact: true }).count()) > 0);
+    check("G. The 'Project Feedback' sidebar entry is visible to admin", (await adminPage.getByRole("link", { name: "Project Feedback", exact: true }).count()) > 0);
     await adminPage.goto(`${BASE_URL}/admin/project-feedback`, { waitUntil: "load" });
     await adminPage.waitForTimeout(500);
     check("G. The submitted row's Project title appears", (await adminPage.getByText(`${TAG} request`, { exact: true }).count()) > 0);
@@ -321,7 +320,7 @@ async function main() {
     console.log("\n=== Manual Project never shows the Feedback feature, for anyone — even its own real owner ===\n");
     await adminPage.goto(`${BASE_URL}/projects/${manualProject.id}`, { waitUntil: "load" });
     await adminPage.waitForTimeout(500);
-    check("Manual Project (its own real owner, admin): no 'Αξιολόγηση Έργου' CTA", (await adminPage.getByText("Αξιολόγηση Έργου", { exact: true }).count()) === 0);
+    check("Manual Project (its own real owner, admin): no 'Project Feedback' CTA", (await adminPage.locator("main").getByRole("heading", { name: "Project Feedback", exact: true }).count()) === 0);
   } finally {
     await browser.close();
     try {

@@ -1104,7 +1104,12 @@ export default async function ProjectDetailPage({
           Before completion AND with no existing feedback (Case A),
           nothing is rendered — never an empty/disabled placeholder card. */}
       {feedbackEligibility?.isRecipient && (feedbackEligibility.isProjectCompleted || feedbackEligibility.feedback) && (
-        <ProjectFeedbackCtaCard projectId={project.id} hasExistingFeedback={feedbackEligibility.feedback !== null} />
+        <ProjectFeedbackCtaCard
+          projectId={project.id}
+          hasExistingFeedback={feedbackEligibility.feedback !== null}
+          submittedAt={feedbackEligibility.feedback?.createdAt ?? null}
+          updatedAt={feedbackEligibility.feedback?.updatedAt ?? null}
+        />
       )}
 
       {/* Activities — now its own full-width block (previously shared a

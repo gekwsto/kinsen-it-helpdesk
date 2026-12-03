@@ -237,7 +237,12 @@ const PERMISSIONS = [
   // Project Request requester regardless of any permission a reviewer
   // holds (see POST /api/projects/[id]/feedback). Administrator-only in
   // practice today, same rationale as taskType.manage.
-  { key: "projectFeedback.view", description: "View submitted Project Feedback in Administration", module: "admin" },
+  // Now gates read-only review of ALL Project Feedback (list, per-Project
+  // review, individual evaluation and their read-only APIs) across every
+  // Company / Department / Workspace — never Project access, never
+  // submit/edit/delete. Description also synced to existing databases by
+  // migration 20261210090000_project_feedback_view_description.
+  { key: "projectFeedback.view", description: "View All Project Feedback", module: "admin" },
   // Department (Phase 3) — department-scoped admin capabilities, granted via
   // DepartmentRole membership rather than the global Role/CustomRole system.
   { key: "department.view", description: "View department details", module: "department" },

@@ -242,7 +242,7 @@ export function Sidebar({ userRole, navFlags }: SidebarProps) {
         // roles:["ADMIN"] — see navFlags.canViewProjectFeedback's own doc
         // comment (lib/services/department-scope-service.ts) for why this
         // one deliberately differs from its siblings above.
-        { label: "Feedback", href: "/admin/project-feedback", visible: navFlags.canViewProjectFeedback },
+        { label: "Project Feedback", href: "/admin/project-feedback", visible: navFlags.canViewProjectFeedback },
         { label: "Categories", href: "/admin/categories", roles: ["ADMIN"] as Role[] },
         { label: "Priorities", href: "/admin/priorities", roles: ["ADMIN"] as Role[] },
         { label: "Statuses", href: "/admin/statuses", roles: ["ADMIN"] as Role[] },
