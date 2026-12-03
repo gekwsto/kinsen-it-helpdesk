@@ -1,5 +1,6 @@
 "use client";
 
+import { matchesSearch, orderSelectedFirst } from "@/lib/selection-order";
 import { useState, useEffect, useCallback } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -63,6 +64,7 @@ export default function RolesAdminPage() {
   const [roles, setRoles] = useState<CustomRole[]>([]);
   const [permissions, setPermissions] = useState<Permission[]>([]);
   const [rolePerms, setRolePerms] = useState<Set<string>>(new Set());
+  const [permissionSearch, setPermissionSearch] = useState("");
   const [selectedRole, setSelectedRole] = useState<CustomRole | null>(null);
   const [toggling, setToggling] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<"global" | "department">("global");
@@ -527,10 +529,26 @@ export default function RolesAdminPage() {
                   </CardContent>
                 </Card>
               )}
+              <Input
+                placeholder="Search permissions by key or description…"
+                aria-label="Search permissions"
+                value={permissionSearch}
+                onChange={(e) => setPermissionSearch(e.target.value)}
+                className="h-9"
+                data-testid="permission-search"
+              />
+              {permissionSearch.trim() !== "" && !permissions.some((p) => matchesSearch(permissionSearch, [p.key, p.description])) && (
+                <p className="text-sm text-muted-foreground">No permissions match &quot;{permissionSearch.trim()}&quot;.</p>
+              )}
               {
                 modules.map((module) => {
-                  const modulePerms = permissions.filter((p) => p.module === module);
-                  const assignedCount = modulePerms.filter((p) => isAssigned(selectedRole, p.id)).length;
+                  // Shared selection UX: search narrows; assigned (selected) permissions first, original order kept within each group.
+                  const modulePerms = orderSelectedFirst(
+                    permissions.filter((p) => p.module === module && matchesSearch(permissionSearch, [p.key, p.description])),
+                    (p) => isAssigned(selectedRole, p.id)
+                  ).ordered;
+                  if (modulePerms.length === 0) return null;
+                  const assignedCount = permissions.filter((p) => p.module === module && isAssigned(selectedRole, p.id)).length;
                   const hasAssignablePerm = modulePerms.some((p) => p.key.endsWith(".assignable"));
                   return (
                     <Card key={module}>
@@ -540,7 +558,7 @@ export default function RolesAdminPage() {
                             {MODULE_LABELS[module] ?? module}
                           </CardTitle>
                           <span className="text-xs text-muted-foreground">
-                            {assignedCount}/{modulePerms.length}
+                            {assignedCount}/{permissions.filter((p) => p.module === module).length}
                           </span>
                         </div>
                         {hasAssignablePerm && (

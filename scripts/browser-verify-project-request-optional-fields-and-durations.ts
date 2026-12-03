@@ -31,6 +31,10 @@ import { prisma } from "@/lib/prisma";
 import { createDepartment } from "@/lib/services/department-service";
 import { AuthProvider, DepartmentRole, MembershipSource, Role } from "@prisma/client";
 
+// Date fields (components/ui/date-input.tsx) DISPLAY dd/MM/yyyy once committed; compare on the ISO calendar date.
+const asIso = (v: string) => (/^\d{2}\/\d{2}\/\d{4}$/.test(v) ? v.split("/").reverse().join("-") : v);
+
+
 const BASE_URL = process.env.BASE_URL || "http://localhost:3000";
 const RUN_ID = Date.now();
 const PASSWORD = "BvDurations123!";
@@ -203,7 +207,7 @@ async function main() {
     check("Manual override shows 'Manually set' + Reset action", (await page.getByText("Manually set (working days) — calculated value: 5 days.").isVisible()) && (await page.getByRole("button", { name: "Reset to calculated value" }).count()) === 1);
     await page.fill("#expected-finish", "2026-10-09");
     check("Manual mode: a later date change does NOT overwrite the override (still 10)", (await page.inputValue("#expected-total-initial-days")) === "10");
-    check("...and the override never changed the selected dates", (await page.inputValue("#expected-start")) === "2026-10-01" && (await page.inputValue("#expected-finish")) === "2026-10-09");
+    check("...and the override never changed the selected dates", asIso(await page.inputValue("#expected-start")) === "2026-10-01" && asIso(await page.inputValue("#expected-finish")) === "2026-10-09");
     await page.locator("#expense-type").click();
     await page.getByRole("option", { name: expenseType.name }).click();
     // Multi-Workspace: "Implemented by" is required and starts empty — pick one implementing Department.
@@ -279,7 +283,7 @@ async function main() {
     check("Reset Expected -> shows calculated working days (2026-10-01 -> 2026-10-09 = 6)", (await page.inputValue("#expectedTotalInitialDays")) === "6");
     await actualField.getByRole("button", { name: "Reset to calculated value" }).click();
     check("Reset Actual -> shows calculated working days (2026-10-02 -> 2026-10-20 = 12)", (await page.inputValue("#actualTotalDays")) === "12");
-    check("Reset never changed the dates", (await page.inputValue("#expectedFinishDate")) === "2026-10-09" && (await page.inputValue("#endDate")) === "2026-10-20");
+    check("Reset never changed the dates", asIso(await page.inputValue("#expectedFinishDate")) === "2026-10-09" && asIso(await page.inputValue("#endDate")) === "2026-10-20");
     check("Save after reset -> 200", (await save()) === 200);
     p = await prisma.project.findUniqueOrThrow({ where: { id: projectId } });
     check("DB: both back to automatic (6 / 12)", p.expectedTotalInitialDays === 6 && !p.expectedTotalInitialDaysOverridden && p.actualTotalDays === 12 && !p.actualTotalDaysOverridden);
@@ -300,7 +304,7 @@ async function main() {
     p = await prisma.project.findUniqueOrThrow({ where: { id: projectId } });
     check("DB: End Date really cleared, Start Date kept, automatic Actual cleared", p.endDate === null && iso(p.startDate) === "2026-10-02" && p.actualTotalDays === null && !p.actualTotalDaysOverridden);
     await openEdit();
-    check("Reload: End Date input is empty", (await page.inputValue("#endDate")) === "");
+    check("Reload: End Date input is empty", asIso(await page.inputValue("#endDate")) === "");
     await page.fill("#endDate", "2026-10-07");
     check("Re-entering End Date recalculates (Fri 10-02 -> Wed 10-07 = 3)", (await page.inputValue("#actualTotalDays")) === "3");
     // A value DIFFERENT from the calculated 3, so the input actually changes.

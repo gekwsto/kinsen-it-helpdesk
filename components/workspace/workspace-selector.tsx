@@ -1,5 +1,6 @@
 "use client";
 
+import { orderSelectedFirst } from "@/lib/selection-order";
 import { useEffect, useRef, useState } from "react";
 import { Check, ChevronDown, Loader2, Search } from "lucide-react";
 import {
@@ -71,6 +72,7 @@ export function WorkspaceSelector() {
   // keystroke. An empty/whitespace-only query clears search results
   // entirely, restoring the initial list — this IS the "empty search
   // restores initial 20" behavior, not a separate code path.
+  const searchToken = useRef(0);
   useEffect(() => {
     const trimmed = query.trim();
     if (!trimmed) {
@@ -79,15 +81,23 @@ export function WorkspaceSelector() {
       return;
     }
     setSearching(true);
+    // Stale-response guard: only the LATEST query may update the list.
+    const token = ++searchToken.current;
     const timer = setTimeout(() => {
       fetch(`/api/workspace/search?q=${encodeURIComponent(trimmed)}`)
         .then((res) => {
           if (!res.ok) throw new Error("Search failed");
           return res.json();
         })
-        .then((data) => setSearchResults(Array.isArray(data.workspaces) ? data.workspaces : []))
-        .catch(() => setSearchResults([]))
-        .finally(() => setSearching(false));
+        .then((data) => {
+          if (token === searchToken.current) setSearchResults(Array.isArray(data.workspaces) ? data.workspaces : []);
+        })
+        .catch(() => {
+          if (token === searchToken.current) setSearchResults([]);
+        })
+        .finally(() => {
+          if (token === searchToken.current) setSearching(false);
+        });
     }, SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(timer);
   }, [query]);
@@ -104,7 +114,8 @@ export function WorkspaceSelector() {
   const showLoading = isSearchMode && searching;
   const searchResultCount = searchResults?.length ?? 0;
   const showNoResults = isSearchMode && !searching && searchResultCount === 0;
-  const visibleDepartments = isSearchMode ? (searchResults ?? []) : departments;
+  // The active Workspace first (selected-first rule), the rest in their given order.
+  const visibleDepartments = orderSelectedFirst(isSearchMode ? (searchResults ?? []) : departments, (d) => d.id === active?.id).ordered;
   const showList = !showLoading && visibleDepartments.length > 0;
 
   return (

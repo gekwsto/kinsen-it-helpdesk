@@ -1,5 +1,6 @@
 "use client";
 
+import { matchesSearch, orderSelectedFirst } from "@/lib/selection-order";
 import { useEffect, useRef, useState } from "react";
 import { Input } from "@/components/ui/input";
 import { Check, ChevronsUpDown, Search } from "lucide-react";
@@ -44,9 +45,11 @@ export function BusinessUnitCombobox({ businessUnits, value, onChange, disabled 
   }, []);
 
   const selected = businessUnits.find((bu) => bu.id === value) ?? null;
-  const filtered = query.trim()
-    ? businessUnits.filter((bu) => `${bu.name} ${bu.company.name}`.toLowerCase().includes(query.trim().toLowerCase()))
-    : businessUnits;
+  // Shared selection UX: search over name + Company; the selected Business Unit first.
+  const filtered = orderSelectedFirst(
+    businessUnits.filter((bu) => matchesSearch(query, [bu.name, bu.company.name, `${bu.name} ${bu.company.name}`])),
+    (bu) => bu.id === value
+  ).ordered;
 
   return (
     <div className="relative" ref={containerRef}>

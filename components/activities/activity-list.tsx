@@ -57,7 +57,7 @@ export interface SerializedActivity {
   overdue: boolean;
   project: { id: string; title: string } | null;
   department?: { id: string; name: string } | null;
-  /** "Workspace" — the Activity's implementation Workspaces (its own associations). */
+  /** "Implemented by" — the Activity's implementation Workspaces (its own associations). */
   implementationWorkspaces?: WorkspaceBadgeItem[];
   assignedUsers: {
     id: string;
@@ -150,7 +150,7 @@ export function ActivityList({ activities: initialActivities, defaultView = "gri
               <SortableTableHead sortKey="title">Title</SortableTableHead>
               <SortableTableHead sortKey="project">Project</SortableTableHead>
               <SortableTableHead sortKey="department">Department</SortableTableHead>
-              <TableHead>Workspace</TableHead>
+              <TableHead>Implemented by</TableHead>
               <SortableTableHead sortKey="status">Status</SortableTableHead>
               <SortableTableHead sortKey="priority">Priority</SortableTableHead>
               <TableHead>Assigned</TableHead>

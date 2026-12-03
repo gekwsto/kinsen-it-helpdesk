@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronsUpDown, Search, X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { matchesSearch, orderSelectedFirst } from "@/lib/selection-order";
 import { useHydrated } from "@/hooks/use-hydrated";
 
 export interface WorkspaceMultiSelectOption {
@@ -50,9 +51,11 @@ export function WorkspaceMultiSelect({ id, options, value, onChange, disabled, p
   const label = (o: WorkspaceMultiSelectOption) =>
     (duplicateNames.get(o.name.trim().toLowerCase()) ?? 0) > 1 && o.companyName ? `${o.name} · ${o.companyName}` : o.name;
   const byId = useMemo(() => new Map(options.map((o) => [o.id, o])), [options]);
+  // Selected options FIRST (their given order), then the available ones —
+  // shared rule (lib/selection-order.ts); search over name and Company.
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return options.filter((o) => (!o.inactive || value.includes(o.id)) && (!q || label(o).toLowerCase().includes(q)));
+    const matching = options.filter((o) => (!o.inactive || value.includes(o.id)) && matchesSearch(query, [o.name, o.companyName, label(o)]));
+    return orderSelectedFirst(matching, (o) => value.includes(o.id)).ordered;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [options, query, value, duplicateNames]);
 

@@ -134,12 +134,12 @@ async function main() {
       !!renderedByLocale["en-US"]?.decided && renderedByLocale["en-US"]?.decided === renderedByLocale["en-GB"]?.decided
     );
     check(
-      `"Approved by" timestamp matches the app's formatDateTime convention (dd MMM yyyy HH:mm)`,
-      /^\d{2} \w{3} \d{4} \d{2}:\d{2}$/.test(renderedByLocale["en-US"]?.approved ?? "")
+      `"Approved by" timestamp matches the app's formatDateTime convention (dd/MM/yyyy HH:mm)`,
+      /^\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}$/.test(renderedByLocale["en-US"]?.approved ?? "")
     );
     check(
-      `Intermediate approver decision timestamp matches the app's formatDateTime convention (dd MMM yyyy HH:mm)`,
-      /^\d{2} \w{3} \d{4} \d{2}:\d{2}$/.test(renderedByLocale["en-US"]?.decided ?? "")
+      `Intermediate approver decision timestamp matches the app's formatDateTime convention (dd/MM/yyyy HH:mm)`,
+      /^\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}$/.test(renderedByLocale["en-US"]?.decided ?? "")
     );
   } finally {
     await browser.close();

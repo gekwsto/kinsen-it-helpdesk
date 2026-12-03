@@ -1,5 +1,6 @@
 "use client";
 
+import { SearchableCheckList } from "@/components/shared/searchable-check-list";
 import { use, useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
@@ -176,19 +177,16 @@ export default function EditGoalPage({ params }: { params: Promise<{ id: string 
             {projects.length > 0 && (
               <div className="space-y-2">
                 <Label>Linked Projects</Label>
-                <div className="border rounded-lg p-3 space-y-2 max-h-40 overflow-y-auto">
-                  {projects.map((p) => (
-                    <label key={p.id} className="flex items-center gap-2 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={selectedProjectIds.includes(p.id)}
-                        onChange={() => toggleProject(p.id)}
-                        className="h-4 w-4 rounded"
-                      />
-                      <span className="text-sm">{p.title}</span>
-                    </label>
-                  ))}
-                </div>
+                <SearchableCheckList
+                  id="goal-linked-projects"
+                  testId="goal-linked-projects"
+                  items={projects.map((p) => ({ id: p.id, label: p.title }))}
+                  selected={selectedProjectIds}
+                  onToggle={toggleProject}
+                  searchPlaceholder="Search projects…"
+                  emptyText="No projects available."
+                  noMatchText={(q) => `No projects match "${q}".`}
+                />
               </div>
             )}
 

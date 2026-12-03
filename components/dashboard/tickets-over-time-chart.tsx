@@ -1,5 +1,6 @@
 "use client";
 
+import { formatDateOnly } from "@/lib/utils";
 import {
   LineChart,
   Line,
@@ -23,6 +24,8 @@ interface Props {
   days: number;
 }
 
+// Axis ticks keep the compact "2 Dec" label (structurally necessary on a
+// dense axis); the tooltip shows the full canonical date.
 function shortDate(iso: string): string {
   const d = new Date(iso + "T12:00:00Z");
   return d.toLocaleDateString("en-GB", { month: "short", day: "numeric" });
@@ -67,7 +70,7 @@ export function TicketsOverTimeChart({ data, days }: Props) {
                   axisLine={false}
                 />
                 <Tooltip
-                  labelFormatter={(label) => shortDate(String(label))}
+                  labelFormatter={(label) => formatDateOnly(String(label))}
                   formatter={(value) => [value, "Tickets"]}
                   contentStyle={{
                     fontSize: 12,

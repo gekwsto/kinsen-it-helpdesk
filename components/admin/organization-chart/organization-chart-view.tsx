@@ -1,5 +1,6 @@
 "use client";
 
+import { formatDateTime } from "@/lib/utils";
 import "@xyflow/react/dist/style.css";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ReactFlow, ReactFlowProvider, Background, Controls, MiniMap, useReactFlow, type Node, type Edge } from "@xyflow/react";
@@ -778,7 +779,7 @@ export function OrganizationChartView({ canManageSqlGeneralUsers = false }: { ca
         <p className="text-xs text-muted-foreground">
           Last synchronized:{" "}
           {syncStatus.latestRun.completedAt
-            ? new Date(syncStatus.latestRun.completedAt).toLocaleString()
+            ? formatDateTime(syncStatus.latestRun.completedAt)
             : syncStatus.running
               ? "in progress…"
               : "never completed"}
@@ -789,7 +790,7 @@ export function OrganizationChartView({ canManageSqlGeneralUsers = false }: { ca
       {mode === "sqlgeneral" && (
         <p className="text-xs text-muted-foreground">
           {sqlGeneralTreeStatus?.latestSuccessful
-            ? <>Snapshot last updated: {new Date(sqlGeneralTreeStatus.latestSuccessful.completedAt).toLocaleString()}</>
+            ? <>Snapshot last updated: {formatDateTime(sqlGeneralTreeStatus.latestSuccessful.completedAt)}</>
             : sqlGeneralTreeStatus
               ? "No snapshot has been built yet."
               : null}

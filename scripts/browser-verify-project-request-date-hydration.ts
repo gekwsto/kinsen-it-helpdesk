@@ -126,8 +126,8 @@ async function main() {
       !!renderedByLocale["en-US"] && renderedByLocale["en-US"] === renderedByLocale["en-GB"]
     );
     check(
-      `Submitted date text matches the app's existing dd MMM yyyy convention ("20 Mar 2026")`,
-      renderedByLocale["en-US"] === "20 Mar 2026"
+      `Submitted date text matches the app's canonical dd/MM/yyyy convention ("20/03/2026")`,
+      renderedByLocale["en-US"] === "20/03/2026"
     );
   } finally {
     await browser.close();

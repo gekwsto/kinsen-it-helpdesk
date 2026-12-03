@@ -1,5 +1,6 @@
 "use client";
 
+import { DateInput } from "@/components/ui/date-input";
 import { useState, useCallback, useTransition } from "react";
 import { useRouter, usePathname, useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
@@ -126,8 +127,7 @@ export function PendingTicketFilters({ departments, showStatusFilter = true }: P
       <div className="flex flex-wrap items-end gap-3">
         <div className="space-y-1">
           <Label className="text-xs text-muted-foreground">Received after</Label>
-          <Input
-            type="date"
+          <DateInput
             className="h-8 text-xs"
             value={get("receivedAfter")}
             onChange={(e) => push({ receivedAfter: e.target.value || null })}
@@ -135,8 +135,7 @@ export function PendingTicketFilters({ departments, showStatusFilter = true }: P
         </div>
         <div className="space-y-1">
           <Label className="text-xs text-muted-foreground">Received before</Label>
-          <Input
-            type="date"
+          <DateInput
             className="h-8 text-xs"
             value={get("receivedBefore")}
             onChange={(e) => push({ receivedBefore: e.target.value || null })}

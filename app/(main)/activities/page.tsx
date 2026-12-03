@@ -73,7 +73,7 @@ interface SearchParams {
   priority?: string;
   /** "request" | "manual" — canonical rule: activity.project.projectRequestId != null (see lib/services/activity-sequence-service.ts's isRequestOriginProject). A standalone Activity (no Project) is "manual", same as every existing isRequestOrigin derivation in this app. */
   origin?: string;
-  /** Implementation Workspace scope ("Workspace" filter) — explicit scoped view, permission-validated by buildActivityListWhere. */
+  /** Implementation Workspace scope ("Implemented by" filter) — explicit scoped view, permission-validated by buildActivityListWhere. */
   departmentId?: string;
   /** Implementation sub-department WITHIN the selected Workspace (the association's own sub-department). */
   subDepartmentId?: string;

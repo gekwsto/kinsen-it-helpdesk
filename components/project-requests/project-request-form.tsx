@@ -1,5 +1,6 @@
 "use client";
 
+import { SearchableCheckList } from "@/components/shared/searchable-check-list";
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useForm } from "react-hook-form";
@@ -142,20 +143,25 @@ export function ProjectRequestForm({ departments, defaultDepartmentId, intermedi
   // of a search stays selected and still submits, since the checkbox's
   // `checked` state below is always read from the UNFILTERED
   // `intermediateApproverIds`, not from this filtered display list.
-  const [approverSearch, setApproverSearch] = useState("");
-  const userById = useMemo(() => new Map(approverUsers.map((u) => [u.id, u])), [approverUsers]);
-  const describeUser = (u: ApproverUserOption) => [u.companyName, u.departmentName].filter(Boolean).join(" · ");
-  const approverSearchResults = useMemo(() => {
-    const q = approverSearch.trim().toLowerCase();
-    // Verified managers first, then everyone else; capped for rendering —
-    // search narrows the full list of active users.
-    const ordered = [...approverUsers].sort((a, b) => (managerLevelById.get(a.id) ?? 99) - (managerLevelById.get(b.id) ?? 99));
-    const matches = !q
-      ? ordered
-      : ordered.filter((u) => [u.name ?? "", u.email, u.companyName ?? "", u.departmentName ?? ""].some((t) => t.toLowerCase().includes(q)));
-    return matches.slice(0, 50);
+  // Verified managers first among the AVAILABLE options (the shared list
+  // then puts every SELECTED approver above them).
+  const approverItems = useMemo(
+    () =>
+      [...approverUsers]
+        .sort((a, b) => (managerLevelById.get(a.id) ?? 99) - (managerLevelById.get(b.id) ?? 99))
+        .map((u) => {
+          const level = managerLevelById.get(u.id);
+          return {
+            id: u.id,
+            label: u.name ?? u.email,
+            searchText: [u.email, u.companyName, u.departmentName].filter(Boolean).join(" "),
+            meta: level ? (level === 1 ? "Your manager" : `Manager · level ${level}`) : [u.companyName, u.departmentName].filter(Boolean).join(" · ") || null,
+            chipNote: level === 1 ? "your manager" : null,
+          };
+        }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [approverUsers, approverSearch]);
+    [approverUsers]
+  );
 
   const onSubmit = async (data: CreateProjectRequestInput) => {
     // Client-side mirror of the server's own rule (never the authoritative
@@ -308,55 +314,20 @@ export function ProjectRequestForm({ departments, defaultDepartmentId, intermedi
                     ? "You have no manager on record. Select any active user(s) to intermediate-approve this request, or leave it empty to skip Intermediate Approval."
                     : `${managerUnavailableMessage ?? "Your manager could not be verified."} Select any active user(s) to intermediate-approve this request, or tick Skip Intermediate Approval.`}
               </p>
-              {intermediateApproverIds.length > 0 && (
-                <div className="flex flex-wrap gap-1" data-testid="selected-intermediate-approvers">
-                  {intermediateApproverIds.map((id) => {
-                    const u = userById.get(id);
-                    return (
-                      <span key={id} className="inline-flex items-center gap-1 rounded-full border bg-muted/50 px-2 py-0.5 text-xs" data-testid="intermediate-approver-chip">
-                        {u ? u.name ?? u.email : id}
-                        {managerLevelById.get(id) === 1 && <span className="text-muted-foreground">(your manager)</span>}
-                        <button type="button" aria-label={`Remove ${u ? u.name ?? u.email : id}`} className="rounded-full text-muted-foreground hover:text-foreground" onClick={() => toggleIntermediateApprover(id, false)}>
-                          ×
-                        </button>
-                      </span>
-                    );
-                  })}
-                </div>
-              )}
-              <Input
-                placeholder="Search all users by name, email, company or department..."
-                value={approverSearch}
-                onChange={(e) => setApproverSearch(e.target.value)}
-                className="h-8 text-sm"
-                aria-label="Search intermediate approvers"
-              />
-              <div
+              <SearchableCheckList
                 id="intermediateApproverIds"
-                role="group"
-                aria-describedby={errors.intermediateApproverIds ? "intermediateApproverIds-helper intermediateApproverIds-error" : "intermediateApproverIds-helper"}
-                className="max-h-48 overflow-y-auto rounded-md border divide-y"
-              >
-                {approverSearchResults.map((u) => (
-                  <label key={u.id} className="flex items-center justify-between gap-2 px-3 py-2 text-sm cursor-pointer hover:bg-muted/50" data-testid="intermediate-approver-option">
-                    <span className="flex items-center gap-2 min-w-0">
-                      <input
-                        type="checkbox"
-                        className="h-4 w-4 rounded border-input"
-                        checked={intermediateApproverIds.includes(u.id)}
-                        onChange={(e) => toggleIntermediateApprover(u.id, e.target.checked)}
-                      />
-                      <span className="truncate">{u.name ?? u.email}</span>
-                    </span>
-                    <span className="shrink-0 text-xs text-muted-foreground">
-                      {managerLevelById.has(u.id) ? (managerLevelById.get(u.id) === 1 ? "Your manager" : `Manager · level ${managerLevelById.get(u.id)}`) : describeUser(u)}
-                    </span>
-                  </label>
-                ))}
-                {approverSearchResults.length === 0 && (
-                  <p className="text-xs text-muted-foreground px-3 py-2">No users match &quot;{approverSearch}&quot;.</p>
-                )}
-              </div>
+                testId="intermediate-approver"
+                ariaDescribedBy={errors.intermediateApproverIds ? "intermediateApproverIds-helper intermediateApproverIds-error" : "intermediateApproverIds-helper"}
+                chips="always"
+                items={approverItems}
+                selected={intermediateApproverIds}
+                onToggle={(id) => toggleIntermediateApprover(id, !intermediateApproverIds.includes(id))}
+                searchPlaceholder="Search all users by name, email, company or department..."
+                searchLabel="Search intermediate approvers"
+                emptyText="No other active users exist."
+                noMatchText={(q) => `No users match "${q}".`}
+                limit={50}
+              />
               {errors.intermediateApproverIds && (
                 <p id="intermediateApproverIds-error" className="text-xs text-destructive">
                   {errors.intermediateApproverIds.message as string}

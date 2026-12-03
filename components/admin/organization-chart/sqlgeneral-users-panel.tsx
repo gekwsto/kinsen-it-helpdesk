@@ -1,5 +1,6 @@
 "use client";
 
+import { formatDateTime } from "@/lib/utils";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { AlertTriangle, Loader2, RefreshCw, Users } from "lucide-react";
@@ -282,7 +283,7 @@ export function SqlGeneralUsersPanel() {
                 ) : (
                   runs.map((r) => (
                     <TableRow key={r.id} className="cursor-pointer" onClick={() => openDetail(r.id)} data-run-id={r.id}>
-                      <TableCell className="text-xs">{new Date(r.startedAt).toLocaleString()}</TableCell>
+                      <TableCell className="text-xs">{formatDateTime(r.startedAt)}</TableCell>
                       <TableCell>
                         <Badge variant={r.status === "SUCCEEDED" ? "secondary" : r.status === "RUNNING" ? "outline" : "destructive"}>{r.status}</Badge>
                       </TableCell>
@@ -340,7 +341,7 @@ export function SqlGeneralUsersPanel() {
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
           <DialogHeader>
             <DialogTitle>Synchronize Users — run details</DialogTitle>
-            <DialogDescription>{detail && new Date(detail.startedAt).toLocaleString()} · Placement status is live from the worker queue.</DialogDescription>
+            <DialogDescription>{detail && formatDateTime(detail.startedAt)} · Placement status is live from the worker queue.</DialogDescription>
           </DialogHeader>
           {detail && (
             <div className="min-w-0 space-y-3 text-sm" data-testid="run-detail">

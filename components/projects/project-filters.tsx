@@ -1,5 +1,6 @@
 "use client";
 
+import { DateInput } from "@/components/ui/date-input";
 import { useState, useCallback, useEffect, useTransition } from "react";
 import { useRouter, usePathname, useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
@@ -337,13 +338,13 @@ export function ProjectFilters({ options }: ProjectFiltersProps) {
 
             {/* Workspace — implementation Workspace (Implemented by) */}
             <div className="space-y-1">
-              <Label className="text-xs text-muted-foreground" htmlFor="project-filter-workspace">Workspace</Label>
+              <Label className="text-xs text-muted-foreground" htmlFor="project-filter-workspace">Implemented by</Label>
               <Select value={get("departmentId") || "all"} onValueChange={handleDepartmentSelect}>
                 <SelectTrigger className="h-8 text-xs" id="project-filter-workspace" data-testid="filter-workspace">
-                  <SelectValue placeholder="Any workspace" />
+                  <SelectValue placeholder="Any department" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="all">Any workspace</SelectItem>
+                  <SelectItem value="all">Any department</SelectItem>
                   {options.departments.map((d) => (
                     <SelectItem key={d.id} value={d.id}>{d.name}</SelectItem>
                   ))}
@@ -353,7 +354,7 @@ export function ProjectFilters({ options }: ProjectFiltersProps) {
 
             {selectedDepartmentId && subDepartments.length > 0 && (
               <div className="space-y-1">
-                <Label className="text-xs text-muted-foreground">Workspace Sub-Department</Label>
+                <Label className="text-xs text-muted-foreground">Implemented by Sub-Department</Label>
                 <Select value={get("subDepartmentId") || "all"} onValueChange={(v) => handleSelect("subDepartmentId", v)}>
                   <SelectTrigger className="h-8 text-xs">
                     <SelectValue placeholder="Any sub-department" />
@@ -371,31 +372,31 @@ export function ProjectFilters({ options }: ProjectFiltersProps) {
             {/* Start date range */}
             <div className="space-y-1">
               <Label className="text-xs text-muted-foreground">Starts after</Label>
-              <Input type="date" className="h-8 text-xs" value={get("startDateAfter")} onChange={(e) => push({ startDateAfter: e.target.value || null })} />
+              <DateInput className="h-8 text-xs" value={get("startDateAfter")} onChange={(e) => push({ startDateAfter: e.target.value || null })} />
             </div>
             <div className="space-y-1">
               <Label className="text-xs text-muted-foreground">Starts before</Label>
-              <Input type="date" className="h-8 text-xs" value={get("startDateBefore")} onChange={(e) => push({ startDateBefore: e.target.value || null })} />
+              <DateInput className="h-8 text-xs" value={get("startDateBefore")} onChange={(e) => push({ startDateBefore: e.target.value || null })} />
             </div>
 
             {/* Due date range */}
             <div className="space-y-1">
               <Label className="text-xs text-muted-foreground">Due after</Label>
-              <Input type="date" className="h-8 text-xs" value={get("dueDateAfter")} onChange={(e) => push({ dueDateAfter: e.target.value || null })} />
+              <DateInput className="h-8 text-xs" value={get("dueDateAfter")} onChange={(e) => push({ dueDateAfter: e.target.value || null })} />
             </div>
             <div className="space-y-1">
               <Label className="text-xs text-muted-foreground">Due before</Label>
-              <Input type="date" className="h-8 text-xs" value={get("dueDateBefore")} onChange={(e) => push({ dueDateBefore: e.target.value || null })} />
+              <DateInput className="h-8 text-xs" value={get("dueDateBefore")} onChange={(e) => push({ dueDateBefore: e.target.value || null })} />
             </div>
 
             {/* Created date range */}
             <div className="space-y-1">
               <Label className="text-xs text-muted-foreground">Created after</Label>
-              <Input type="date" className="h-8 text-xs" value={get("createdAfter")} onChange={(e) => push({ createdAfter: e.target.value || null })} />
+              <DateInput className="h-8 text-xs" value={get("createdAfter")} onChange={(e) => push({ createdAfter: e.target.value || null })} />
             </div>
             <div className="space-y-1">
               <Label className="text-xs text-muted-foreground">Created before</Label>
-              <Input type="date" className="h-8 text-xs" value={get("createdBefore")} onChange={(e) => push({ createdBefore: e.target.value || null })} />
+              <DateInput className="h-8 text-xs" value={get("createdBefore")} onChange={(e) => push({ createdBefore: e.target.value || null })} />
             </div>
           </div>
 

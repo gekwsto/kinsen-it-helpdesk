@@ -178,7 +178,7 @@ async function main() {
     const unfilteredHeaders = unfilteredSheet!.getRow(1).values as unknown[];
     check(
       "5. Header row has the expected readable columns",
-      ["Title", "Status", "Priority", "Origin", "Workspace", "Owner(s)", "Members", "Activities", "Progress (%)", "Overdue", "Expected Start", "Expected Finish", "Start Date", "Due Date", "Created", "Description"].every((h) =>
+      ["Title", "Status", "Priority", "Origin", "Implemented by", "Owner(s)", "Members", "Activities", "Progress (%)", "Overdue", "Expected Start", "Expected Finish", "Start Date", "Due Date", "Created", "Description"].every((h) =>
         unfilteredHeaders.includes(h)
       )
     );
@@ -191,11 +191,11 @@ async function main() {
     let startDateCell: ExcelJS.Cell | undefined;
     unfilteredSheet!.eachRow((row, rowNumber) => {
       if (rowNumber === 1) return;
-      if (row.getCell(1).value === manualProject.title) startDateCell = row.getCell(14); // Multi-Workspace: + "Workspace" column after "Department"
+      if (row.getCell(1).value === manualProject.title) startDateCell = row.getCell(14); // Multi-Workspace: + "Implemented by" column after "Department"
     });
     check(
       "9. Manual Project's Start Date cell is a real Date value with a date number format",
-      startDateCell?.value instanceof Date && typeof startDateCell?.numFmt === "string" && startDateCell.numFmt.includes("mmm")
+      startDateCell?.value instanceof Date && typeof startDateCell?.numFmt === "string" && startDateCell.numFmt === "dd/mm/yyyy"
     );
 
     // ══════════════════════ /projects — export WITH an active filter ══════════════════════

@@ -84,7 +84,7 @@ async function main() {
     await page.getByText(title).first().waitFor({ timeout: 120000 });
     const headers = (await page.locator("table thead th").allInnerTexts()).map((h) => h.trim());
     const di = headers.findIndex((h) => h.startsWith("Department"));
-    check("L1. 'Workspace' column immediately after 'Department'", di >= 0 && headers[di + 1] === "Workspace", headers);
+    check("L1. 'Implemented by' column immediately after 'Department'", di >= 0 && headers[di + 1] === "Implemented by", headers);
     const row = page.locator("table tbody tr").filter({ hasText: title }).first();
     const badges = await row.getByTestId("workspace-badges").innerText().catch(() => "");
     const rowText = await row.innerText();
@@ -115,7 +115,7 @@ async function main() {
     await page.getByText(`BMWS Activity ${RUN}`).first().waitFor({ timeout: 120000 });
     const aHeaders = (await page.locator("table thead th").allInnerTexts()).map((h) => h.trim());
     const adi = aHeaders.findIndex((h) => h.startsWith("Department"));
-    check("A1. Activities list: 'Workspace' immediately after 'Department'", adi >= 0 && aHeaders[adi + 1] === "Workspace", aHeaders);
+    check("A1. Activities list: 'Implemented by' immediately after 'Department'", adi >= 0 && aHeaders[adi + 1] === "Implemented by", aHeaders);
     const aRow = page.locator("table tbody tr").filter({ hasText: `BMWS Activity ${RUN}` }).first();
     check("A2. Activity row shows only its OWN Workspace (X), not the Project's other Workspace (Y)", (await aRow.getByTestId("workspace-badges").innerText()).includes(`BMWS Impl X ${RUN}`) && !(await aRow.getByTestId("workspace-badges").innerText()).includes(`BMWS Impl Y ${RUN}`));
     await page.goto(`${BASE}/activities/new?projectId=${project.id}`);

@@ -110,12 +110,12 @@ async function main() {
       ].join("|"));
     }
     process.env.TZ = originalTz;
-    check("formatDateOnly / dateOnlyAsLocalDate show the stored UTC calendar day identically under UTC, Athens and New York (incl. DST days)", new Set(shown).size === 1 && shown[0] === "14 Mar 2027|28 Mar 2027|07 Jan 2027|Fri 12|20", JSON.stringify(shown));
+    check("formatDateOnly / dateOnlyAsLocalDate show the stored UTC calendar day identically under UTC, Athens and New York (incl. DST days)", new Set(shown).size === 1 && shown[0] === "14/03/2027|28/03/2027|07/01/2027|Fri 12|20", JSON.stringify(shown));
     const { formatDate } = await import("@/lib/utils");
     process.env.TZ = "America/New_York";
     const tsNy = formatDate("2027-03-14T03:00:00.000Z");
     process.env.TZ = originalTz;
-    check("Genuine timestamps keep local formatting (formatDate unchanged: 03:00Z is still 13 Mar in New York)", tsNy === "13 Mar 2027");
+    check("Genuine timestamps keep local formatting (formatDate: 03:00Z is still 13/03/2027 in New York)", tsNy === "13/03/2027");
   }
   {
     const { shouldKeepLocal, isStaleSnapshot, recordConfirmedWrite } = await import("@/lib/timeline-reconcile");

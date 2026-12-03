@@ -51,7 +51,7 @@ export interface ProjectListItem {
   /** Derived server-side via lib/overdue.ts — never a stored/stale flag. */
   overdue: boolean;
   department: { id: string; name: string } | null;
-  /** "Workspace" column — the Project's implementation Workspaces. */
+  /** "Implemented by" column — the Project's implementation Workspaces. */
   implementationWorkspaces?: WorkspaceBadgeItem[];
   members: { id: string; name: string | null; image: string | null }[];
   _count: { activities: number };
@@ -130,7 +130,7 @@ export function ProjectList({ projects, defaultView = "grid" }: ProjectListProps
             <TableRow className="bg-muted/50">
               <SortableTableHead sortKey="title">Name</SortableTableHead>
               <SortableTableHead sortKey="department">Department</SortableTableHead>
-              <TableHead>Workspace</TableHead>
+              <TableHead>Implemented by</TableHead>
               <SortableTableHead sortKey="status">Status</SortableTableHead>
               <SortableTableHead sortKey="priority">Priority</SortableTableHead>
               <SortableTableHead sortKey="startDate">Date range</SortableTableHead>

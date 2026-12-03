@@ -15,7 +15,7 @@ import {
   getDay,
   isSameDay,
 } from "date-fns";
-import { cn } from "@/lib/utils";
+import { cn, formatDateOnly } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -1075,8 +1075,8 @@ export function GanttChart({ groups, canEdit = false, dependencies, priorityOpti
                 were a user-entered exact date. startDate/endDate
                 themselves are untouched either way; they're what
                 positioned/sized this bar in the first place. */}
-            {item.startDate && <p><span className="text-muted-foreground">{isExpectedMode ? "Expected start:" : "Start:"}</span>{" "}{item.facilitiesStartLabel ?? format(dateOnlyAsLocalDate(item.startDate), "MMM d, yyyy")}</p>}
-            {item.endDate   && <p><span className="text-muted-foreground">{isExpectedMode ? "Expected finish:" : "End:"}</span>{" "}{item.facilitiesEndLabel ?? format(dateOnlyAsLocalDate(item.endDate),   "MMM d, yyyy")}</p>}
+            {item.startDate && <p><span className="text-muted-foreground">{isExpectedMode ? "Expected start:" : "Start:"}</span>{" "}{item.facilitiesStartLabel ?? formatDateOnly(item.startDate)}</p>}
+            {item.endDate   && <p><span className="text-muted-foreground">{isExpectedMode ? "Expected finish:" : "End:"}</span>{" "}{item.facilitiesEndLabel ?? formatDateOnly(item.endDate)}</p>}
           </div>
           {item.progress != null && item.progress > 0 && (
             <div className="space-y-1">
@@ -1183,7 +1183,7 @@ export function GanttChart({ groups, canEdit = false, dependencies, priorityOpti
           {item.endDate && (
             <p className="text-xs">
               <span className="text-muted-foreground">{isExpectedMode ? "Expected date:" : "Date:"}</span>{" "}
-              {format(dateOnlyAsLocalDate(item.endDate), "MMM d, yyyy")}
+              {formatDateOnly(item.endDate)}
             </p>
           )}
           {isDraggable && (

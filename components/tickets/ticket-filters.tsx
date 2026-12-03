@@ -1,5 +1,6 @@
 "use client";
 
+import { DateInput } from "@/components/ui/date-input";
 import { useState, useEffect, useCallback, useTransition } from "react";
 import { useRouter, usePathname, useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
@@ -453,8 +454,7 @@ export function TicketFilters({
             {/* Date from */}
             <div className="space-y-1">
               <Label className="text-xs text-muted-foreground">Created after</Label>
-              <Input
-                type="date"
+              <DateInput
                 className="h-8 text-xs"
                 value={get("createdAfter")}
                 onChange={(e) => push({ createdAfter: e.target.value || null })}
@@ -464,8 +464,7 @@ export function TicketFilters({
             {/* Date to */}
             <div className="space-y-1">
               <Label className="text-xs text-muted-foreground">Created before</Label>
-              <Input
-                type="date"
+              <DateInput
                 className="h-8 text-xs"
                 value={get("createdBefore")}
                 onChange={(e) => push({ createdBefore: e.target.value || null })}

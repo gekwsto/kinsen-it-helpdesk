@@ -1,5 +1,7 @@
 "use client";
 
+import { SearchableCheckList } from "@/components/shared/searchable-check-list";
+import { DateInput } from "@/components/ui/date-input";
 import { use, useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
@@ -88,12 +90,10 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
   // list (e.g. deactivated) are still shown so they can be removed; the
   // server rejects keeping an inactive owner.
   const [loadedOwners, setLoadedOwners] = useState<AssignableUser[]>([]);
-  const [audienceSearch, setAudienceSearch] = useState("");
   // Responsible People (Phase 2) — own independent relation, never
   // Audience. Same system-wide eligibility, reuses the SAME
   // systemWideUsers list (no separate fetch).
   const [selectedResponsiblePeopleIds, setSelectedResponsiblePeopleIds] = useState<Set<string>>(new Set());
-  const [responsiblePeopleSearch, setResponsiblePeopleSearch] = useState("");
   // Existing Responsible People who have since become INACTIVE — kept
   // (visible, selected, labelled "(inactive)") so saving never silently
   // drops them; they can be unticked to remove them. New additions come
@@ -106,8 +106,6 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
   const [audienceBusinessUnitOptions, setAudienceBusinessUnitOptions] = useState<{ id: string; name: string }[]>([]);
   const [selectedAudienceDepartmentIds, setSelectedAudienceDepartmentIds] = useState<Set<string>>(new Set());
   const [selectedAudienceBusinessUnitIds, setSelectedAudienceBusinessUnitIds] = useState<Set<string>>(new Set());
-  const [audienceDepartmentSearch, setAudienceDepartmentSearch] = useState("");
-  const [audienceBusinessUnitSearch, setAudienceBusinessUnitSearch] = useState("");
 
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -357,11 +355,6 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
       return next;
     });
   };
-  const audienceSearchResults = (() => {
-    const q = audienceSearch.trim().toLowerCase();
-    if (!q) return systemWideUsers;
-    return systemWideUsers.filter((u) => (u.name ?? "").toLowerCase().includes(q) || u.email.toLowerCase().includes(q));
-  })();
 
   const toggleResponsiblePerson = (userId: string) => {
     setSelectedResponsiblePeopleIds((prev) => {
@@ -375,11 +368,6 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
     ...systemWideUsers,
     ...inactiveExistingResponsiblePeople.filter((r) => !systemWideUsers.some((u) => u.id === r.id)).map((r) => ({ ...r, inactive: true })),
   ];
-  const responsiblePeopleSearchResults = (() => {
-    const q = responsiblePeopleSearch.trim().toLowerCase();
-    if (!q) return responsiblePeopleOptions;
-    return responsiblePeopleOptions.filter((u) => (u.name ?? "").toLowerCase().includes(q) || u.email.toLowerCase().includes(q));
-  })();
 
   const toggleAudienceDepartment = (deptId: string) => {
     setSelectedAudienceDepartmentIds((prev) => {
@@ -397,8 +385,6 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
       return next;
     });
   };
-  const audienceDepartmentSearchResults = audienceDepartmentOptions.filter((d) => d.name.toLowerCase().includes(audienceDepartmentSearch.trim().toLowerCase()));
-  const audienceBusinessUnitSearchResults = audienceBusinessUnitOptions.filter((b) => b.name.toLowerCase().includes(audienceBusinessUnitSearch.trim().toLowerCase()));
 
   const toggleMember = (userId: string) => {
     setSelectedMemberIds((prev) => {
@@ -777,18 +763,16 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-2">
                   <Label htmlFor="startDate">Start Date</Label>
-                  <Input
+                  <DateInput
                     id="startDate"
-                    type="date"
                     value={startDate}
                     onChange={(e) => setStartDate(e.target.value)}
                   />
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="endDate">End Date</Label>
-                  <Input
+                  <DateInput
                     id="endDate"
-                    type="date"
                     value={endDate}
                     onChange={(e) => setEndDate(e.target.value)}
                   />
@@ -1004,11 +988,11 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-2">
                     <Label htmlFor="expectedStartDate">Expected Start Date</Label>
-                    <Input id="expectedStartDate" type="date" value={expectedStartDate} onChange={(e) => setExpectedStartDate(e.target.value)} />
+                    <DateInput id="expectedStartDate" value={expectedStartDate} onChange={(e) => setExpectedStartDate(e.target.value)} />
                   </div>
                   <div className="space-y-2">
                     <Label htmlFor="expectedFinishDate">Expected Finish Date</Label>
-                    <Input id="expectedFinishDate" type="date" value={expectedFinishDate} onChange={(e) => setExpectedFinishDate(e.target.value)} />
+                    <DateInput id="expectedFinishDate" value={expectedFinishDate} onChange={(e) => setExpectedFinishDate(e.target.value)} />
                   </div>
                 </div>
 
@@ -1118,28 +1102,17 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
               <p className="text-xs text-muted-foreground">
                 Only users eligible for this workspace are listed.
               </p>
-              {assignableUsers.length > 0 ? (
-                <div className="border rounded-md divide-y max-h-48 overflow-y-auto">
-                  {assignableUsers.map((u) => (
-                    <label
-                      key={u.id}
-                      className="flex items-center gap-3 px-3 py-2 hover:bg-muted/50 cursor-pointer"
-                    >
-                      <input
-                        type="checkbox"
-                        className="h-4 w-4 rounded"
-                        checked={selectedMemberIds.has(u.id)}
-                        onChange={() => toggleMember(u.id)}
-                      />
-                      <span className="text-sm">{u.name ?? u.email}</span>
-                    </label>
-                  ))}
-                </div>
-              ) : (
-                <p className="text-xs text-muted-foreground border rounded-md px-3 py-2">
-                  No eligible users for this workspace yet.
-                </p>
-              )}
+              <SearchableCheckList
+                id="project-members"
+                testId="project-members"
+                searchLabel="Search members"
+                items={assignableUsers.map((u) => ({ id: u.id, label: u.name ?? u.email, searchText: u.email }))}
+                selected={selectedMemberIds}
+                onToggle={toggleMember}
+                searchPlaceholder="Search members by name or email…"
+                emptyText="No eligible users for this workspace yet."
+                noMatchText={(q) => `No members match "${q}".`}
+              />
             </div>
 
             {/* Audience — Users: available on every Project as of Phase
@@ -1150,22 +1123,17 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
             <div className="space-y-2">
               <Label htmlFor="project-audience">Audience — Users</Label>
               <p className="text-xs text-muted-foreground">Optional — users who should be able to view this Project&apos;s progress without being a Member or an Owner. Any active user in the system.</p>
-              <Input placeholder="Search by name or email…" value={audienceSearch} onChange={(e) => setAudienceSearch(e.target.value)} className="h-8 text-sm" />
-              {systemWideUsers.length > 0 ? (
-                <div id="project-audience" className="border rounded-md divide-y max-h-48 overflow-y-auto">
-                  {audienceSearchResults.map((u) => (
-                    <label key={u.id} className="flex items-center gap-3 px-3 py-2 hover:bg-muted/50 cursor-pointer">
-                      <input type="checkbox" className="h-4 w-4 rounded" checked={selectedAudienceIds.has(u.id)} onChange={() => toggleAudienceMember(u.id)} />
-                      <span className="text-sm">{u.name ?? u.email}</span>
-                    </label>
-                  ))}
-                  {audienceSearchResults.length === 0 && (
-                    <p className="text-xs text-muted-foreground px-3 py-2">No users match &quot;{audienceSearch}&quot;.</p>
-                  )}
-                </div>
-              ) : (
-                <p className="text-xs text-muted-foreground border rounded-md px-3 py-2">No active users exist yet.</p>
-              )}
+              <SearchableCheckList
+                id="project-audience"
+                testId="project-audience"
+                searchLabel="Search audience users"
+                items={systemWideUsers.map((u) => ({ id: u.id, label: u.name ?? u.email, searchText: u.email }))}
+                selected={selectedAudienceIds}
+                onToggle={toggleAudienceMember}
+                searchPlaceholder="Search by name or email…"
+                emptyText="No active users exist yet."
+                noMatchText={(q) => `No users match "${q}".`}
+              />
             </div>
 
             {/* Organizational Audience (Phase 1) — available on every
@@ -1176,23 +1144,17 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
             <div className="space-y-2">
               <Label htmlFor="project-audience-departments">Audience — Departments</Label>
               <p className="text-xs text-muted-foreground">Optional — every active member of the selected Department(s) can view this Project, dynamically.</p>
-              <Input placeholder="Search departments…" value={audienceDepartmentSearch} onChange={(e) => setAudienceDepartmentSearch(e.target.value)} className="h-8 text-sm" />
-              {audienceDepartmentOptions.length > 0 ? (
-                <div id="project-audience-departments" className="border rounded-md divide-y max-h-48 overflow-y-auto">
-                  {audienceDepartmentSearchResults.map((d) => (
-                    <label key={d.id} className="flex items-center gap-3 px-3 py-2 hover:bg-muted/50 cursor-pointer">
-                      <input type="checkbox" className="h-4 w-4 rounded" checked={selectedAudienceDepartmentIds.has(d.id)} onChange={() => toggleAudienceDepartment(d.id)} />
-                      <Building2 className="h-3.5 w-3.5 text-muted-foreground" />
-                      <span className="text-sm">{d.name}</span>
-                    </label>
-                  ))}
-                  {audienceDepartmentSearchResults.length === 0 && (
-                    <p className="text-xs text-muted-foreground px-3 py-2">No departments match &quot;{audienceDepartmentSearch}&quot;.</p>
-                  )}
-                </div>
-              ) : (
-                <p className="text-xs text-muted-foreground border rounded-md px-3 py-2">No active departments exist.</p>
-              )}
+              <SearchableCheckList
+                id="project-audience-departments"
+                testId="project-audience-departments"
+                searchLabel="Search audience departments"
+                items={audienceDepartmentOptions.map((d) => ({ id: d.id, label: d.name, icon: <Building2 className="h-3.5 w-3.5 text-muted-foreground" /> }))}
+                selected={selectedAudienceDepartmentIds}
+                onToggle={toggleAudienceDepartment}
+                searchPlaceholder="Search departments…"
+                emptyText="No active departments exist."
+                noMatchText={(q) => `No departments match "${q}".`}
+              />
             </div>
 
             {/* Business Unit Audience is not available for a Project created
@@ -1202,23 +1164,17 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
             <div className="space-y-2">
               <Label htmlFor="project-audience-business-units">Audience — Business Units</Label>
               <p className="text-xs text-muted-foreground">Optional — every active member of any Department under the selected Business Unit(s) can view this Project, dynamically.</p>
-              <Input placeholder="Search business units…" value={audienceBusinessUnitSearch} onChange={(e) => setAudienceBusinessUnitSearch(e.target.value)} className="h-8 text-sm" />
-              {audienceBusinessUnitOptions.length > 0 ? (
-                <div id="project-audience-business-units" className="border rounded-md divide-y max-h-48 overflow-y-auto">
-                  {audienceBusinessUnitSearchResults.map((b) => (
-                    <label key={b.id} className="flex items-center gap-3 px-3 py-2 hover:bg-muted/50 cursor-pointer">
-                      <input type="checkbox" className="h-4 w-4 rounded" checked={selectedAudienceBusinessUnitIds.has(b.id)} onChange={() => toggleAudienceBusinessUnit(b.id)} />
-                      <Briefcase className="h-3.5 w-3.5 text-muted-foreground" />
-                      <span className="text-sm">{b.name}</span>
-                    </label>
-                  ))}
-                  {audienceBusinessUnitSearchResults.length === 0 && (
-                    <p className="text-xs text-muted-foreground px-3 py-2">No business units match &quot;{audienceBusinessUnitSearch}&quot;.</p>
-                  )}
-                </div>
-              ) : (
-                <p className="text-xs text-muted-foreground border rounded-md px-3 py-2">No business units exist.</p>
-              )}
+              <SearchableCheckList
+                id="project-audience-business-units"
+                testId="project-audience-business-units"
+                searchLabel="Search audience business units"
+                items={audienceBusinessUnitOptions.map((b) => ({ id: b.id, label: b.name, icon: <Briefcase className="h-3.5 w-3.5 text-muted-foreground" /> }))}
+                selected={selectedAudienceBusinessUnitIds}
+                onToggle={toggleAudienceBusinessUnit}
+                searchPlaceholder="Search business units…"
+                emptyText="No business units exist."
+                noMatchText={(q) => `No business units match "${q}".`}
+              />
             </div>
             )}
 
@@ -1230,25 +1186,17 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
             <div className="space-y-2">
               <Label htmlFor="project-responsible-people">Responsible People</Label>
               <p className="text-xs text-muted-foreground">Optional — users responsible for this Project, independent of Owner(s), Members and Audience. Any active user in the system.</p>
-              <Input placeholder="Search by name or email…" value={responsiblePeopleSearch} onChange={(e) => setResponsiblePeopleSearch(e.target.value)} className="h-8 text-sm" />
-              {responsiblePeopleOptions.length > 0 ? (
-                <div id="project-responsible-people" className="border rounded-md divide-y max-h-48 overflow-y-auto">
-                  {responsiblePeopleSearchResults.map((u) => (
-                    <label key={u.id} className="flex items-center gap-3 px-3 py-2 hover:bg-muted/50 cursor-pointer" data-inactive={u.inactive ? "true" : undefined}>
-                      <input type="checkbox" className="h-4 w-4 rounded" checked={selectedResponsiblePeopleIds.has(u.id)} onChange={() => toggleResponsiblePerson(u.id)} />
-                      <span className={u.inactive ? "text-sm text-muted-foreground" : "text-sm"}>
-                        {u.name ?? u.email}
-                        {u.inactive && " (inactive)"}
-                      </span>
-                    </label>
-                  ))}
-                  {responsiblePeopleSearchResults.length === 0 && (
-                    <p className="text-xs text-muted-foreground px-3 py-2">No users match &quot;{responsiblePeopleSearch}&quot;.</p>
-                  )}
-                </div>
-              ) : (
-                <p className="text-xs text-muted-foreground border rounded-md px-3 py-2">No active users exist yet.</p>
-              )}
+              <SearchableCheckList
+                id="project-responsible-people"
+                testId="project-responsible-people"
+                searchLabel="Search responsible people"
+                items={responsiblePeopleOptions.map((u) => ({ id: u.id, label: u.name ?? u.email, searchText: u.email, inactive: u.inactive }))}
+                selected={selectedResponsiblePeopleIds}
+                onToggle={toggleResponsiblePerson}
+                searchPlaceholder="Search by name or email…"
+                emptyText="No active users exist yet."
+                noMatchText={(q) => `No users match "${q}".`}
+              />
             </div>
 
             <div className="flex gap-3 pt-2">

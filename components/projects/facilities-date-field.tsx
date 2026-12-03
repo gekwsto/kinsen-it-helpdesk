@@ -1,5 +1,6 @@
 "use client";
 
+import { DateInput } from "@/components/ui/date-input";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -111,7 +112,7 @@ export function FacilitiesDateField({
           />
         </div>
       ) : (
-        <Input type="date" value={exactValue} onChange={(e) => onExactChange(e.target.value)} />
+        <DateInput value={exactValue} onChange={(e) => onExactChange(e.target.value)} />
       )}
     </div>
   );

@@ -1,5 +1,7 @@
 "use client";
 
+import { SearchableCheckList } from "@/components/shared/searchable-check-list";
+import { DateInput } from "@/components/ui/date-input";
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
@@ -656,11 +658,11 @@ export function ActivityEditClient({ id }: Props) {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-2">
                     <Label htmlFor="expected-start">Expected Start</Label>
-                    <Input id="expected-start" type="date" value={expectedStartDate} onChange={(e) => setExpectedStartDate(e.target.value)} />
+                    <DateInput id="expected-start" value={expectedStartDate} onChange={(e) => setExpectedStartDate(e.target.value)} />
                   </div>
                   <div className="space-y-2">
                     <Label htmlFor="expected-finish">Expected Finish</Label>
-                    <Input id="expected-finish" type="date" value={expectedFinishDate} onChange={(e) => setExpectedFinishDate(e.target.value)} />
+                    <DateInput id="expected-finish" value={expectedFinishDate} onChange={(e) => setExpectedFinishDate(e.target.value)} />
                   </div>
                 </div>
 
@@ -830,28 +832,16 @@ export function ActivityEditClient({ id }: Props) {
               <p className="text-xs text-muted-foreground">
                 Only users eligible for this workspace are listed.
               </p>
-              {assignableUsers.length > 0 ? (
-                <div className="border rounded-md divide-y max-h-40 overflow-y-auto">
-                  {assignableUsers.map((u) => (
-                    <label
-                      key={u.id}
-                      className="flex items-center gap-3 px-3 py-2 hover:bg-muted/50 cursor-pointer"
-                    >
-                      <input
-                        type="checkbox"
-                        className="h-4 w-4 rounded"
-                        checked={selectedUserIds.includes(u.id)}
-                        onChange={() => toggleUser(u.id)}
-                      />
-                      <span className="text-sm">{u.name ?? u.email}</span>
-                    </label>
-                  ))}
-                </div>
-              ) : (
-                <p className="text-xs text-muted-foreground border rounded-md px-3 py-2">
-                  No eligible users for this workspace yet.
-                </p>
-              )}
+              <SearchableCheckList
+                id="activity-assigned-users"
+                testId="activity-assigned-users"
+                items={assignableUsers.map((u) => ({ id: u.id, label: u.name ?? u.email, searchText: u.email }))}
+                selected={selectedUserIds}
+                onToggle={toggleUser}
+                searchPlaceholder="Search users by name or email…"
+                emptyText="No eligible users for this workspace yet."
+                noMatchText={(q) => `No users match "${q}".`}
+              />
             </div>
 
             <div className="flex items-start gap-3 p-3 rounded-md border bg-muted/30">
@@ -873,9 +863,8 @@ export function ActivityEditClient({ id }: Props) {
             {isMilestone ? (
               <div className="space-y-2">
                 <Label htmlFor="dueDate">Milestone Date</Label>
-                <Input
+                <DateInput
                   id="dueDate"
-                  type="date"
                   value={dueDate}
                   onChange={(e) => setDueDate(e.target.value)}
                 />
@@ -889,18 +878,16 @@ export function ActivityEditClient({ id }: Props) {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-2">
                   <Label htmlFor="startDate">Start Date</Label>
-                  <Input
+                  <DateInput
                     id="startDate"
-                    type="date"
                     value={startDate}
                     onChange={(e) => setStartDate(e.target.value)}
                   />
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="dueDate">Due Date</Label>
-                  <Input
+                  <DateInput
                     id="dueDate"
-                    type="date"
                     value={dueDate}
                     onChange={(e) => setDueDate(e.target.value)}
                   />

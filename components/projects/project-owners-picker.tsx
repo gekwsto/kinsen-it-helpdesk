@@ -1,8 +1,7 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { SearchableCheckList } from "@/components/shared/searchable-check-list";
 
 interface OwnerCandidate {
   id: string;
@@ -27,13 +26,6 @@ export function ProjectOwnersPicker({
   selected: Set<string>;
   onToggle: (userId: string) => void;
 }) {
-  const [search, setSearch] = useState("");
-  const results = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return users;
-    return users.filter((u) => (u.name ?? "").toLowerCase().includes(q) || u.email.toLowerCase().includes(q));
-  }, [users, search]);
-
   return (
     <div className="space-y-2">
       <Label htmlFor="project-owners">
@@ -42,20 +34,17 @@ export function ProjectOwnersPicker({
       <p id="project-owners-helper" className="text-xs text-muted-foreground">
         Any active user in the system — not limited to this department. At least one is required.
       </p>
-      <Input placeholder="Search by name or email…" value={search} onChange={(e) => setSearch(e.target.value)} className="h-8 text-sm" />
-      {users.length > 0 ? (
-        <div id="project-owners" role="group" aria-describedby="project-owners-helper" className="border rounded-md divide-y max-h-48 overflow-y-auto">
-          {results.map((u) => (
-            <label key={u.id} className="flex items-center gap-3 px-3 py-2 hover:bg-muted/50 cursor-pointer">
-              <input type="checkbox" className="h-4 w-4 rounded" checked={selected.has(u.id)} onChange={() => onToggle(u.id)} />
-              <span className="text-sm">{u.name ?? u.email}</span>
-            </label>
-          ))}
-          {results.length === 0 && <p className="text-xs text-muted-foreground px-3 py-2">No users match &quot;{search}&quot;.</p>}
-        </div>
-      ) : (
-        <p className="text-xs text-destructive border rounded-md px-3 py-2">No active users exist. Contact an administrator.</p>
-      )}
+      <SearchableCheckList
+        id="project-owners"
+        testId="project-owners"
+        ariaDescribedBy="project-owners-helper"
+        items={users.map((u) => ({ id: u.id, label: u.name ?? u.email, searchText: u.email }))}
+        selected={selected}
+        onToggle={onToggle}
+        searchPlaceholder="Search by name or email…"
+        emptyText="No active users exist. Contact an administrator."
+        noMatchText={(q) => `No users match "${q}".`}
+      />
     </div>
   );
 }

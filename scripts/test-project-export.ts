@@ -466,12 +466,12 @@ async function main() {
       if (typeof cell.value === "string" && cell.value.includes(formulaTag)) {
         titleCellValue = cell.value;
         titleCellType = cell.type;
-        // Multi-Workspace: "Department" (Belongs to) is column 5, "Workspace" (Implemented by) column 6 — Members moved to 8.
+        // Multi-Workspace: "Department" (Belongs to) is column 5, "Implemented by" column 6 — Members moved to 8.
         membersCellValue = row.getCell(8).value;
       }
     });
     const headerRow = projectsSheet.getRow(1);
-    check("List export has 'Department' (Belongs to) immediately followed by 'Workspace' (Implemented by)", headerRow.getCell(5).value === "Department" && headerRow.getCell(6).value === "Workspace", JSON.stringify([headerRow.getCell(5).value, headerRow.getCell(6).value]) as any);
+    check("List export has 'Department' (Belongs to) immediately followed by 'Implemented by'", headerRow.getCell(5).value === "Department" && headerRow.getCell(6).value === "Implemented by", JSON.stringify([headerRow.getCell(5).value, headerRow.getCell(6).value]) as any);
     check(
       `List export Title cell is defused with a leading apostrophe (got ${JSON.stringify(titleCellValue)})`,
       typeof titleCellValue === "string" && titleCellValue === `'=HYPERLINK("http://evil.example") ${formulaTag}`

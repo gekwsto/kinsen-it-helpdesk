@@ -11,22 +11,54 @@ export function formatTicketNumber(num: number): string {
   return `KIN-${num}`;
 }
 
-export function formatDate(date: Date | string): string {
-  return format(new Date(date), "dd MMM yyyy");
+/**
+ * CANONICAL user-facing date formats (one place for the whole app):
+ *   date       dd/MM/yyyy        e.g. 02/12/2026
+ *   date+time  dd/MM/yyyy HH:mm  e.g. 02/12/2026 13:30   (24-hour)
+ * Presentation only — storage, ISO serialization, time zones, sorting and
+ * every calculation keep using the real Date values. null / undefined /
+ * invalid input renders as EMPTY_DATE ("—") consistently.
+ */
+export const DATE_FORMAT = "dd/MM/yyyy";
+export const DATE_TIME_FORMAT = "dd/MM/yyyy HH:mm";
+export const TIME_FORMAT = "HH:mm";
+export const EMPTY_DATE = "—";
+
+type DateValue = Date | string | number | null | undefined;
+
+function toValidDate(date: DateValue): Date | null {
+  if (date === null || date === undefined || date === "") return null;
+  const d = date instanceof Date ? date : new Date(date);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+/** A timestamp's calendar date, dd/MM/yyyy (local time zone). */
+export function formatDate(date: DateValue): string {
+  const d = toValidDate(date);
+  return d ? format(d, DATE_FORMAT) : EMPTY_DATE;
 }
 
 /**
- * Same "dd MMM yyyy" output as formatDate, for DATE-ONLY values (start/due/
+ * Same dd/MM/yyyy output as formatDate, for DATE-ONLY values (start/due/
  * expected/finish dates): renders the stored UTC calendar date
  * (lib/date-only.ts), identical in every browser/server time zone. Genuine
  * timestamps keep using formatDate/formatDateTime.
  */
-export function formatDateOnly(date: Date | string): string {
-  return format(dateOnlyAsLocalDate(date), "dd MMM yyyy");
+export function formatDateOnly(date: DateValue): string {
+  const d = toValidDate(date);
+  return d ? format(dateOnlyAsLocalDate(d), DATE_FORMAT) : EMPTY_DATE;
 }
 
-export function formatDateTime(date: Date | string): string {
-  return format(new Date(date), "dd MMM yyyy HH:mm");
+/** A timestamp, dd/MM/yyyy HH:mm (24-hour, local time zone). */
+export function formatDateTime(date: DateValue): string {
+  const d = toValidDate(date);
+  return d ? format(d, DATE_TIME_FORMAT) : EMPTY_DATE;
+}
+
+/** A timestamp's time of day, HH:mm (24-hour). */
+export function formatTime(date: DateValue): string {
+  const d = toValidDate(date);
+  return d ? format(d, TIME_FORMAT) : EMPTY_DATE;
 }
 
 export function formatRelative(date: Date | string): string {

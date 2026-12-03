@@ -1,3 +1,4 @@
+import { formatDateTime } from "@/lib/utils";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { redirect, notFound } from "next/navigation";
@@ -196,7 +197,7 @@ export default async function ProjectRequestDetailPage({
             whose source data didn't record one — never guessed from their
             CURRENT membership. */}
         <Field label="Requester Department" value={request.requesterDepartment?.name ?? "Not recorded"} />
-        <Field label="Submitted" value={request.submittedAt ? request.submittedAt.toLocaleString() : "Not recorded"} />
+        <Field label="Submitted" value={request.submittedAt ? formatDateTime(request.submittedAt) : "Not recorded"} />
         {request.legacyRequesterBusinessAssessment && (
           <Field label="Legacy requester business assessment" value={request.legacyRequesterBusinessAssessment} multiline />
         )}
@@ -237,13 +238,13 @@ export default async function ProjectRequestDetailPage({
             <p className="text-sm text-muted-foreground" data-testid="final-not-reached">
               Not reached — rejected during Intermediate Approval by{" "}
               <span className="font-medium text-foreground">{intermediateRejectionRow.approver.name ?? intermediateRejectionRow.approver.email}</span>
-              {intermediateRejectionRow.decidedAt ? ` on ${intermediateRejectionRow.decidedAt.toLocaleString()}` : ""}.
+              {intermediateRejectionRow.decidedAt ? ` on ${formatDateTime(intermediateRejectionRow.decidedAt)}` : ""}.
             </p>
           ) : request.status === "REJECTED" && !request.approver && overrideRejection ? (
             <p className="text-sm text-muted-foreground" data-testid="final-not-reached">
               Not reached — rejected during Intermediate Approval by Administrative Override (
               <span className="font-medium text-foreground">{overrideRejection.actor.name ?? overrideRejection.actor.email}</span>, administrator) on{" "}
-              {overrideRejection.createdAt.toLocaleString()}. See the Administrative history.
+              {formatDateTime(overrideRejection.createdAt)}. See the Administrative history.
             </p>
           ) : (
             <ApprovalActions

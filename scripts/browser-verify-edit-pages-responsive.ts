@@ -205,7 +205,7 @@ async function main() {
     check("Project Edit — Cancel button present", await page.getByRole("button", { name: "Cancel" }).isVisible());
 
     await page.goto(`${BASE_URL}/projects/${requestOriginProject.id}/edit`, { waitUntil: "load" });
-    check("Project Edit (request-origin) — Expected Start Date field present with existing value", (await page.locator("#expectedStartDate").inputValue()) === "2026-01-01");
+    check("Project Edit (request-origin) — Expected Start Date field present with existing value", (await page.locator("#expectedStartDate").inputValue()) === "01/01/2026" /* DateInput displays dd/MM/yyyy */);
     check(`Project Edit (request-origin) — Expected Total Initial Days shows the canonical working-day baseline (${FIXTURE_EXPECTED_TOTAL_DAYS})`, (await page.locator("#expectedTotalInitialDays").inputValue()) === String(FIXTURE_EXPECTED_TOTAL_DAYS));
 
     await page.goto(`${BASE_URL}/activities/${standaloneActivity.id}/edit`, { waitUntil: "load" });

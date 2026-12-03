@@ -1,5 +1,7 @@
 "use client";
 
+import { SearchableCheckList } from "@/components/shared/searchable-check-list";
+import { DateInput } from "@/components/ui/date-input";
 import { useState, useEffect, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import { useForm } from "react-hook-form";
@@ -199,17 +201,13 @@ export function ProjectForm({ departments, editableDepartmentIds, defaultDepartm
   const [audienceBusinessUnitOptions, setAudienceBusinessUnitOptions] = useState<{ id: string; name: string }[]>([]);
   const [selectedAudienceDepartmentIds, setSelectedAudienceDepartmentIds] = useState<Set<string>>(new Set());
   const [selectedAudienceBusinessUnitIds, setSelectedAudienceBusinessUnitIds] = useState<Set<string>>(new Set());
-  const [audienceDepartmentSearch, setAudienceDepartmentSearch] = useState("");
-  const [audienceBusinessUnitSearch, setAudienceBusinessUnitSearch] = useState("");
   const [selectedOwnerIds, setSelectedOwnerIds] = useState<Set<string>>(new Set());
   const [selectedAudienceIds, setSelectedAudienceIds] = useState<Set<string>>(new Set());
-  const [audienceSearch, setAudienceSearch] = useState("");
   // Responsible People (Phase 2) — own independent relation, never
   // Audience. Same system-wide eligibility, available in EVERY mode, same
   // as Audience — Users above. Reuses the SAME systemWideUsers list (no
   // separate fetch).
   const [selectedResponsiblePeopleIds, setSelectedResponsiblePeopleIds] = useState<Set<string>>(new Set());
-  const [responsiblePeopleSearch, setResponsiblePeopleSearch] = useState("");
   const [expectedStartDate, setExpectedStartDate] = useState("");
   const [expectedFinishDate, setExpectedFinishDate] = useState("");
   const [expenseTypeId, setExpenseTypeId] = useState("");
@@ -279,11 +277,6 @@ export function ProjectForm({ departments, editableDepartmentIds, defaultDepartm
       return next;
     });
   };
-  const audienceSearchResults = useMemo(() => {
-    const q = audienceSearch.trim().toLowerCase();
-    if (!q) return systemWideUsers;
-    return systemWideUsers.filter((u) => (u.name ?? "").toLowerCase().includes(q) || u.email.toLowerCase().includes(q));
-  }, [systemWideUsers, audienceSearch]);
 
   const toggleResponsiblePerson = (userId: string) => {
     setSelectedResponsiblePeopleIds((prev) => {
@@ -293,11 +286,6 @@ export function ProjectForm({ departments, editableDepartmentIds, defaultDepartm
       return next;
     });
   };
-  const responsiblePeopleSearchResults = useMemo(() => {
-    const q = responsiblePeopleSearch.trim().toLowerCase();
-    if (!q) return systemWideUsers;
-    return systemWideUsers.filter((u) => (u.name ?? "").toLowerCase().includes(q) || u.email.toLowerCase().includes(q));
-  }, [systemWideUsers, responsiblePeopleSearch]);
 
   const toggleAudienceDepartment = (id: string) => {
     setSelectedAudienceDepartmentIds((prev) => {
@@ -315,16 +303,6 @@ export function ProjectForm({ departments, editableDepartmentIds, defaultDepartm
       return next;
     });
   };
-  const audienceDepartmentSearchResults = useMemo(() => {
-    const q = audienceDepartmentSearch.trim().toLowerCase();
-    if (!q) return audienceDepartmentOptions;
-    return audienceDepartmentOptions.filter((d) => d.name.toLowerCase().includes(q));
-  }, [audienceDepartmentOptions, audienceDepartmentSearch]);
-  const audienceBusinessUnitSearchResults = useMemo(() => {
-    const q = audienceBusinessUnitSearch.trim().toLowerCase();
-    if (!q) return audienceBusinessUnitOptions;
-    return audienceBusinessUnitOptions.filter((b) => b.name.toLowerCase().includes(q));
-  }, [audienceBusinessUnitOptions, audienceBusinessUnitSearch]);
 
   // Reports "safe to silently dismiss the dialog right now" to the inline
   // dialog shell — locked from the moment creation succeeded WITH
@@ -509,12 +487,6 @@ export function ProjectForm({ departments, editableDepartmentIds, defaultDepartm
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [implementedByKey, inline, fromRequest, setValue]);
 
-  const [memberSearch, setMemberSearch] = useState("");
-  const memberSearchResults = useMemo(() => {
-    const q = memberSearch.trim().toLowerCase();
-    if (!q) return assignableUsers;
-    return assignableUsers.filter((u) => (u.name ?? "").toLowerCase().includes(q) || u.email.toLowerCase().includes(q));
-  }, [assignableUsers, memberSearch]);
 
   // Sub-departments are scoped to the selected workspace — cleared and
   // re-fetched whenever the workspace changes, since a sub-department from
@@ -976,12 +948,12 @@ export function ProjectForm({ departments, editableDepartmentIds, defaultDepartm
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-2">
-                <Label>Start Date</Label>
-                <Input type="date" {...register("startDate")} />
+                <Label htmlFor="project-start-date">Start Date</Label>
+                <DateInput id="project-start-date" name="startDate" value={watch("startDate") ?? ""} onChange={(e) => setValue("startDate", e.target.value, { shouldDirty: true, shouldValidate: true })} />
               </div>
               <div className="space-y-2">
-                <Label>End Date</Label>
-                <Input type="date" {...register("endDate")} />
+                <Label htmlFor="project-end-date">End Date</Label>
+                <DateInput id="project-end-date" name="endDate" value={watch("endDate") ?? ""} onChange={(e) => setValue("endDate", e.target.value, { shouldDirty: true, shouldValidate: true })} />
               </div>
             </div>
           )}
@@ -1159,13 +1131,13 @@ export function ProjectForm({ departments, editableDepartmentIds, defaultDepartm
                   <Label htmlFor="expected-start">
                     Expected Start Date <span className="text-destructive">*</span>
                   </Label>
-                  <Input id="expected-start" type="date" value={expectedStartDate} onChange={(e) => setExpectedStartDate(e.target.value)} />
+                  <DateInput id="expected-start" value={expectedStartDate} onChange={(e) => setExpectedStartDate(e.target.value)} />
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="expected-finish">
                     Expected Finish Date <span className="text-destructive">*</span>
                   </Label>
-                  <Input id="expected-finish" type="date" value={expectedFinishDate} onChange={(e) => setExpectedFinishDate(e.target.value)} />
+                  <DateInput id="expected-finish" value={expectedFinishDate} onChange={(e) => setExpectedFinishDate(e.target.value)} />
                 </div>
               </div>
               <ProjectDurationField
@@ -1279,41 +1251,17 @@ export function ProjectForm({ departments, editableDepartmentIds, defaultDepartm
                 Select a workspace to see its members.
               </p>
             ) : (
-              <>
-                {!inline && !fromRequest && assignableUsers.length > 0 && (
-                  <Input
-                    placeholder="Search members by name or email…"
-                    value={memberSearch}
-                    onChange={(e) => setMemberSearch(e.target.value)}
-                    className="h-8 text-sm"
-                  />
-                )}
-                {assignableUsers.length > 0 ? (
-                  <div className="border rounded-md divide-y max-h-48 overflow-y-auto">
-                    {memberSearchResults.map((u) => (
-                      <label
-                        key={u.id}
-                        className="flex items-center gap-3 px-3 py-2 hover:bg-muted/50 cursor-pointer"
-                      >
-                        <input
-                          type="checkbox"
-                          className="h-4 w-4 rounded"
-                          checked={selectedMemberIds.has(u.id)}
-                          onChange={() => toggleMember(u.id)}
-                        />
-                        <span className="text-sm">{u.name ?? u.email}</span>
-                      </label>
-                    ))}
-                    {memberSearchResults.length === 0 && (
-                      <p className="text-xs text-muted-foreground px-3 py-2">No members match &quot;{memberSearch}&quot;.</p>
-                    )}
-                  </div>
-                ) : (
-                  <p className="text-xs text-muted-foreground border rounded-md px-3 py-2">
-                    No eligible users for this workspace yet.
-                  </p>
-                )}
-              </>
+              <SearchableCheckList
+                id="project-members"
+                testId="project-members"
+                searchLabel="Search members"
+                items={assignableUsers.map((u) => ({ id: u.id, label: u.name ?? u.email, searchText: u.email }))}
+                selected={selectedMemberIds}
+                onToggle={toggleMember}
+                searchPlaceholder="Search members by name or email…"
+                emptyText="No eligible users for this workspace yet."
+                noMatchText={(q) => `No members match "${q}".`}
+              />
             )}
           </div>
 
@@ -1328,40 +1276,18 @@ export function ProjectForm({ departments, editableDepartmentIds, defaultDepartm
             <p id="project-audience-helper" className="text-xs text-muted-foreground">
               Optional — users who should be able to view this Project&apos;s progress without being a Member or an Owner. Any active user in the system.
             </p>
-            <Input
-              placeholder="Search by name or email…"
-              value={audienceSearch}
-              onChange={(e) => setAudienceSearch(e.target.value)}
-              className="h-8 text-sm"
+            <SearchableCheckList
+              id="project-audience"
+              testId="project-audience"
+              searchLabel="Search audience users"
+              ariaDescribedBy="project-audience-helper"
+              items={systemWideUsers.map((u) => ({ id: u.id, label: u.name ?? u.email, searchText: u.email }))}
+              selected={selectedAudienceIds}
+              onToggle={toggleAudienceMember}
+              searchPlaceholder="Search by name or email…"
+              emptyText="No active users exist yet."
+              noMatchText={(q) => `No users match "${q}".`}
             />
-            {systemWideUsers.length > 0 ? (
-              <div
-                id="project-audience"
-                role="group"
-                aria-describedby="project-audience-helper"
-                className="border rounded-md divide-y max-h-48 overflow-y-auto"
-              >
-                {audienceSearchResults.map((u) => (
-                  <label
-                    key={u.id}
-                    className="flex items-center gap-3 px-3 py-2 hover:bg-muted/50 cursor-pointer"
-                  >
-                    <input
-                      type="checkbox"
-                      className="h-4 w-4 rounded"
-                      checked={selectedAudienceIds.has(u.id)}
-                      onChange={() => toggleAudienceMember(u.id)}
-                    />
-                    <span className="text-sm">{u.name ?? u.email}</span>
-                  </label>
-                ))}
-                {audienceSearchResults.length === 0 && (
-                  <p className="text-xs text-muted-foreground px-3 py-2">No users match &quot;{audienceSearch}&quot;.</p>
-                )}
-              </div>
-            ) : (
-              <p className="text-xs text-muted-foreground border rounded-md px-3 py-2">No active users exist yet.</p>
-            )}
           </div>
 
           {/* Organizational Audience (Phase 1) — available in EVERY mode,
@@ -1376,28 +1302,18 @@ export function ProjectForm({ departments, editableDepartmentIds, defaultDepartm
             <p id="project-audience-departments-helper" className="text-xs text-muted-foreground">
               Optional — every active member of the selected Department(s) can view this Project, dynamically.
             </p>
-            <Input
-              placeholder="Search departments…"
-              value={audienceDepartmentSearch}
-              onChange={(e) => setAudienceDepartmentSearch(e.target.value)}
-              className="h-8 text-sm"
+            <SearchableCheckList
+              id="project-audience-departments"
+              testId="project-audience-departments"
+              searchLabel="Search audience departments"
+              ariaDescribedBy="project-audience-departments-helper"
+              items={audienceDepartmentOptions.map((d) => ({ id: d.id, label: d.name, icon: <Building2 className="h-3.5 w-3.5 text-muted-foreground" /> }))}
+              selected={selectedAudienceDepartmentIds}
+              onToggle={toggleAudienceDepartment}
+              searchPlaceholder="Search departments…"
+              emptyText="No active departments exist."
+              noMatchText={(q) => `No departments match "${q}".`}
             />
-            {audienceDepartmentOptions.length > 0 ? (
-              <div id="project-audience-departments" role="group" aria-describedby="project-audience-departments-helper" className="border rounded-md divide-y max-h-48 overflow-y-auto">
-                {audienceDepartmentSearchResults.map((d) => (
-                  <label key={d.id} className="flex items-center gap-3 px-3 py-2 hover:bg-muted/50 cursor-pointer">
-                    <input type="checkbox" className="h-4 w-4 rounded" checked={selectedAudienceDepartmentIds.has(d.id)} onChange={() => toggleAudienceDepartment(d.id)} />
-                    <Building2 className="h-3.5 w-3.5 text-muted-foreground" />
-                    <span className="text-sm">{d.name}</span>
-                  </label>
-                ))}
-                {audienceDepartmentSearchResults.length === 0 && (
-                  <p className="text-xs text-muted-foreground px-3 py-2">No departments match &quot;{audienceDepartmentSearch}&quot;.</p>
-                )}
-              </div>
-            ) : (
-              <p className="text-xs text-muted-foreground border rounded-md px-3 py-2">No active departments exist.</p>
-            )}
           </div>
 
           {/* Business Unit Audience is NOT offered when creating a Project
@@ -1409,28 +1325,18 @@ export function ProjectForm({ departments, editableDepartmentIds, defaultDepartm
             <p id="project-audience-business-units-helper" className="text-xs text-muted-foreground">
               Optional — every active member of any Department under the selected Business Unit(s) can view this Project, dynamically.
             </p>
-            <Input
-              placeholder="Search business units…"
-              value={audienceBusinessUnitSearch}
-              onChange={(e) => setAudienceBusinessUnitSearch(e.target.value)}
-              className="h-8 text-sm"
+            <SearchableCheckList
+              id="project-audience-business-units"
+              testId="project-audience-business-units"
+              searchLabel="Search audience business units"
+              ariaDescribedBy="project-audience-business-units-helper"
+              items={audienceBusinessUnitOptions.map((b) => ({ id: b.id, label: b.name, icon: <Briefcase className="h-3.5 w-3.5 text-muted-foreground" /> }))}
+              selected={selectedAudienceBusinessUnitIds}
+              onToggle={toggleAudienceBusinessUnit}
+              searchPlaceholder="Search business units…"
+              emptyText="No business units exist."
+              noMatchText={(q) => `No business units match "${q}".`}
             />
-            {audienceBusinessUnitOptions.length > 0 ? (
-              <div id="project-audience-business-units" role="group" aria-describedby="project-audience-business-units-helper" className="border rounded-md divide-y max-h-48 overflow-y-auto">
-                {audienceBusinessUnitSearchResults.map((b) => (
-                  <label key={b.id} className="flex items-center gap-3 px-3 py-2 hover:bg-muted/50 cursor-pointer">
-                    <input type="checkbox" className="h-4 w-4 rounded" checked={selectedAudienceBusinessUnitIds.has(b.id)} onChange={() => toggleAudienceBusinessUnit(b.id)} />
-                    <Briefcase className="h-3.5 w-3.5 text-muted-foreground" />
-                    <span className="text-sm">{b.name}</span>
-                  </label>
-                ))}
-                {audienceBusinessUnitSearchResults.length === 0 && (
-                  <p className="text-xs text-muted-foreground px-3 py-2">No business units match &quot;{audienceBusinessUnitSearch}&quot;.</p>
-                )}
-              </div>
-            ) : (
-              <p className="text-xs text-muted-foreground border rounded-md px-3 py-2">No business units exist.</p>
-            )}
           </div>
           )}
 
@@ -1446,40 +1352,18 @@ export function ProjectForm({ departments, editableDepartmentIds, defaultDepartm
             <p id="project-responsible-people-helper" className="text-xs text-muted-foreground">
               Optional — users responsible for this Project, independent of Owner(s), Members and Audience. Any active user in the system.
             </p>
-            <Input
-              placeholder="Search by name or email…"
-              value={responsiblePeopleSearch}
-              onChange={(e) => setResponsiblePeopleSearch(e.target.value)}
-              className="h-8 text-sm"
+            <SearchableCheckList
+              id="project-responsible-people"
+              testId="project-responsible-people"
+              searchLabel="Search responsible people"
+              ariaDescribedBy="project-responsible-people-helper"
+              items={systemWideUsers.map((u) => ({ id: u.id, label: u.name ?? u.email, searchText: u.email }))}
+              selected={selectedResponsiblePeopleIds}
+              onToggle={toggleResponsiblePerson}
+              searchPlaceholder="Search by name or email…"
+              emptyText="No active users exist yet."
+              noMatchText={(q) => `No users match "${q}".`}
             />
-            {systemWideUsers.length > 0 ? (
-              <div
-                id="project-responsible-people"
-                role="group"
-                aria-describedby="project-responsible-people-helper"
-                className="border rounded-md divide-y max-h-48 overflow-y-auto"
-              >
-                {responsiblePeopleSearchResults.map((u) => (
-                  <label
-                    key={u.id}
-                    className="flex items-center gap-3 px-3 py-2 hover:bg-muted/50 cursor-pointer"
-                  >
-                    <input
-                      type="checkbox"
-                      className="h-4 w-4 rounded"
-                      checked={selectedResponsiblePeopleIds.has(u.id)}
-                      onChange={() => toggleResponsiblePerson(u.id)}
-                    />
-                    <span className="text-sm">{u.name ?? u.email}</span>
-                  </label>
-                ))}
-                {responsiblePeopleSearchResults.length === 0 && (
-                  <p className="text-xs text-muted-foreground px-3 py-2">No users match &quot;{responsiblePeopleSearch}&quot;.</p>
-                )}
-              </div>
-            ) : (
-              <p className="text-xs text-muted-foreground border rounded-md px-3 py-2">No active users exist yet.</p>
-            )}
           </div>
 
           <PendingAttachmentsField

@@ -29,7 +29,11 @@ import { computeActivityFinancials } from "@/lib/services/project-financials-ser
 import { formatFacilitiesQuarterLabel } from "@/lib/services/project-facilities-service";
 import type { Prisma, ProjectQuarter } from "@prisma/client";
 
-const DATE_FORMAT = "dd mmm yyyy";
+// Canonical app formats (lib/utils.ts DATE_FORMAT / DATE_TIME_FORMAT) as
+// Excel number formats — cells stay NATIVE Excel dates (sortable/filterable
+// in Excel), never pre-formatted text.
+const DATE_FORMAT = "dd/mm/yyyy";
+const DATE_TIME_FORMAT = "dd/mm/yyyy hh:mm";
 const HEADER_FILL: ExcelJS.Fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFE5E7EB" } };
 
 function styleHeaderRow(sheet: ExcelJS.Worksheet) {
@@ -49,7 +53,8 @@ function applyAutoFilter(sheet: ExcelJS.Worksheet) {
 function applyDateFormat(sheet: ExcelJS.Worksheet, keys: string[]) {
   for (const key of keys) {
     const col = sheet.getColumn(key);
-    col.numFmt = DATE_FORMAT;
+    // "Created" is a timestamp → date + time; every other date column is date-only.
+    col.numFmt = key === "createdAt" ? DATE_TIME_FORMAT : DATE_FORMAT;
   }
 }
 
@@ -125,7 +130,7 @@ export interface ProjectExportRow {
   origin: "From Request" | "Manual";
   /** "Department" — Department Belongs to (business ownership). */
   departmentName: string | null;
-  /** "Workspace" — every implementation Workspace (Implemented by). */
+  /** "Implemented by" — every implementation Workspace. */
   workspaceNames?: string[];
   owners: string[];
   members: string[];
@@ -199,7 +204,7 @@ export async function buildProjectsListWorkbook(rows: ProjectExportRow[]): Promi
     { header: "Priority", key: "priority", width: 10 },
     { header: "Origin", key: "origin", width: 14 },
     { header: "Department", key: "departmentName", width: 20 },
-    { header: "Workspace", key: "workspaceNames", width: 28 },
+    { header: "Implemented by", key: "workspaceNames", width: 28 },
     { header: "Owner(s)", key: "owners", width: 30 },
     { header: "Members", key: "members", width: 30 },
     { header: "Activities", key: "activitiesCount", width: 11 },
@@ -289,7 +294,7 @@ export interface ProjectDetailExportData {
   projectRequestTitle: string | null;
   /** "Department" — Department Belongs to. */
   departmentName: string | null;
-  /** "Workspace" — every implementation Workspace (Implemented by). */
+  /** "Implemented by" — every implementation Workspace. */
   workspaceNames?: string[];
   businessUnitName: string | null;
   owners: string[];
@@ -370,7 +375,7 @@ export async function buildProjectDetailWorkbook(data: ProjectDetailExportData):
   addKeyValueRow(detailsSheet, "Origin", data.origin);
   if (data.projectRequestTitle) addKeyValueRow(detailsSheet, "Project Request", data.projectRequestTitle);
   addKeyValueRow(detailsSheet, "Department", data.departmentName);
-  addKeyValueRow(detailsSheet, "Workspace", data.workspaceNames && data.workspaceNames.length > 0 ? data.workspaceNames.join(", ") : "—");
+  addKeyValueRow(detailsSheet, "Implemented by", data.workspaceNames && data.workspaceNames.length > 0 ? data.workspaceNames.join(", ") : "—");
   addKeyValueRow(detailsSheet, "Business Unit", data.businessUnitName);
   addKeyValueRow(detailsSheet, "Owner(s)", data.owners.length > 0 ? data.owners.join(", ") : "—");
   if (data.audience.length > 0) addKeyValueRow(detailsSheet, "Audience", data.audience.join(", "));
@@ -421,7 +426,7 @@ export async function buildProjectDetailWorkbook(data: ProjectDetailExportData):
   for (let r = 2; r <= detailsSheet.rowCount; r++) {
     const fieldName = detailsSheet.getCell(r, 1).value;
     for (const col of ["Expected Start", "Expected Finish", "Start Date", "Due Date", "Created"]) {
-      if (fieldName === col) detailsSheet.getCell(r, 2).numFmt = DATE_FORMAT;
+      if (fieldName === col) detailsSheet.getCell(r, 2).numFmt = col === "Created" ? DATE_TIME_FORMAT : DATE_FORMAT;
     }
     for (const col of ["Facilities Estimated Cost", "Facilities Actual Cost"]) {
       if (fieldName === col) detailsSheet.getCell(r, 2).numFmt = '"€"#,##0.00';

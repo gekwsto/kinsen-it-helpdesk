@@ -435,9 +435,9 @@ async function main() {
       await page.goto(`${BASE_URL}/activities/${e1.id}`);
       await page.getByText("Expected Finish").first().waitFor({ timeout: 60000 });
       await page.locator("p", { hasText: /^Expected Finish$/ }).locator("xpath=..").getByRole("button").first().click();
-      const dateInput = page.locator('input[type="date"]').first();
+      const dateInput = page.getByPlaceholder("dd/mm/yyyy").first(); // components/ui/date-input.tsx (dd/MM/yyyy display)
       await dateInput.waitFor({ state: "visible" });
-      const [inl] = await Promise.all([waitPatch(`/api/activities/${e1.id}`), dateInput.fill("2027-02-26")]);
+      const [inl] = await Promise.all([waitPatch(`/api/activities/${e1.id}`), dateInput.fill("26/02/2027")]);
       row = await e1Row();
       check("Inline Expected Finish edit: saved (Feb 26), Expected Days still 11", inl.ok() && same(row.expectedFinishDate, D("2027-02-26")) && row.expectedDays === 11);
       await page.reload();
@@ -471,11 +471,11 @@ async function main() {
     await page.goto(`${BASE_URL}/activities/${a3.id}`);
     await page.getByText("Expected Start").first().waitFor({ timeout: 60000 });
     const actText = await page.locator("main").innerText();
-    check("Activity detail shows the moved Expected Start / Finish (07 Jan 2027 / 09 Jan 2027)", actText.includes(format(D("2027-01-07"), "dd MMM yyyy")) && actText.includes(format(D("2027-01-09"), "dd MMM yyyy")));
+    check("Activity detail shows the moved Expected Start / Finish (07/01/2027 / 09/01/2027)", actText.includes(format(D("2027-01-07"), "dd/MM/yyyy")) && actText.includes(format(D("2027-01-09"), "dd/MM/yyyy")));
     await page.goto(`${BASE_URL}/projects/${p1.id}`);
     await page.getByText("Expected Timeline").first().waitFor({ timeout: 60000 });
     const projText = await page.locator("main").innerText();
-    check("Project detail shows the moved Expected Timeline (07 Jan 2027) and recalculated initial days", projText.includes(`Start: ${format(D("2027-01-07"), "dd MMM yyyy")}`) && projText.includes(`Expected total initial: ${p1After.expectedTotalInitialDays} working day`));
+    check("Project detail shows the moved Expected Timeline (07/01/2027) and recalculated initial days", projText.includes(`Start: ${format(D("2027-01-07"), "dd/MM/yyyy")}`) && projText.includes(`Expected total initial: ${p1After.expectedTotalInitialDays} working day`));
 
     console.log("\n=== Time-zone matrix: identical stored dates from UTC, Europe/Athens, America/New_York browsers (across DST) ===\n");
     for (const c of TZ_CASES) {
@@ -536,8 +536,8 @@ async function main() {
       await tp.goto(`${BASE_URL}/projects/${p1.id}`);
       await tp.getByText("Expected Timeline").first().waitFor({ timeout: 60000 });
       const projText = await tp.locator("main").innerText();
-      check(`[${c.tz}] Visible dates are the stored calendar days: RP week column "Mon 8", Gantt tooltip "Jan 7, 2027"/"Jan 9, 2027", Activity detail 07/09 Jan 2027, Project detail "Start: 07 Jan 2027"`,
-        firstCol === "Mon 8" && tipText.includes("Expected start: Jan 7, 2027") && tipText.includes("Expected finish: Jan 9, 2027") && actText.includes("07 Jan 2027") && actText.includes("09 Jan 2027") && projText.includes("Start: 07 Jan 2027"),
+      check(`[${c.tz}] Visible dates are the stored calendar days: RP week column "Mon 8", Gantt tooltip "07/01/2027"/"09/01/2027", Activity detail 07/01/2027 / 09/01/2027, Project detail "Start: 07/01/2027"`,
+        firstCol === "Mon 8" && tipText.includes("Expected start: 07/01/2027") && tipText.includes("Expected finish: 09/01/2027") && actText.includes("07/01/2027") && actText.includes("09/01/2027") && projText.includes("Start: 07/01/2027"),
         JSON.stringify({ firstCol, tip: tipText.replace(/\s+/g, " ").slice(0, 120) }));
       check(`[${c.tz}] No hydration errors on Gantt, Resource Planning or the detail pages`, hydrationErrors.length === 0, hydrationErrors.join(" || "));
       await tp.context().close();

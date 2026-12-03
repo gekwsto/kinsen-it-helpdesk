@@ -1,5 +1,6 @@
 "use client";
 
+import { DateInput } from "@/components/ui/date-input";
 import { useEffect, useRef, useState } from "react";
 import { Input } from "@/components/ui/input";
 import { formatDateOnly } from "@/lib/utils";
@@ -31,7 +32,7 @@ interface InlineActivityDateFieldProps {
  * A single Activity Timeline date, editable in place via the browser's own
  * native date input (clicking it opens the OS/browser date picker exactly
  * like every other date field in this app — there is no separate custom
- * Date Picker component in this codebase; `<input type="date">` IS the
+ * Date Picker component in this codebase; `<DateInput>` (components/ui/date-input.tsx) IS the
  * canonical one, see activity-edit-client.tsx / activity-new-form.tsx).
  * Read-only users (canEdit: false) see a plain, unclickable date — no hover
  * affordance at all.
@@ -84,9 +85,8 @@ export function InlineActivityDateField({ value, canEdit, disabled, isSaving, on
 
   return (
     <div className="flex items-center gap-1.5">
-      <Input
+      <DateInput
         ref={inputRef}
-        type="date"
         autoFocus
         value={draft}
         disabled={isSaving}

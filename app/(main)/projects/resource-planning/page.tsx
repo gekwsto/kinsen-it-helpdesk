@@ -1,3 +1,4 @@
+import { formatDateOnly } from "@/lib/utils";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { getAccessibleDepartmentSummaries, hasEffectiveEntityPermission, hasEffectiveModulePermission } from "@/lib/services/department-scope-service";
@@ -126,7 +127,7 @@ export default async function ResourcePlanningPage({
   const utcLabel = (d: Date, opts: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", ...opts }).format(d);
   const rangeLabel =
     view === "week"
-      ? `${utcLabel(rangeStart, { day: "numeric", month: "short" })} – ${utcLabel(rangeEnd, { day: "numeric", month: "short", year: "numeric" })}`
+      ? `${formatDateOnly(rangeStart)} – ${formatDateOnly(rangeEnd)}`
       : utcLabel(rangeStart, { month: "long", year: "numeric" });
 
   const [result, projects, canEdit, priorityConfigs] = await Promise.all([

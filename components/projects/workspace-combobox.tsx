@@ -3,10 +3,13 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, ChevronsUpDown, Loader2, Search } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { matchesSearch } from "@/lib/selection-order";
 
 export interface WorkspaceComboboxOption {
   id: string;
   name: string;
+  /** Searchable; shown after the name only when another option has the same name (same-named Departments in different Companies). */
+  companyName?: string | null;
 }
 
 const REMOTE_SEARCH_DEBOUNCE_MS = 300;
@@ -115,6 +118,7 @@ export function WorkspaceCombobox({
   // falls back to the plain, already-loaded `workspaces` list immediately
   // (never waits on a request) — satisfying "clearing search restores the
   // full eligible list" without delay.
+  const searchToken = useRef(0);
   useEffect(() => {
     if (!remoteSearch) return;
     const q = query.trim();
@@ -124,9 +128,12 @@ export function WorkspaceCombobox({
       return;
     }
     setSearching(true);
+    // Stale-response guard: only the LATEST query's results are applied.
+    const token = ++searchToken.current;
     const handle = setTimeout(() => {
       remoteSearch(q)
         .then((results) => {
+          if (token !== searchToken.current) return;
           setRemoteResults(results);
           setKnownOptions((prev) => {
             const byId = new Map(prev.map((w) => [w.id, w]));
@@ -134,8 +141,12 @@ export function WorkspaceCombobox({
             return Array.from(byId.values());
           });
         })
-        .catch(() => setRemoteResults([]))
-        .finally(() => setSearching(false));
+        .catch(() => {
+          if (token === searchToken.current) setRemoteResults([]);
+        })
+        .finally(() => {
+          if (token === searchToken.current) setSearching(false);
+        });
     }, REMOTE_SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(handle);
   }, [query, remoteSearch]);
@@ -144,17 +155,23 @@ export function WorkspaceCombobox({
 
   const trimmedQuery = query.trim();
   const localFiltered = trimmedQuery
-    ? workspaces.filter((w) => w.name.toLowerCase().includes(trimmedQuery.toLowerCase()))
+    ? workspaces.filter((w) => matchesSearch(trimmedQuery, [w.name, w.companyName]))
     : workspaces;
   // Local (already-loaded) matches merged with whatever the remote search
   // has found so far for this exact query — never a replacement, since the
   // initial list is still valid data, just possibly incomplete.
-  const filtered = (() => {
+  const matched = (() => {
     if (!trimmedQuery || !remoteSearch || !remoteResults) return localFiltered;
     const byId = new Map(localFiltered.map((w) => [w.id, w]));
     for (const w of remoteResults) byId.set(w.id, w);
     return Array.from(byId.values());
   })();
+  // Selected option FIRST (kept even when it isn't in the current local /
+  // remote result page), then the rest in their given order.
+  const filtered = selected ? [selected, ...matched.filter((w) => w.id !== selected.id)] : matched;
+  const nameCounts = new Map<string, number>();
+  for (const w of knownOptions) nameCounts.set(w.name.trim().toLowerCase(), (nameCounts.get(w.name.trim().toLowerCase()) ?? 0) + 1);
+  const displayName = (w: WorkspaceComboboxOption) => ((nameCounts.get(w.name.trim().toLowerCase()) ?? 0) > 1 && w.companyName ? `${w.name} · ${w.companyName}` : w.name);
 
   return (
     <div className="relative" ref={containerRef}>
@@ -169,7 +186,7 @@ export function WorkspaceCombobox({
         className="flex h-9 w-full items-center justify-between rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
       >
         <span className={cn("truncate text-left", !selected && "text-muted-foreground")}>
-          {selected ? selected.name : placeholder}
+          {selected ? displayName(selected) : placeholder}
         </span>
         <ChevronsUpDown className="h-4 w-4 opacity-50 flex-shrink-0 ml-2" />
       </button>
@@ -210,7 +227,7 @@ export function WorkspaceCombobox({
                     w.id === value && "bg-accent/50"
                   )}
                 >
-                  <span className="truncate">{w.name}</span>
+                  <span className="truncate">{displayName(w)}</span>
                   {w.id === value && <Check className="h-3.5 w-3.5 flex-shrink-0 ml-2" />}
                 </button>
               ))
