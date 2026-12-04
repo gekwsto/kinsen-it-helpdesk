@@ -1,12 +1,60 @@
-node_modules
-.next
-.git
-.env
-uploads
-public/uploads
-storage/uploads
-npm-debug.log
-Dockerfile
-docker-compose.yml
-ops-output
-dist
+# DENY BY DEFAULT (M31.1, 2026-12-01). Nothing reaches the Docker build context unless it is re-included below.
+# The server's build folder also holds database dumps, backups and legacy-migration attachments: they stay out
+# because they are never named here. Keep this list in step with the COPY lines of the Dockerfile.
+*
+
+# --- allowlist: package files and configuration ---
+!package.json
+!package-lock.json
+!next.config.ts
+!tsconfig.json
+!postcss.config.mjs
+!tailwind.config.ts
+!middleware.ts
+# --- allowlist: application source ---
+!app
+!components
+!lib
+!hooks
+!types
+!public
+# --- allowlist: Prisma schema and migrations (prisma/seed.ts is not needed in the image) ---
+!prisma/schema.prisma
+!prisma/migrations
+# --- allowlist: the ops CLI bundled by `npm run ops:build`, and the build-time scanner (bind-mounted, not copied) ---
+!scripts/working-days-backfill
+!scripts/security/scan-forbidden.sh
+
+# --- defence in depth: never send these, even from inside an allowed directory ---
+**/.env*
+**/*.sql
+!prisma/migrations/**/*.sql
+**/*.dump
+**/*.pgdump
+**/*.bak
+**/*.backup
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/*.tar
+**/*.tar.*
+**/*.tgz
+**/*.zip
+**/*.7z
+**/*.csv
+**/*.xlsx
+**/*.xls
+**/*.docx
+**/*.doc
+**/*.msg
+**/*.eml
+**/*.log
+**/uploads
+**/backups
+**/legacy-migration*
+**/ops-output
+**/recovery-artifacts
+**/node_modules
+**/.next
+**/.git
