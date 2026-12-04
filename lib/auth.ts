@@ -275,6 +275,28 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         stampAbsoluteSessionExpiryIfAbsent(token);
       }
 
+      // Every later request: re-read the GLOBAL ROLE (role + customRoleId)
+      // from the database. Permission checks across the app take
+      // session.user.role / session.user.customRoleId as the user's global
+      // role; stamping them only at sign-in left a role assigned, changed or
+      // revoked by an administrator stale for the rest of the (up to 8h)
+      // session — e.g. a newly assigned Global Project Management role was
+      // ignored by page gates until the user signed in again, and a revoked
+      // one kept working. One primary-key lookup; nothing else in the token
+      // changes here.
+      // The same lookup refreshes isActive: a user deactivated mid-session
+      // (or deleted) loses the session on the next request via the isActive
+      // check right below, instead of keeping access until the 8h expiry.
+      if (!user?.email && typeof token.id === "string") {
+        const current = await prisma.user.findUnique({ where: { id: token.id }, select: { role: true, customRoleId: true, isActive: true } });
+        if (!current) return null;
+        token.role = current.role;
+        token.customRoleId = current.customRoleId;
+        // Can only ever DEACTIVATE: a session already marked inactive is never
+        // revived by a refresh (re-activation takes a new sign-in).
+        token.isActive = token.isActive === false ? false : current.isActive;
+      }
+
       // Inactive users must never receive a valid session — checked here
       // (not only in the session callback below) because of a real gap:
       // next-auth's own zero-argument `auth()` helper (used by every Server

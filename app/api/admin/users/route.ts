@@ -184,6 +184,10 @@ export async function POST(req: NextRequest) {
           passwordHash,
           role: data.role,
           customRoleId: data.customRoleId ?? null,
+          // An explicitly chosen custom Global Role is an admin decision: protect
+          // it from Microsoft login sync, exactly like a later edit does
+          // (PATCH /api/admin/users/[id] — isRoleChange).
+          ...(data.customRoleId ? { globalRoleSource: "MANUAL" as const, globalRoleUpdatedAt: new Date() } : {}),
           isActive: data.isActive,
           businessUnitId: data.businessUnitId || null,
           authProvider: AuthProvider.CREDENTIALS,

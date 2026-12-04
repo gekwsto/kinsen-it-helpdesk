@@ -206,6 +206,9 @@ export function UserManagement({
   const [editDept, setEditDept] = useState("");
   const [editBU, setEditBU] = useState("");
   const [editActive, setEditActive] = useState(true);
+  // Explicit "Keep this Global Role" — protects an existing, unprotected
+  // custom Global Role from Microsoft sign-in role sync without changing it.
+  const [protectGlobalRole, setProtectGlobalRole] = useState(false);
   // Membership v2: the dialog's membership state always comes fresh from the
   // server (UserDepartmentMemberships loads it on open); `version` is sent
   // back on Save so a concurrent change is a 409, never a silent overwrite.
@@ -485,6 +488,7 @@ export function UserManagement({
     setMembershipState(null);
     setEditBU(user.businessUnit?.id ?? "");
     setEditActive(user.isActive);
+    setProtectGlobalRole(false);
     setDeleteConfirm(false);
     setEditOpen(true);
   };
@@ -503,6 +507,7 @@ export function UserManagement({
         body: JSON.stringify({
           role,
           customRoleId,
+          ...(protectGlobalRole ? { protectGlobalRole: true } : {}),
           email: editEmail.trim(),
           // Primary Department = the organizational placement; only sent when
           // the admin actually changed it, so a stale list never clears it.
@@ -979,6 +984,23 @@ export function UserManagement({
                       </SelectContent>
                     </Select>
                     <GlobalRoleReplacementHint isCustom={!!userGlobalRoleOptions(editUser).find((o) => o.value === editRoleValue)?.isCustom} />
+                    {editUser.id !== currentUserId &&
+                      editUser.globalRoleSource !== "MANUAL" &&
+                      !!editUser.customRole &&
+                      editRoleValue === `custom:${editUser.customRole.id}` && (
+                        <label className="flex items-start gap-2 text-xs" data-testid="protect-global-role">
+                          <input
+                            type="checkbox"
+                            className="mt-0.5 h-3.5 w-3.5"
+                            checked={protectGlobalRole}
+                            onChange={(e) => setProtectGlobalRole(e.target.checked)}
+                          />
+                          <span>
+                            Keep this Global Role — Microsoft sign-in will not replace it. This custom role is not yet
+                            protected from Microsoft role sync.
+                          </span>
+                        </label>
+                      )}
                   </div>
 
                   <div className="space-y-1.5">

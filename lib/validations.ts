@@ -831,6 +831,11 @@ const departmentMembershipInputSchema = z
 export const updateUserRoleSchema = z.object({
   role: z.nativeEnum(Role),
   customRoleId: z.string().nullable().optional(),
+  // Explicit admin action: protect the user's CURRENT Global Role from
+  // Microsoft sign-in role sync (globalRoleSource = MANUAL) without changing
+  // it — e.g. a custom Global Role assigned before role changes were
+  // protected. Never implied by saving unrelated fields.
+  protectGlobalRole: z.boolean().optional(),
   // departmentId is the legacy field name — primaryDepartmentId is the
   // preferred alias the Add/Edit User UI now sends; the route treats them
   // as the same write (see app/api/admin/users/[id]/route.ts).

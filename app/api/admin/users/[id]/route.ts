@@ -126,7 +126,16 @@ export async function PATCH(
     // sync). Resubmitting the same role unchanged (the form always sends
     // `role`) does NOT flip this — only a real change counts, so fixing an
     // unrelated field like email doesn't silently lock out Microsoft sync.
-    const isRoleChange = data.role !== target.role;
+    // The Global Role is the PAIR (role, customRoleId): assigning or changing
+    // a custom Global Role keeps `role` at USER, so comparing `role` alone
+    // left such an assignment sync-eligible and the next Microsoft sign-in
+    // silently replaced it (Global Project Management regression).
+    const nextCustomRoleId = data.customRoleId !== undefined ? (data.customRoleId ?? null) : target.customRoleId;
+    // ...or the admin explicitly confirms the CURRENT Global Role
+    // ("Keep this Global Role" in the Edit User dialog): the only way to
+    // protect an assignment that already exists unprotected, without
+    // changing its role id. Saving other fields never implies it.
+    const isRoleChange = data.role !== target.role || nextCustomRoleId !== target.customRoleId || data.protectGlobalRole === true;
 
     // Never trust the submitted role/customRoleId at face value — a Role
     // enum value being accepted by z.nativeEnum(Role) does not mean it is
