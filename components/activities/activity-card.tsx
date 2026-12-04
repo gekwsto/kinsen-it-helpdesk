@@ -14,6 +14,7 @@ import { ProgressConfigGapInline } from "@/components/shared/progress-display";
 import { StatusBadge } from "@/components/shared/activity-status-badge";
 import { PRIORITY_COLORS } from "@/components/shared/priority-badge";
 import type { SerializedActivity } from "@/components/activities/activity-list";
+import { ActivityClassificationBadges } from "@/components/activities/activity-classification-fields";
 
 // Status label/color are no longer a static Record — every activity carries
 // its OWN department-resolved statusLabel/statusColor (see
@@ -82,11 +83,14 @@ export function ActivityCard({ activity, toggling, onToggleComplete, onPreview }
                   aria-label={activity.isCompleted ? "Mark as not completed" : "Mark as completed"}
                 />
               )}
-              <CardTitle
-                className={`text-base line-clamp-2 break-words ${activity.isCompleted ? "line-through text-muted-foreground" : ""}`}
-              >
-                {activity.title}
-              </CardTitle>
+              <div className="min-w-0">
+                <CardTitle
+                  className={`text-base line-clamp-2 break-words ${activity.isCompleted ? "line-through text-muted-foreground" : ""}`}
+                >
+                  {activity.title}
+                </CardTitle>
+                <ActivityClassificationBadges isExtraRequirement={activity.isExtraRequirement} isDayToDayTask={activity.isDayToDayTask} className="mt-1" />
+              </div>
             </div>
             <div className="flex items-center gap-1.5 flex-shrink-0">
               {activity.overdue && <OverdueBadge />}

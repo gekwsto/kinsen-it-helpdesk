@@ -345,6 +345,8 @@ export interface ProjectDetailExportData {
     actualDays: number | null;
     progress: number | null;
     isCompleted: boolean;
+    isExtraRequirement: boolean;
+    isDayToDayTask: boolean;
     createdAt: Date;
   }[];
 }
@@ -505,6 +507,8 @@ export async function buildProjectDetailWorkbook(data: ProjectDetailExportData):
     { header: "Expected Days", key: "expectedDays", width: 14 },
     { header: "Actual Days", key: "actualDays", width: 13 },
     { header: "Progress (%)", key: "progress", width: 12 },
+    { header: "Extra Requirement", key: "isExtraRequirement", width: 17 },
+    { header: "Day-to-Day Task", key: "isDayToDayTask", width: 16 },
     { header: "Created", key: "createdAt", width: 16 },
   ];
   for (const a of data.activities) {
@@ -522,6 +526,8 @@ export async function buildProjectDetailWorkbook(data: ProjectDetailExportData):
         expectedDays: a.expectedDays,
         actualDays: a.actualDays,
         progress: a.progress,
+        isExtraRequirement: a.isExtraRequirement ? "Yes" : "No",
+        isDayToDayTask: a.isDayToDayTask ? "Yes" : "No",
         createdAt: a.createdAt,
       })
     );

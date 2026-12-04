@@ -9,8 +9,18 @@
  * the integration being disabled in the narrow window between key
  * verification and the final write.
  *
- * Usage: npx tsx scripts/test-integration-endpoint-hardening.ts
+ * The route defers its department notification via next/server's after(),
+ * which only works inside a real Next request scope (outside one it throws
+ * AFTER the ticket is written, turning a successful create into a 500).
+ * Stubbed exactly like scripts/test-integration-tickets-api.ts /
+ * test-integration-attachment-upload.ts — nothing under test is mocked.
+ *
+ * Usage: node --env-file=.env --require ./scripts/test-support-server-only-stub.cjs \
+ *   --experimental-test-module-mocks --import tsx scripts/test-integration-endpoint-hardening.ts
  */
+import { mock } from "node:test";
+import * as realNextServer from "next/server";
+mock.module("next/server", { namedExports: { ...realNextServer, after: (_cb: () => unknown) => {} } });
 import { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { generateIntegrationKey } from "@/lib/services/integration-key-service";
@@ -235,7 +245,9 @@ async function main() {
   } finally {
     console.log("\nCleaning up test data...\n");
     try {
-      await prisma.ticket.deleteMany({ where: { id: { in: ticketIds } } });
+      // By id AND by this run's own integration — a ticket the route wrote
+      // before failing its response is still this suite's to remove.
+      await prisma.ticket.deleteMany({ where: { OR: [{ id: { in: ticketIds } }, { integrationId: { in: integrationIds } }] } });
       await prisma.externalIntegration.deleteMany({ where: { id: { in: integrationIds } } });
       await prisma.user.deleteMany({ where: { email: { in: userEmails } } });
       await prisma.ticketCategory.deleteMany({ where: { departmentId: { in: departmentIds } } });

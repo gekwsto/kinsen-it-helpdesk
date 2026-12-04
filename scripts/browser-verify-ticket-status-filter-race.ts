@@ -12,6 +12,7 @@
  * either is unavailable.
  */
 import { chromium, type Page, type ConsoleMessage } from "playwright";
+import { switchHeaderDepartment, waitForAppShellReady, waitForTicketListReady } from "./browser-readiness";
 import { prisma } from "@/lib/prisma";
 import { createDepartment } from "@/lib/services/department-service";
 
@@ -44,51 +45,17 @@ function attachCapture(page: Page, consoleErrors: string[], failedRequests: stri
       isAborted &&
       (req.url().includes("_rsc=") ||
         (req.url().includes("/api/notifications") && req.method() === "GET") ||
+        // Live Ticket-list EventSource (added after this suite) — the browser aborts it on every full navigation, same as the notifications stream above.
+        (new URL(req.url()).pathname === "/api/tickets/stream" && req.method() === "GET") ||
         (req.url().includes("/_next/static/css/") && req.method() === "GET"));
     if (!isBenign) failedRequests.push(`[requestfailed] ${req.method()} ${req.url()} — ${req.failure()?.errorText}`);
   });
 }
 
 async function switchWorkspace(page: Page, departmentName: string) {
-  const trigger = page.locator("header button", { has: page.locator("text=Workspace") }).first();
-  // Back-to-back switches (no pause in between, as this script's transition
-  // loop deliberately does to stress-test the race) can occasionally have a
-  // click land while the PREVIOUS switch's re-render is still settling —
-  // the dropdown trigger's own click handler briefly no-ops mid-render.
-  // Retrying the click (checking data-state, not just "did the click not
-  // throw") makes the test robust to that UI-level timing quirk without
-  // masking the thing actually under test (the SERVER-side filter/query
-  // correctness, asserted after the switch completes).
-  for (let attempt = 0; attempt < 3; attempt++) {
-    await trigger.click();
-    const found = await page.waitForSelector('input[placeholder="Search workspaces..."]', { timeout: 2000 }).catch(() => null);
-    if (found) break;
-    if (attempt === 2) {
-      throw new Error(`switchWorkspace: dropdown never opened for "${departmentName}" after 3 attempts`);
-    }
-    await page.waitForTimeout(300);
-  }
-  // "All Workspaces" is a PINNED item, only rendered while the search box is
-  // empty (it's hidden the moment a search is active) — never type it into
-  // the search input, or it hides itself and the click target never appears.
-  const isAllWorkspaces = departmentName === "All Workspaces";
-  if (!isAllWorkspaces) {
-    const searchInput = page.locator('input[placeholder="Search workspaces..."]');
-    await searchInput.fill(departmentName);
-    await page.waitForFunction((name) => document.body.innerText.includes(name), departmentName, { timeout: 5000 }).catch(() => {});
-  }
-  // .catch() attached at creation (not after the click) — if the click
-  // below throws (e.g. the target never appeared), this promise must still
-  // never reject unhandled; awaiting a separately-caught reference later
-  // would leave THIS original promise's own rejection unhandled once the
-  // click throws before reaching that later await.
-  const activeWorkspaceResponse = page
-    .waitForResponse((res) => res.url().includes("/api/workspace/active") && res.request().method() === "POST", { timeout: 8000 })
-    .catch(() => null);
-  await page.locator(`[role="menuitem"]:has-text("${departmentName}")`).first().click();
-  await activeWorkspaceResponse;
-  await page.waitForFunction((name) => document.body.innerText.includes(name), departmentName, { timeout: 8000 }).catch(() => {});
-  await page.waitForLoadState("networkidle");
+  // Shared, UI-state-driven switch (see scripts/browser-readiness.ts) — replaces
+  // the old networkidle wait, which never settles (live notifications stream).
+  await switchHeaderDepartment(page, departmentName);
 }
 
 /** Status is now the FIRST combobox (Sort by aside) — the old left-most group dropdown was removed. */
@@ -173,12 +140,12 @@ async function main() {
       page.click('button:has-text("Sign in as Admin")'),
     ]);
     check("Login redirected away from /login", !page.url().includes("/login"));
-    await page.waitForLoadState("networkidle");
+    await waitForAppShellReady(page);
 
     console.log("\nAsserting the old left-most 'Open' status-group dropdown no longer exists...\n");
     await switchWorkspace(page, finance.name);
     await page.goto(`${BASE_URL}/tickets`);
-    await page.waitForLoadState("networkidle");
+    await waitForTicketListReady(page);
     await page.evaluate(() => {
       (window as any).__noReloadMarker = true;
     });
@@ -240,7 +207,7 @@ async function main() {
         console.error(`   [transition ${i}] noReloadMarker was cleared — an unexpected full reload occurred`);
       }
       await page.goto(`${BASE_URL}/tickets`);
-      await page.waitForLoadState("networkidle");
+      await waitForTicketListReady(page);
       await page.evaluate(() => {
         (window as any).__noReloadMarker = true;
       });
@@ -249,7 +216,7 @@ async function main() {
     check("No full page reload occurred during any workspace switch or status selection (client-side navigation only)", allTransitionsReloadFree);
 
     console.log("\nAll Workspaces -> Finance -> In Progress...\n");
-    await switchWorkspace(page, "All Workspaces");
+    await switchWorkspace(page, "All Departments");
     await switchWorkspace(page, finance.name);
     await selectStatus(page, financeInProgress.name);
     await page.waitForFunction(
@@ -260,8 +227,8 @@ async function main() {
     check("All Workspaces -> Finance -> In Progress shows the matching ticket", (await page.locator(`text=${ticketA.title}`).count()) > 0);
 
     console.log("\nFinance -> In Progress -> All Workspaces (selection reconciles rather than silently emptying)...\n");
-    await switchWorkspace(page, "All Workspaces");
-    await page.waitForLoadState("networkidle");
+    await switchWorkspace(page, "All Departments");
+    await waitForTicketListReady(page);
     check("Switching to All Workspaces while In Progress was selected does not crash/blank the page", (await page.locator('button[role="combobox"]').count()) > 0);
 
     console.log("\nConsole and network error summary...\n");

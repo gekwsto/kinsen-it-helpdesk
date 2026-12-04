@@ -686,6 +686,11 @@ export const createActivitySchema = z.object({
   // write, never manually editable. Any progress a client sends is simply
   // dropped by Zod before it ever reaches the route handler.
   isMilestone: z.boolean().optional(),
+  // Activity classification — independent, optional, available to EVERY
+  // Activity (request-origin or not). Omitted = false at creation (DB
+  // default) / unchanged on update; both may be true together.
+  isExtraRequirement: z.boolean().optional(),
+  isDayToDayTask: z.boolean().optional(),
   // ─── Request-origin-only Activity metadata ────────────────────────────
   // Every field below is OPTIONAL at the schema level — this is the SAME
   // single schema used for every Activity, manual or request-origin alike
@@ -723,17 +728,16 @@ export const createActivitySchema = z.object({
   // through this field. Reuses moneyAmountSchema verbatim — the same
   // exact-money convention as every other cost field in this app.
   manualEstimatedCost: moneyAmountSchema("Estimated Cost").optional(),
-});
-
-export const updateActivitySchema = createActivitySchema.partial().extend({
-  // Explicit manual Expected Days edit — request-origin Activities only
-  // (enforced in PATCH /api/activities/[id]). Same contract as the
-  // Project-level expectedTotalInitialDaysOverride: a number sets it, null
-  // resets it to the value derived from the current Expected dates, omitted
-  // leaves it untouched (Expected date changes alone never alter it). See
-  // resolveActivityExpectedDays in lib/project-duration.ts.
+  // Manual Expected Days — EVERY Activity (request-origin, Project or
+  // standalone). Same contract as the Project-level
+  // expectedTotalInitialDaysOverride: a number sets a MANUAL value (kept
+  // across later Expected date changes), null resets it to the automatic
+  // working-day count of the Expected dates, omitted keeps the current mode.
+  // See resolveActivityExpectedDays in lib/project-duration.ts.
   expectedDaysOverride: projectDurationOverrideSchema("Expected Days"),
 });
+
+export const updateActivitySchema = createActivitySchema.partial();
 
 // The exact set of request-origin-only fields required at INITIAL Activity
 // creation when the parent Project itself originates from a Project Request

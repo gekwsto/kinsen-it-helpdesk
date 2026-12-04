@@ -90,7 +90,7 @@ export async function POST(req: NextRequest) {
         invalid_department: "The selected Department does not exist or is not active.",
         invalid_workspace: "One or more implementing departments do not exist or are not active (or none were given and there is no Department to default from).",
         invalid_status_definition: "The selected Project Status Definition does not exist, is inactive, or contradicts the given Project status.",
-        invalid_input: "The historical import payload is inconsistent (status, workspaces or Expected Total Initial Days).",
+        invalid_input: "The historical import payload is inconsistent (status, departments or Expected Total Initial Days).",
         invalid_project_owner: "Select at least one real, active user to own this Project.",
         invalid_audience: "One or more selected Audience users are not real, active users.",
         invalid_audience_department: "One or more selected Audience Departments do not exist or are not active.",

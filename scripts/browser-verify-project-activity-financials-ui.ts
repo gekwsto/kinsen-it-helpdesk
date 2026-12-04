@@ -1,38 +1,27 @@
 /**
  * Live browser verification for the Project/Activity FINANCIAL behavior UI:
  *
- *   A. Project setup (request-origin): no Budget field anywhere; Estimated
- *      Cost/Actual Cost render readonly, both '€0.00' before any Activity
- *      exists.
- *   B. Creating an Activity with a Task Type (€150/day) and a 12-day
- *      Expected Start/Finish span shows a live Estimated Cost preview
- *      (€1800.00) on the create form, and the Project detail page reflects
- *      it immediately after creation.
- *   C. Completing the Activity (via the real quick-status control) shows a
- *      real, non-placeholder Actual Cost on the Activity detail page, and
- *      the Project detail page's Actual Cost total reflects it.
- *   D. Reopening the Activity makes its Actual Cost disappear from BOTH the
- *      Activity detail page and the Project's total, immediately.
- *   E. Completing again (after the Activity's Expected Start/Finish were
- *      shifted, same span) shows a NEW Actual Cost on both pages — never
- *      the old value added to the new one.
- *   F. Bumping the Task Type's MASTER cost after creation never changes the
- *      already-created Activity's displayed Estimated/Actual Cost. A
- *      manual Project's own Activity is unaffected throughout (stays
- *      '€0.00' the whole time, never even shown a Project Request Setup
- *      card at all).
+ *   A. Request-origin Project Overview (Financial Information) and Project
+ *      Edit page: no Budget field anywhere; Estimated/Actual Cost shown
+ *      read-only, both €0.00 before any Activity exists.
+ *   B. Creating an Activity (Task Sub Type €150/day) shows a live Estimated
+ *      Cost preview = 150 × Expected Days, and the Activity / Project pages
+ *      show the same server-computed value after creation.
+ *   C. Completing it (real quick-status control) shows a real Actual Cost
+ *      on the Activity page and in the Project total.
+ *   D. Reopening clears Actual Cost on both pages; Estimated Cost unchanged.
+ *   E. Completing again after shifting the Expected dates shows a FRESH
+ *      Actual Cost — never the old value added to the new one — while the
+ *      request-origin manual Expected Days (and Estimated Cost) stay put.
+ *   F. Bumping the Task Sub Type's MASTER cost never changes the existing
+ *      Activity's costs; a manual Project/Activity never shows
+ *      Activity-cost Financial Information at all.
  *
- * Determinism note: the server always derives Actual Days from the real
- * server clock (`new Date()`) at the moment of completion — there is no
- * client-controllable "pretend today is 14 Oct" lever, and this suite
- * deliberately never adds one (a forged client date is exactly the
- * "client-authoritative calculation" this feature's own spec forbids).
- * Instead, Expected Start/Finish are computed HERE relative to the real
- * "now" so the illustrative numbers from the spec (12 Expected Days, 9 then
- * 12 Actual Days, €1800/€1350/€1800) come out exactly, using the REAL
- * clock, not a mocked one.
- *
- * Usage: BASE_URL=http://localhost:3000 node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/browser-verify-project-activity-financials-ui.ts
+ * Durations are WORKING days (Mon–Fri, start-inclusive / finish-exclusive,
+ * UTC calendar dates). The server derives Actual Days from its real clock at
+ * completion — never a client-supplied date — so every expected value here
+ * is computed with an independent weekday count relative to the real
+ * "today", never hard-coded.
  */
 import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { withImplementedBy } from "./workspace-test-fixture";
@@ -75,12 +64,27 @@ async function login(page: Page) {
   ]);
 }
 
-/** YYYY-MM-DD, `offsetDays` days from real "now" (negative = past). */
-function dateOffset(offsetDays: number): string {
-  const d = new Date();
-  d.setDate(d.getDate() + offsetDays);
-  return d.toISOString().split("T")[0];
+const DAY_MS = 86400000;
+/** Today's UTC calendar date — the server stores and computes date-only values in UTC. */
+function todayUtc(): Date {
+  const n = new Date();
+  return new Date(Date.UTC(n.getUTCFullYear(), n.getUTCMonth(), n.getUTCDate()));
 }
+/** YYYY-MM-DD, `offsetDays` UTC calendar days from today (negative = past). */
+function dateOffset(offsetDays: number): string {
+  return new Date(todayUtc().getTime() + offsetDays * DAY_MS).toISOString().slice(0, 10);
+}
+/** Independent reference for the app's working-day rule: Mon–Fri in [start, finish), UTC calendar dates. */
+function workingDays(startYmd: string, finishYmd: string): number {
+  let n = 0;
+  for (let t = Date.parse(`${startYmd}T00:00:00Z`); t < Date.parse(`${finishYmd}T00:00:00Z`); t += DAY_MS) {
+    const w = new Date(t).getUTCDay();
+    if (w !== 0 && w !== 6) n++;
+  }
+  return n;
+}
+const eur = (n: number) => `€${n.toFixed(2)}`; // Project pages (formatEUR)
+const eurText = (n: number) => `${n.toFixed(2)} EUR`; // Activity pages
 
 async function main() {
   await prisma.$connect().catch((err) => {
@@ -90,6 +94,9 @@ async function main() {
   });
 
   const deptIds: string[] = [];
+  // Intermediate approver fixture user — the requester (admin) can never
+  // approve their own request (application rule, enforced at submission).
+  let fixtureApproverId: string | null = null;
   const typeIds: string[] = [];
   const requestIds: string[] = [];
   const projectIds: string[] = [];
@@ -117,6 +124,8 @@ async function main() {
     const setupPOST = withImplementedBy("setup", (await import("@/app/api/project-requests/[id]/project/route")).POST);
     const { NextRequest } = await import("next/server");
     const jsonReq = (body: unknown) => new NextRequest("http://localhost/x", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const fixtureApprover = await prisma.user.create({ data: { email: `${TAG}-approver@kinsen.gr`, name: `${TAG} Approver`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true } });
+    fixtureApproverId = fixtureApprover.id;
 
     fixtureSession = { user: { id: admin.id, role: Role.ADMIN, customRoleId: null } };
     const submitRes = await requestsPOST(
@@ -128,14 +137,18 @@ async function main() {
         teamConcerned: "Engineering",
         expectedBenefits: "Benefits text long enough for validation.",
         replacesExisting: false,
-        intermediateApproverIds: [admin.id],
+        intermediateApproverIds: [fixtureApprover.id],
         departmentId: dept.id,
       })
     );
     if (submitRes.status !== 201) throw new Error(`Fixture submit failed: ${submitRes.status}: ${JSON.stringify(await submitRes.json())}`);
     const submitted = await submitRes.json();
     requestIds.push(submitted.id);
-    await intermediateApprovalPOST(jsonReq({ decision: "approve" }), { params: Promise.resolve({ id: submitted.id }) });
+    // The selected intermediate approver decides under their OWN session; final approval stays with the admin.
+    fixtureSession = { user: { id: fixtureApprover.id, role: Role.USER, customRoleId: null } };
+    const intermediateRes = await intermediateApprovalPOST(jsonReq({ decision: "approve" }), { params: Promise.resolve({ id: submitted.id }) });
+    if (intermediateRes.status !== 200) throw new Error(`Fixture intermediate approval failed: ${intermediateRes.status}: ${JSON.stringify(await intermediateRes.json())}`);
+    fixtureSession = { user: { id: admin.id, role: Role.ADMIN, customRoleId: null } };
     await approvalPOST(jsonReq({ decision: "approve", businessAssessment: "fixture" }), { params: Promise.resolve({ id: submitted.id }) });
     const setupRes = await setupPOST(
       jsonReq({
@@ -169,10 +182,10 @@ async function main() {
     await login(page);
 
     await page.goto(`${BASE_URL}/dashboard`, { waitUntil: "load" });
-    const workspaceTrigger = page.locator("header button", { has: page.locator("text=Workspace") }).first();
+    const workspaceTrigger = page.locator("header button", { has: page.locator("text=Department") }).first();
     await workspaceTrigger.click();
-    await page.waitForSelector('input[placeholder="Search workspaces..."]', { timeout: 5000 }).catch(() => {});
-    await page.fill('input[placeholder="Search workspaces..."]', `${TAG}-dept`);
+    await page.waitForSelector('input[placeholder="Search departments..."]', { timeout: 5000 }).catch(() => {});
+    await page.fill('input[placeholder="Search departments..."]', `${TAG}-dept`);
     await page.waitForTimeout(300);
     await Promise.all([
       page.waitForResponse((r) => r.url().includes("/api/workspace/active") && r.request().method() === "POST"),
@@ -180,147 +193,134 @@ async function main() {
     ]);
     await page.waitForTimeout(200);
 
-    // ══════════════════════ A. Project detail: no Budget, Estimated/Actual Cost readonly '€0.00' ══════════════════════
-    console.log("\n=== A. Project detail (request-origin, zero Activities): no Budget, Estimated/Actual Cost '€0.00' ===\n");
-    await page.goto(`${BASE_URL}/projects/${project.id}`, { waitUntil: "load" });
-    await page.waitForTimeout(500);
-    check("A. 'Budget' is not rendered anywhere on the Project detail page", (await page.getByText("Budget", { exact: true }).count()) === 0);
-    check("A. Estimated Cost shows '€0.00' (no Activities exist yet)", (await page.getByText("€0.00").count()) >= 2);
-    check("A. The Project Request Setup card itself is visible", (await page.getByText("Project Request Setup", { exact: true }).count()) > 0);
+    // Value shown under an exact field label (the current UI renders "<label>" then "<value>" as sibling <p>s).
+    const valueOf = (label: string) => page.locator(`xpath=//p[normalize-space()="${label}"]/following-sibling::p[1]`).first();
+    const textOf = async (label: string) => ((await valueOf(label).count()) ? (await valueOf(label).innerText()).trim() : null);
+    const openProject = async (id: string) => {
+      await page.goto(`${BASE_URL}/projects/${id}`, { waitUntil: "load" });
+      await page.getByRole("link", { name: "Edit", exact: true }).waitFor({ state: "visible", timeout: 60000 });
+    };
+    const openActivity = async (id: string) => {
+      await page.goto(`${BASE_URL}/activities/${id}`, { waitUntil: "load" });
+      await page.getByRole("button", { name: /change activity status/i }).waitFor({ state: "visible", timeout: 60000 });
+    };
+    const setStatus = async (activityId: string, name: RegExp) => {
+      await page.getByRole("button", { name: /change activity status/i }).click();
+      await Promise.all([
+        page.waitForResponse((r) => r.url().includes(`/api/activities/${activityId}`) && r.request().method() === "PATCH" && r.ok(), { timeout: 30000 }),
+        page.getByRole("menuitem", { name }).first().click(),
+      ]);
+      await page.waitForTimeout(300);
+    };
+    const COST = 150;
 
-    // A (edit page): Budget removed entirely; Estimated/Actual Cost readonly.
-    const editControl = page.getByRole("link", { name: /edit project request setup/i });
-    await editControl.click();
-    await page.waitForURL((url) => url.pathname === `/projects/${project.id}/edit`, { timeout: 10000 });
-    await page.getByText("Edit Project", { exact: true }).waitFor({ state: "visible", timeout: 10000 });
+    // ══════════════════════ A. Project Overview + Edit: no Budget; costs read-only, €0.00 ══════════════════════
+    console.log("\n=== A. Request-origin Project with zero Activities: no Budget; Estimated/Actual Cost €0.00, read-only ===\n");
+    await openProject(project.id);
+    check("A. 'Budget' is not rendered anywhere on the Project detail page", (await page.getByText("Budget", { exact: true }).count()) === 0);
+    check("A. The Overview's Financial Information section is shown for a request-origin Project", (await page.getByText("Financial Information", { exact: true }).count()) > 0);
+    check("A. Estimated Cost and Actual Cost both show €0.00 (no Activities yet)", (await textOf("Estimated Cost")) === eur(0) && (await textOf("Actual Cost")) === eur(0), `${await textOf("Estimated Cost")} / ${await textOf("Actual Cost")}`);
+
+    // A (edit page) — reached through the Project's own Edit button.
+    await page.getByRole("link", { name: "Edit", exact: true }).click();
+    await page.waitForURL((url) => url.pathname === `/projects/${project.id}/edit`, { timeout: 30000 });
+    await page.getByText("Edit Project", { exact: true }).waitFor({ state: "visible", timeout: 30000 });
+    await page.locator("#estimatedCost").waitFor({ state: "attached", timeout: 30000 });
     check("A. Edit page has NO Budget input at all", (await page.locator("#budget").count()) === 0);
     check("A. Edit page's Estimated Cost input is readOnly", await page.locator("#estimatedCost").evaluate((el) => (el as HTMLInputElement).readOnly));
     check("A. Edit page's Actual Cost input is readOnly", await page.locator("#actualCost").evaluate((el) => (el as HTMLInputElement).readOnly));
 
     // ══════════════════════ B. Activity creation: live Estimated Cost preview ══════════════════════
-    console.log("\n=== B. Activity creation UI: Estimated Cost preview = Task Type cost × Expected Days ===\n");
-    await page.goto(`${BASE_URL}/activities/new`, { waitUntil: "load" });
-    await page.waitForTimeout(500);
-    const projectSelect = page.getByRole("combobox").filter({ hasText: /no project/i });
-    await projectSelect.click();
-    await page.getByRole("option", { name: `${TAG} request`, exact: true }).click();
-    await page.waitForTimeout(400);
-
-    await page.fill("#title", `${TAG} Act1`);
+    console.log("\n=== B. Activity creation: Estimated Cost preview = Task Sub Type cost × Expected Days (working days) ===\n");
     const expStart = dateOffset(-9);
-    const expFinish = dateOffset(3); // 12-day span
+    const expFinish = dateOffset(3);
+    const expectedDays = workingDays(expStart, expFinish);
+    const estimated = COST * expectedDays;
+    await page.goto(`${BASE_URL}/activities/new?projectId=${project.id}`, { waitUntil: "load" });
+    await page.getByRole("combobox").filter({ hasText: `${TAG} request` }).waitFor({ timeout: 60000 });
+    await page.fill("#title", `${TAG} Act1`);
     await page.fill("#expected-start", expStart);
     await page.fill("#expected-finish", expFinish);
-    const expectedDaysValue = await page.locator("#expected-days").inputValue();
-    check("B. Expected Days preview shows 12 days", expectedDaysValue === "12 days");
-
-    // Task Type (NEW, universal) — required for every Activity now.
+    check(`B. Expected Days preview shows ${expectedDays} days (working days ${expStart} → ${expFinish})`, (await page.locator("#expected-days").inputValue()) === `${expectedDays}`, await page.locator("#expected-days").inputValue());
     await page.locator("#task-type").click();
     await page.getByRole("option", { name: `${TAG}-reqtype` }).click();
-
-    // Task Sub Type (RENAMED former "Task Type," cost-bearing) —
-    // request-origin-only field this Estimated Cost preview is actually
-    // derived from.
     await page.locator("#task-sub-type").click();
     await page.getByRole("option", { name: `${TAG}-tasktype` }).click();
     await page.waitForTimeout(150);
-    const estimatedCostPreview = await page.locator("#estimated-cost").inputValue();
-    check("B. Estimated Cost preview shows '1800.00 EUR' (150 × 12) BEFORE submitting — client preview only, never sent to the server", estimatedCostPreview === "1800.00 EUR");
-
+    check(`B. Estimated Cost preview shows '${eurText(estimated)}' (150 × ${expectedDays}) BEFORE submitting — client preview only`, (await page.locator("#estimated-cost").inputValue()) === eurText(estimated), await page.locator("#estimated-cost").inputValue());
+    await page.locator('[data-testid="activity-implemented-by-multiselect"][data-hydrated="true"]').waitFor({ timeout: 30000 });
+    await page.locator("#activity-implemented-by").click();
+    await page.getByTestId("workspace-option").first().click();
+    await page.keyboard.press("Escape");
     await page.locator("#owner").click();
     await page.getByRole("option", { name: "System Administrator" }).first().click();
-    const firstUserCheckbox = page.locator('input[type="checkbox"]').first();
-    await firstUserCheckbox.check();
-
     await page.getByRole("button", { name: /create activity/i }).click();
-    await page.waitForURL((url) => /\/activities\/[a-z0-9]+$/.test(url.pathname) && !url.pathname.endsWith("/activities/new"), { timeout: 10000 });
+    await page.waitForURL((url) => /\/activities\/[a-z0-9]+$/.test(url.pathname) && !url.pathname.endsWith("/activities/new"), { timeout: 30000 });
     const act1Id = page.url().split("/").pop()!;
     activityIds.push(act1Id);
-    check("B. Activity created successfully", true);
+    const act1 = await prisma.projectActivity.findUniqueOrThrow({ where: { id: act1Id } });
+    check("B. Activity created with the server-computed Expected Days and the €150 cost snapshot", act1.expectedDays === expectedDays && Number(act1.taskSubTypeCost) === COST, `${act1.expectedDays} ${act1.taskSubTypeCost}`);
 
-    await page.goto(`${BASE_URL}/activities/${act1Id}`, { waitUntil: "load" });
-    await page.waitForTimeout(500);
-    check("B. Activity detail page shows Estimated Cost '1800.00 EUR' (server-computed, same as the preview)", (await page.getByText("1800.00 EUR").count()) > 0);
-    check("B. Actual Cost is '0.00 EUR' before completion", (await page.getByText("0.00 EUR").count()) > 0);
+    await openActivity(act1Id);
+    check(`B. Activity detail (Financial Information) shows Estimated Cost '${eurText(estimated)}' — same as the preview`, (await textOf("Estimated Cost")) === eurText(estimated), String(await textOf("Estimated Cost")));
+    check("B. Actual Cost is '0.00 EUR' before completion", (await textOf("Actual Cost")) === eurText(0), String(await textOf("Actual Cost")));
+    await openProject(project.id);
+    check(`B. Project Estimated Cost now shows '${eur(estimated)}' — reflects the one Activity`, (await textOf("Estimated Cost")) === eur(estimated), String(await textOf("Estimated Cost")));
 
-    await page.goto(`${BASE_URL}/projects/${project.id}`, { waitUntil: "load" });
-    await page.waitForTimeout(500);
-    check("B. Project detail's Estimated Cost now shows '€1800.00' — reflects the one Activity, with zero extra bookkeeping", (await page.getByText("€1800.00").count()) > 0);
-
-    // ══════════════════════ C. Completion: real Actual Cost appears ══════════════════════
+    // ══════════════════════ C. Completion: real Actual Cost on both pages ══════════════════════
     console.log("\n=== C. Completing the Activity shows a real Actual Cost on both pages ===\n");
-    await page.goto(`${BASE_URL}/activities/${act1Id}`, { waitUntil: "load" });
-    await page.waitForTimeout(500);
-    const statusControl = page.getByRole("button", { name: /change activity status/i });
-    await statusControl.click();
-    await page.waitForTimeout(200);
-    await page.getByRole("menuitem", { name: /completed/i }).first().click();
-    await page.waitForTimeout(800);
-    // Expected Start is 9 days before "today" -> Actual Days = 9 -> 150×9 = 1350.
-    check("C. Activity detail's Actual Cost shows '1350.00 EUR' (150 × 9 Actual Days, computed from the REAL server clock)", (await page.getByText("1350.00 EUR").count()) > 0);
-
-    await page.goto(`${BASE_URL}/projects/${project.id}`, { waitUntil: "load" });
-    await page.waitForTimeout(500);
-    check("C. Project detail's Actual Cost now shows '€1350.00' too", (await page.getByText("€1350.00").count()) > 0);
+    const actualDays1 = workingDays(expStart, dateOffset(0)); // request-origin: Actual Days from Expected Start → completion (server clock)
+    const actual1 = COST * actualDays1;
+    await openActivity(act1Id);
+    await setStatus(act1Id, /completed/i);
+    await openActivity(act1Id);
+    check(`C. Activity Actual Cost shows '${eurText(actual1)}' (150 × ${actualDays1} working days from Expected Start)`, (await textOf("Actual Cost")) === eurText(actual1), String(await textOf("Actual Cost")));
+    check("C. …persisted Actual Days match", (await prisma.projectActivity.findUniqueOrThrow({ where: { id: act1Id } })).actualDays === actualDays1);
+    await openProject(project.id);
+    check(`C. Project Actual Cost now shows '${eur(actual1)}' too`, (await textOf("Actual Cost")) === eur(actual1), String(await textOf("Actual Cost")));
 
     // ══════════════════════ D. Reopen: Actual Cost disappears immediately ══════════════════════
-    console.log("\n=== D. Reopening clears Actual Cost on both pages immediately ===\n");
-    await page.goto(`${BASE_URL}/activities/${act1Id}`, { waitUntil: "load" });
-    await page.waitForTimeout(500);
-    await page.getByRole("button", { name: /change activity status/i }).click();
-    await page.waitForTimeout(200);
-    await page.getByRole("menuitem", { name: /in progress/i }).first().click();
-    await page.waitForTimeout(800);
-    check("D. Activity detail's Actual Cost is back to '0.00 EUR' immediately after reopening", (await page.getByText("0.00 EUR").count()) > 0);
+    console.log("\n=== D. Reopening clears Actual Cost on both pages ===\n");
+    await openActivity(act1Id);
+    await setStatus(act1Id, /in progress/i);
+    check("D. Activity Actual Cost is back to '0.00 EUR' immediately after reopening (no reload)", (await textOf("Actual Cost")) === eurText(0), String(await textOf("Actual Cost")));
+    await openProject(project.id);
+    check("D. Project Actual Cost excludes the reopened Activity — back to €0.00", (await textOf("Actual Cost")) === eur(0), String(await textOf("Actual Cost")));
+    check(`…while Estimated Cost is UNCHANGED at '${eur(estimated)}' (reopening never touches Estimated Cost)`, (await textOf("Estimated Cost")) === eur(estimated));
 
-    await page.goto(`${BASE_URL}/projects/${project.id}`, { waitUntil: "load" });
-    await page.waitForTimeout(500);
-    check("D. Project detail's Actual Cost total excludes the reopened Activity — back to '€0.00'", (await page.getByText("€0.00").count()) >= 1);
-    check("...while Estimated Cost is UNCHANGED at '€1800.00' (reopening never touches Estimated Cost)", (await page.getByText("€1800.00").count()) > 0);
-
-    // ══════════════════════ E. Re-complete: a NEW, different Actual Cost ══════════════════════
-    console.log("\n=== E. Completing again (after shifting Expected Start/Finish) shows a NEW Actual Cost, not 1350+1800 ===\n");
-    // Shift both dates back by 3 more days (same 12-day span, so Estimated
-    // Cost/Expected Days stay put) via the real edit route — not a direct
-    // DB write — so this exercises the actual PATCH path a user would use.
+    // ══════════════════════ E. Re-complete: a NEW Actual Cost, never a sum ══════════════════════
+    console.log("\n=== E. Completing again (after shifting Expected Start/Finish) shows a fresh Actual Cost, never the old one added ===\n");
     const activitiesPATCH = (await import("@/app/api/activities/[id]/route")).PATCH;
     fixtureSession = { user: { id: admin.id, role: Role.ADMIN, customRoleId: null } };
-    await activitiesPATCH(jsonReq({ expectedStartDate: dateOffset(-12), expectedFinishDate: dateOffset(0) }), { params: Promise.resolve({ id: act1Id }) });
+    const shift = await activitiesPATCH(jsonReq({ expectedStartDate: dateOffset(-12), expectedFinishDate: dateOffset(0) }), { params: Promise.resolve({ id: act1Id }) });
     fixtureSession = null;
+    check("E. Expected dates shifted through the real PATCH route", shift.status === 200);
+    const actualDays2 = workingDays(dateOffset(-12), dateOffset(0));
+    const actual2 = COST * actualDays2;
+    // Act1 has NO manual Expected Days override, so its Expected Days follow
+    // the shifted Expected Start/Finish (automatic) — Estimated Cost too.
+    const estimated2 = COST * workingDays(dateOffset(-12), dateOffset(0));
+    await openActivity(act1Id);
+    await setStatus(act1Id, /completed/i);
+    await openActivity(act1Id);
+    check(`E. Activity Actual Cost is the FRESH '${eurText(actual2)}' (${actualDays2} days) — not the old '${eurText(actual1)}' nor the sum '${eurText(actual1 + actual2)}'`, (await textOf("Actual Cost")) === eurText(actual2) && actual2 !== actual1, String(await textOf("Actual Cost")));
+    check(`E. Estimated Cost follows the recalculated (automatic) Expected Days: '${eurText(estimated2)}'`, (await textOf("Estimated Cost")) === eurText(estimated2), String(await textOf("Estimated Cost")));
+    await openProject(project.id);
+    check(`E. Project Actual Cost shows '${eur(actual2)}' — never '${eur(actual1 + actual2)}'`, (await textOf("Actual Cost")) === eur(actual2), String(await textOf("Actual Cost")));
 
-    await page.goto(`${BASE_URL}/activities/${act1Id}`, { waitUntil: "load" });
-    await page.waitForTimeout(500);
-    await page.getByRole("button", { name: /change activity status/i }).click();
-    await page.waitForTimeout(200);
-    await page.getByRole("menuitem", { name: /completed/i }).first().click();
-    await page.waitForTimeout(800);
-    // New Expected Start is 12 days before "today" -> Actual Days = 12 -> 150×12 = 1800.
-    check("E. Activity detail's Actual Cost now shows '1800.00 EUR' — the FRESH calculation, not '1350' nor '3150' (1350+1800)", (await page.getByText("1800.00 EUR").count()) > 0 && (await page.getByText(/3150/).count()) === 0);
-
-    await page.goto(`${BASE_URL}/projects/${project.id}`, { waitUntil: "load" });
-    await page.waitForTimeout(500);
-    check("E. Project detail's Actual Cost shows '€1800.00' — never '€3150.00'", (await page.getByText("€1800.00").count()) >= 1 && (await page.getByText("€3150.00").count()) === 0);
-
-    // ══════════════════════ F. Master Task Type price bump never affects this Activity ══════════════════════
-    console.log("\n=== F. Bumping the Task Type's MASTER cost never retroactively changes this Activity's displayed cost ===\n");
+    // ══════════════════════ F. Master cost bump never affects existing Activities; manual ones untouched ══════════════════════
+    console.log("\n=== F. Bumping the Task Sub Type's MASTER cost never changes this Activity's costs; manual Project/Activity unaffected ===\n");
     await prisma.taskSubType.update({ where: { id: taskType.id }, data: { cost: 9999 } });
-    await page.goto(`${BASE_URL}/activities/${act1Id}`, { waitUntil: "load" });
-    await page.waitForTimeout(500);
-    check("F. Activity detail's Estimated Cost is STILL '1800.00 EUR' (the frozen €150/day snapshot), not a recalculation off the new €9999/day master price", (await page.getByText("1800.00 EUR").count()) > 0);
-    check("...and Actual Cost is STILL '1800.00 EUR' too — the snapshot, never the live master cost", (await page.getByText("1800.00 EUR").count()) >= 1);
-
-    await page.goto(`${BASE_URL}/projects/${project.id}`, { waitUntil: "load" });
-    await page.waitForTimeout(500);
-    check("F. Project detail's totals are unaffected by the master price bump too", (await page.getByText("€1800.00").count()) >= 1);
-
-    // F (continued): the manual Project/Activity never showed a Request
-    // Setup card and never displayed anything but €0.00, throughout.
-    await page.goto(`${BASE_URL}/projects/${manualProject.id}`, { waitUntil: "load" });
-    await page.waitForTimeout(500);
-    check("F. The unrelated manual Project never rendered a 'Project Request Setup' card at all", (await page.getByText("Project Request Setup", { exact: true }).count()) === 0);
-    await page.goto(`${BASE_URL}/activities/${manualActivity.id}`, { waitUntil: "load" });
-    await page.waitForTimeout(500);
-    check("F. The manual Activity's detail page never rendered a 'Project Request Setup' card either", (await page.getByText("Project Request Setup", { exact: true }).count()) === 0);
+    await openActivity(act1Id);
+    check(`F. Activity Estimated Cost is STILL '${eurText(estimated2)}' (frozen €150/day snapshot)`, (await textOf("Estimated Cost")) === eurText(estimated2));
+    check(`F. …and Actual Cost is STILL '${eurText(actual2)}'`, (await textOf("Actual Cost")) === eurText(actual2));
+    await openProject(project.id);
+    check("F. Project totals are unaffected by the master price bump", (await textOf("Estimated Cost")) === eur(estimated2) && (await textOf("Actual Cost")) === eur(actual2));
+    await openProject(manualProject.id);
+    check("F. The manual Project shows no Activity-cost Financial Information at all", (await page.getByText("Financial Information", { exact: true }).count()) === 0 && (await valueOf("Estimated Cost").count()) === 0);
+    await openActivity(manualActivity.id);
+    check("F. The manual Activity's detail page has no Financial Information section", (await page.getByText("Financial Information", { exact: true }).count()) === 0);
+    check("F. The manual Activity has no cost data at all", (await prisma.projectActivity.findUniqueOrThrow({ where: { id: manualActivity.id } })).taskSubTypeCost === null);
   } finally {
     await browser.close();
     try {
@@ -330,6 +330,10 @@ async function main() {
       await prisma.notification.deleteMany({ where: { link: { in: requestIds.map((id) => `/project-requests/${id}`) } } });
       await prisma.projectRequestIntermediateApprover.deleteMany({ where: { projectRequestId: { in: requestIds } } });
       await prisma.projectRequest.deleteMany({ where: { id: { in: requestIds } } });
+      if (fixtureApproverId) {
+        await prisma.notification.deleteMany({ where: { userId: fixtureApproverId } });
+        await prisma.user.deleteMany({ where: { id: fixtureApproverId } });
+      }
       await prisma.taskType.deleteMany({ where: { id: { in: typeIds } } });
       await prisma.projectExpenseType.deleteMany({ where: { name: `${TAG}-expensetype` } });
       await prisma.departmentMembership.deleteMany({ where: { departmentId: { in: deptIds } } }).catch(() => {});

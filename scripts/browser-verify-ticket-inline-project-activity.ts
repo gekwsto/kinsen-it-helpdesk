@@ -66,6 +66,27 @@ function activityCreateDialog(page: Page) {
   return page.getByRole("dialog", { name: "New Activity" });
 }
 
+/**
+ * Required fields of the inline create dialogs (Multi-Workspace + Task Type
+ * rules): "Implemented by" for a Project; Task Type + "Implemented by" for an
+ * Activity. Popovers are closed by clicking the dialog's own #title (Escape
+ * would also close the Radix dialog).
+ */
+async function pickImplementedByInDialog(page: Page, dialogName: "New Project" | "New Activity", fieldId: string, departmentName: string) {
+  const dialog = page.getByRole("dialog", { name: dialogName });
+  await dialog.locator(`[data-testid="${fieldId}-multiselect"][data-hydrated="true"]`).waitFor({ timeout: 30000 });
+  await dialog.locator(`#${fieldId}`).click();
+  const option = page.getByTestId("workspace-option").filter({ hasText: departmentName }).first();
+  await option.waitFor({ timeout: 30000 });
+  await option.click();
+  await dialog.locator("#title").click();
+}
+async function pickTaskTypeInDialog(page: Page, taskTypeName: string) {
+  const dialog = page.getByRole("dialog", { name: "New Activity" });
+  await dialog.locator("#task-type").click();
+  await page.getByRole("option", { name: taskTypeName, exact: true }).click();
+}
+
 async function selectDepartmentIfPresent(page: Page, departmentName: string) {
   // Only rendered when the user has more than one accessible department —
   // an ADMIN in a real seeded DB always does, so this reliably needs to run.
@@ -94,6 +115,7 @@ async function main() {
     console.log("\n=== Fixtures: an isolated department for this run ===\n");
     const dept = await createDepartment({ name: `${TAG}-Dept`, slug: `${TAG}-dept` });
     departmentIds.push(dept.id);
+    const taskType = await prisma.taskType.create({ data: { name: `${TAG} type` } });
     const admin = await prisma.user.findFirstOrThrow({ where: { email: ADMIN_EMAIL }, select: { id: true } });
 
     const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
@@ -108,8 +130,15 @@ async function main() {
     // ══════════════════════════════════════════════════════════════════
     console.log("\n=== PART 1: Create Ticket — inline Project + Activity creation ===\n");
     await page.goto(`${BASE_URL}/tickets/new`);
-    await page.waitForLoadState("networkidle");
+    // Deterministic readiness (never "networkidle" — the app's live SSE
+    // streams keep the network busy): the form and its two "New" rows.
+    await page.locator("#title").waitFor({ state: "visible", timeout: 60000 });
+    await page.getByRole("button", { name: "New", exact: true }).nth(1).waitFor({ state: "visible", timeout: 60000 });
     await selectDepartmentIfPresent(page, dept.name);
+    await page.waitForFunction(() => {
+      const btn = Array.from(document.querySelectorAll("button")).find((b) => b.textContent?.trim() === "New");
+      return !!btn && !(btn as HTMLButtonElement).disabled;
+    }, null, { timeout: 30000 });
 
     const { button: newProjectBtn, trigger: projectTrigger } = newButtonRow(page, 0);
     const { button: newActivityBtn, trigger: activityTrigger } = newButtonRow(page, 1);
@@ -121,6 +150,7 @@ async function main() {
     await page.waitForSelector("text=New Project", { timeout: 8000 });
     check("Exactly one dialog is open after clicking + New Project", (await page.locator('[role="dialog"]').count()) === 1);
     await page.fill("#title", `${TAG} Inline Project`);
+    await pickImplementedByInDialog(page, "New Project", "project-implemented-by", dept.name);
     await page.getByRole("button", { name: "Create Project" }).click();
     await page.waitForSelector("text=New Project", { state: "hidden", timeout: 10000 });
     await page.waitForTimeout(300);
@@ -153,6 +183,8 @@ async function main() {
     check("Inline Activity dialog preselects the Ticket's currently-selected Project", preselectedText.includes(`${TAG} Inline Project`), preselectedText);
 
     await page.locator('[role="dialog"] #title').fill(`${TAG} Inline Activity`);
+    await pickTaskTypeInDialog(page, taskType.name);
+    await pickImplementedByInDialog(page, "New Activity", "activity-implemented-by", dept.name);
     await page.locator('[role="dialog"]').getByRole("button", { name: "Create Activity" }).click();
     await page.waitForSelector("text=New Activity", { state: "hidden", timeout: 10000 });
     await page.waitForTimeout(300);
@@ -212,6 +244,7 @@ async function main() {
     check("The Link dialog itself is no longer in the DOM/visible (true swap, not an overlay stack)", (await linkDialog(page).count()) === 0);
 
     await page.locator('[role="dialog"] #title').fill(`${TAG} Existing-Ticket Project`);
+    await pickImplementedByInDialog(page, "New Project", "project-implemented-by", dept.name);
     await page.locator('[role="dialog"]').getByRole("button", { name: "Create Project" }).click();
     await page.waitForSelector("text=New Project", { state: "hidden", timeout: 10000 });
     await linkDialog(page).waitFor({ state: "visible", timeout: 8000 });
@@ -250,6 +283,8 @@ async function main() {
       { timeout: 8000 }
     );
     await page.locator('[role="dialog"] #title').fill(`${TAG} Existing-Ticket Activity`);
+    await pickTaskTypeInDialog(page, taskType.name);
+    await pickImplementedByInDialog(page, "New Activity", "activity-implemented-by", dept.name);
     await page.locator('[role="dialog"]').getByRole("button", { name: "Create Activity" }).click();
     await page.waitForSelector("text=New Activity", { state: "hidden", timeout: 10000 });
     await linkDialog(page).waitFor({ state: "visible", timeout: 8000 });
@@ -310,6 +345,7 @@ async function main() {
       await prisma.ticketStatus.deleteMany({ where: { departmentId: { in: departmentIds } } }).catch(() => {});
       await prisma.department.deleteMany({ where: { id: { in: departmentIds } } }).catch(() => {});
     }
+    await prisma.taskType.deleteMany({ where: { name: `${TAG} type` } }).catch(() => {});
     await prisma.$disconnect();
   }
 

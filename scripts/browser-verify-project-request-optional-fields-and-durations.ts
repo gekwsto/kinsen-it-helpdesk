@@ -341,7 +341,7 @@ async function main() {
     await page.waitForSelector("#expected-start", { timeout: 30000 });
     await page.fill("#expected-start", "2026-10-02");
     await page.fill("#expected-finish", "2026-10-13");
-    check("Activity create preview: Fri 10-02 -> Tue 10-13 = 7 working days", (await page.inputValue("#expected-days")) === "7 days");
+    check("Activity create preview: Fri 10-02 -> Tue 10-13 = 7 working days", (await page.inputValue("#expected-days")) === "7");
     await page.locator("#task-sub-type").click();
     await page.getByRole("option", { name: taskSubType.name }).click();
     check("Activity create preview: Estimated Cost = 150 × 7 = 1050.00 EUR", (await page.inputValue("#estimated-cost")) === "1050.00 EUR", await page.inputValue("#estimated-cost"));

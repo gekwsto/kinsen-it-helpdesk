@@ -38,7 +38,7 @@ export async function POST(req: NextRequest) {
         departmentResolution.reason === "missing"
           ? "Select the department this request is for."
           : departmentResolution.reason === "all_workspaces_not_allowed"
-          ? "Select a specific department — \"All Workspaces\" isn't a real department."
+          ? "Select a specific department — \"All Departments\" isn't a real department."
           : "The selected department doesn't exist or is no longer active.";
       return NextResponse.json(apiError("invalid_department", message, { field: "departmentId" }), { status: 400 });
     }

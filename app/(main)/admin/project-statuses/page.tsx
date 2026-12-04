@@ -21,7 +21,7 @@ export default async function ProjectStatusesAdminPage() {
       <div>
         <h1 className="text-2xl font-bold">Project Statuses</h1>
         <p className="text-muted-foreground mt-1">
-          Configure the Project Statuses shown across every Workspace. Each status represents a lifecycle state, which drives completion, Feedback and overdue rules.
+          Configure the Project Statuses shown across every Department. Each status represents a lifecycle state, which drives completion, Feedback and overdue rules.
         </p>
       </div>
       <ProjectStatusManager initialStatuses={definitions.map((d) => ({ ...d, usageCount: usage[d.id] ?? 0 }))} />

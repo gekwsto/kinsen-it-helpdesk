@@ -364,7 +364,7 @@ function ParentProjectsDialog({ parent, onClose }: { parent: ProjectParentRow; o
           <>
             <DialogHeader>
               <DialogTitle>{parent.name} — Projects</DialogTitle>
-              <DialogDescription>Link Projects from any Workspace. Unlinking never deletes a Project.</DialogDescription>
+              <DialogDescription>Link Projects from any Department. Unlinking never deletes a Project.</DialogDescription>
             </DialogHeader>
             <div className="space-y-4 min-w-0">
               <div className="space-y-2">
@@ -384,7 +384,7 @@ function ParentProjectsDialog({ parent, onClose }: { parent: ProjectParentRow; o
                             {p.title}
                           </Link>
                           <p className="truncate text-xs text-muted-foreground">
-                            {p.department?.name ?? "No Workspace"} · {p.projectRequestId ? "From Project Request" : "Manual"}
+                            {p.department?.name ?? "No Department"} · {p.projectRequestId ? "From Project Request" : "Manual"}
                           </p>
                         </div>
                         <Button variant="outline" size="sm" onClick={() => unlink(p)} disabled={busyId === p.id} aria-label={`Unlink ${p.title}`}>
@@ -415,7 +415,7 @@ function ParentProjectsDialog({ parent, onClose }: { parent: ProjectParentRow; o
                             <div className="min-w-0">
                               <p className="truncate font-medium">{p.title}</p>
                               <p className="truncate text-xs text-muted-foreground">
-                                {p.department?.name ?? "No Workspace"}
+                                {p.department?.name ?? "No Department"}
                                 {p.parent && !here && <> · Currently in {p.parent.name}</>}
                               </p>
                             </div>

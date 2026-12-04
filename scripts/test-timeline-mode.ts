@@ -28,6 +28,7 @@
  */
 import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
+import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import * as React from "react";
 import fs from "node:fs/promises";
@@ -149,6 +150,9 @@ async function main() {
     const admin = await prisma.user.create({ data: { email: `timeline-admin-${RUN_ID}@kinsen.gr`, name: `Timeline Admin`, role: Role.ADMIN, authProvider: AuthProvider.CREDENTIALS, isActive: true } });
     const agent = await prisma.user.create({ data: { email: `timeline-agent-${RUN_ID}@kinsen.gr`, name: `Timeline Agent`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true } });
     ids.users.push(admin.id, agent.id);
+    // Resource Planning rows require an active membership in the department (plus Activity participation).
+    // VIEWER: a member (so a row) but deliberately WITHOUT activity.edit — the 403 checks below rely on it.
+    await membershipFixture.create({ data: { userId: agent.id, departmentId: dept.id, role: "VIEWER", source: "MANUAL", isPrimary: false, isActive: true } });
 
     // P1: Actual in January, Expected in March. P2: Actual in March, no Expected at all.
     const p1 = await fixtureCreateProject(prisma, { data: { title: `TL P1 ${RUN_ID}`, ownerId: admin.id, departmentId: dept.id, status: ProjectStatus.IN_PROGRESS, startDate: D("2027-01-04"), endDate: D("2027-01-24"), expectedStartDate: D("2027-03-01"), expectedFinishDate: D("2027-03-14") } });
@@ -451,6 +455,7 @@ async function main() {
       ["deps", () => prisma.activityDependency.deleteMany({ where: { OR: [{ predecessorId: { in: ids.activities } }, { successorId: { in: ids.activities } }] } })],
       ["activities", () => prisma.projectActivity.deleteMany({ where: { id: { in: ids.activities } } })],
       ["projects", () => prisma.project.deleteMany({ where: { id: { in: ids.projects } } })],
+      ["memberships", () => prisma.departmentMembership.deleteMany({ where: { userId: { in: ids.users } } })],
       ["users", () => prisma.user.deleteMany({ where: { id: { in: ids.users } } })],
       ["statuses", () => prisma.ticketStatus.deleteMany({ where: { departmentId: { in: ids.depts } } })],
       ["priorities", () => prisma.ticketPriority.deleteMany({ where: { departmentId: { in: ids.depts } } })],

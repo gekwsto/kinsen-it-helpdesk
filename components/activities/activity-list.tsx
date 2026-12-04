@@ -36,6 +36,7 @@ import { MemberPreview } from "@/components/shared/member-preview";
 import { PriorityBadge } from "@/components/shared/priority-badge";
 import { PreviewField } from "@/components/shared/preview-field";
 import { WorkspaceBadges, type WorkspaceBadgeItem } from "@/components/shared/workspace-badges";
+import { ActivityClassificationBadges } from "@/components/activities/activity-classification-fields";
 
 export interface SerializedActivity {
   id: string;
@@ -73,6 +74,9 @@ export interface SerializedActivity {
   expectedFinishDate: string | null;
   expectedDays: number | null;
   actualDays: number | null;
+  /** Classification flags — shown as compact badges next to the title when true. */
+  isExtraRequirement?: boolean;
+  isDayToDayTask?: boolean;
   taskType: { id: string; name: string } | null;
   taskSubType: { id: string; name: string } | null;
   /** The historical cost snapshot (see ProjectActivity.taskSubTypeCost's own schema doc comment) — null means no configured/manual cost, never 0. */
@@ -168,6 +172,7 @@ export function ActivityList({ activities: initialActivities, defaultView = "gri
                   <Link href={`/activities/${activity.id}`} className={`font-medium hover:text-primary line-clamp-1 ${activity.isCompleted ? "line-through" : ""}`}>
                     {activity.title}
                   </Link>
+                  <ActivityClassificationBadges isExtraRequirement={activity.isExtraRequirement} isDayToDayTask={activity.isDayToDayTask} className="mt-1" />
                 </TableCell>
                 <TableCell>
                   {activity.project ? (

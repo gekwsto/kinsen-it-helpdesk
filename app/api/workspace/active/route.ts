@@ -23,7 +23,7 @@ export async function POST(req: NextRequest) {
 
     if (departmentId === ALL_WORKSPACES_VALUE) {
       if (!canViewAllDepartments(session.user.role)) {
-        return NextResponse.json({ error: "You don't have access to All Workspaces" }, { status: 403 });
+        return NextResponse.json({ error: "You don't have access to All Departments" }, { status: 403 });
       }
     } else if (canViewAllDepartments(session.user.role)) {
       const department = await getDepartmentById(departmentId);

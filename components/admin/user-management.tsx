@@ -795,7 +795,7 @@ export function UserManagement({
               </div>
               {createMemberships.length === 0 ? (
                 <p className="text-xs text-muted-foreground">
-                  Add one or more departments to grant this user a Department Role in each — the first (or the one marked Primary) also becomes their default workspace.
+                  Add one or more departments to grant this user a Department Role in each — the first (or the one marked Primary) also becomes their default department.
                 </p>
               ) : (
                 <div className="space-y-2">
@@ -1052,7 +1052,7 @@ export function UserManagement({
                     <>
                       <p className="text-xs text-muted-foreground">
                         {editDept
-                          ? "The primary department is the user's organizational placement and default workspace; it gives access to that department."
+                          ? "The primary department is the user's organizational placement and default department; it gives access to that department."
                           : "No primary department selected."}
                       </p>
                       {changing && currentPrimary && (
@@ -1074,7 +1074,7 @@ export function UserManagement({
                   <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Department Memberships</p>
                   <p className="text-xs text-muted-foreground">
                     Department Memberships are the source of truth for access. Primary Department is the default
-                    workspace and will ensure a matching membership exists.
+                    department and will ensure a matching membership exists.
                   </p>
                 </div>
                 <UserDepartmentMemberships

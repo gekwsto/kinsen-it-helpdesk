@@ -38,7 +38,7 @@ interface WorkspaceComboboxProps {
    * zero-network client-side filter, exactly as before.
    */
   remoteSearch?: (query: string) => Promise<WorkspaceComboboxOption[]>;
-  /** Optional text overrides — default to the original Workspace wording, so existing usages are unchanged. */
+  /** Optional text overrides — default to the Department wording, so existing usages are unchanged. */
   searchPlaceholder?: string;
   emptyText?: string;
   noMatchText?: string;
@@ -61,12 +61,12 @@ export function WorkspaceCombobox({
   value,
   onChange,
   disabled,
-  placeholder = "Choose a workspace…",
+  placeholder = "Choose a department…",
   id,
   remoteSearch,
-  searchPlaceholder = "Search workspaces…",
-  emptyText = "No workspaces available.",
-  noMatchText = "No workspaces match your search.",
+  searchPlaceholder = "Search departments…",
+  emptyText = "No departments available.",
+  noMatchText = "No departments match your search.",
 }: WorkspaceComboboxProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");

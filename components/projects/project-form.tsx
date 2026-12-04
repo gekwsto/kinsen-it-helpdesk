@@ -708,9 +708,9 @@ export function ProjectForm({ departments, editableDepartmentIds, defaultDepartm
     return (
       <div className="flex flex-col items-center justify-center min-h-[40vh] text-center gap-4">
         <ShieldOff className="h-12 w-12 text-muted-foreground" />
-        <h1 className="text-xl font-semibold">No workspace to create in</h1>
+        <h1 className="text-xl font-semibold">No department to create in</h1>
         <p className="text-muted-foreground text-sm max-w-sm">
-          You don&apos;t have permission to create a project in any workspace. Contact your administrator to request access.
+          You don&apos;t have permission to create a project in any department. Contact your administrator to request access.
         </p>
       </div>
     );
@@ -853,7 +853,7 @@ export function ProjectForm({ departments, editableDepartmentIds, defaultDepartm
                   ))}
                 </SelectContent>
               </Select>
-              <p className="text-xs text-muted-foreground">Optional — narrows this project within the workspace.</p>
+              <p className="text-xs text-muted-foreground">Optional — narrows this project within the department.</p>
             </div>
           )}
 
@@ -1243,12 +1243,12 @@ export function ProjectForm({ departments, editableDepartmentIds, defaultDepartm
             <Label>Members</Label>
             <p className="text-xs text-muted-foreground">
               {!inline && !fromRequest
-                ? "Active users who belong to the selected workspace."
-                : "Only users eligible for this workspace are listed."}
+                ? "Active users who belong to the selected department."
+                : "Only users eligible for this department are listed."}
             </p>
             {!inline && !fromRequest && !departmentId ? (
               <p className="text-xs text-muted-foreground border rounded-md px-3 py-2">
-                Select a workspace to see its members.
+                Select a department to see its members.
               </p>
             ) : (
               <SearchableCheckList
@@ -1259,7 +1259,7 @@ export function ProjectForm({ departments, editableDepartmentIds, defaultDepartm
                 selected={selectedMemberIds}
                 onToggle={toggleMember}
                 searchPlaceholder="Search members by name or email…"
-                emptyText="No eligible users for this workspace yet."
+                emptyText="No eligible users for this department yet."
                 noMatchText={(q) => `No members match "${q}".`}
               />
             )}
@@ -1374,9 +1374,9 @@ export function ProjectForm({ departments, editableDepartmentIds, defaultDepartm
             unavailableMessage={
               inline
                 ? "You don't have permission to attach files to a Project in this department."
-                : "You don't have permission to attach files to a Project in the selected workspace."
+                : "You don't have permission to attach files to a Project in the selected department."
             }
-            neutralMessage={!inline && !fromRequest ? "Select a workspace to enable project attachments." : undefined}
+            neutralMessage={!inline && !fromRequest ? "Select a department to enable project attachments." : undefined}
           />
 
           <div className="flex justify-end gap-3 pt-2">

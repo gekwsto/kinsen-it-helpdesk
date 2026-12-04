@@ -101,7 +101,14 @@ async function main() {
   check("...the toggling spinner is marked too (same click surface while a request is in flight)", (checkboxSrc.match(/NAV_LOADER_IGNORE_ATTR\]:\s*true/g) ?? []).length >= 2);
 
   check("4. The Project detail page's Activities card is a Client Component (\"use client\")", /^"use client";/.test(cardSrc));
-  check("5. ProjectActivitiesCard never calls router.refresh() or router.push() for a toggle — it applies the PATCH response's own data locally", !/router\.refresh/.test(cardSrc) && !/router\.push/.test(cardSrc) && !/useRouter/.test(cardSrc));
+  // The toggle handler itself is checked (not the whole file): the card legitimately uses the router for ONE
+  // unrelated action — refreshing after "Link existing Activity" — and that must stay its only router use.
+  const toggleHandlerSrc = (cardSrc.match(/const handleToggled = [\s\S]*?\n  \};\n/) ?? [""])[0];
+  // Code only — comments that merely mention router.refresh() don't count.
+  const cardCodeOnly = cardSrc.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+  const routerUses = cardCodeOnly.match(/\brouter\.\w+/g) ?? [];
+  const linkedRefreshes = cardSrc.match(/onLinked=\{\(\) => router\.refresh\(\)\}/g) ?? [];
+  check("5. ProjectActivitiesCard's toggle handler never calls router.refresh() or router.push() — it applies the PATCH response's own data locally (the card's ONLY router use is the separate Link-existing-Activity dialog's onLinked refresh)", toggleHandlerSrc.length > 0 && /setActivities/.test(toggleHandlerSrc) && !/router\./.test(toggleHandlerSrc) && !/router\.push/.test(cardSrc) && routerUses.length === linkedRefreshes.length && linkedRefreshes.length === 1);
   check("6. The Project detail page itself no longer imports ActivityCompleteCheckbox directly (it's rendered INSIDE ProjectActivitiesCard now, not the page)", !/import\s*\{\s*ActivityCompleteCheckbox/.test(pageSrc));
   check("7. recalculateProjectRollup now returns its result (progress/completedActivities/totalActivities) instead of void", /export interface ProjectRollupResult/.test(rollupSrc) && /Promise<ProjectRollupResult \| null>/.test(rollupSrc));
   check("8. recalculateProjectRollup derives completedActivities/totalActivities from the SAME activities query already needed for progress — no added count query on the normal path", /select: \{ isCompleted: true, progress: true \}/.test(rollupSrc) && (rollupSrc.match(/prisma\.projectActivity\.(findMany|count)\(/g) ?? []).length === 1);
@@ -110,7 +117,7 @@ async function main() {
 
   console.log("\n=== Race safety: rapid consecutive toggles can't let an older response overwrite a newer one ===\n");
   check("11. ProjectActivitiesCard guards the SHARED project-level aggregate with a token bumped at toggle START, applied only if still current when the response arrives — reusing the exact pattern lib/navigation-loader.ts's own createTokenGuard already implements (never a second, ad hoc implementation)", /from "@\/lib\/navigation-loader"/.test(cardSrc) && /createTokenGuard/.test(cardSrc) && /tokenGuardRef\.current\.bump\(\)/.test(cardSrc) && /tokenGuardRef\.current\.isCurrent\(myToken\)/.test(cardSrc));
-  check("12. Each row's OWN isCompleted/status state is applied unconditionally (never gated behind the shared token) — a toggle's effect on ITS OWN row is never something a different row's toggle should be able to suppress", /setActivities\(\(prev\) => prev\.map/.test(cardSrc) && cardSrc.indexOf("setActivities((prev) => prev.map") < cardSrc.indexOf("tokenGuardRef.current.isCurrent(myToken)"));
+  check("12. Each row's OWN isCompleted/status state is applied unconditionally (never gated behind the shared token) — a toggle's effect on ITS OWN row is never something a different row's toggle should be able to suppress", /setActivities\(\(prev\) =>\s*prev\.map/.test(toggleHandlerSrc) && toggleHandlerSrc.search(/setActivities\(\(prev\) =>\s*prev\.map/) < toggleHandlerSrc.indexOf("tokenGuardRef.current.isCurrent(myToken)") && !/if \([^)]*isCurrent[^)]*\)\s*\{?\s*setActivities/.test(toggleHandlerSrc));
 
   // ══════════════════════ SECTION B — real route + real rollup + real page, timed ══════════════════════
   console.log("\n=== SECTION B — real PATCH/rollup/page timing + correctness against a real database ===\n");

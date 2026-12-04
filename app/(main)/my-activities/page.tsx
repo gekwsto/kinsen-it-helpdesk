@@ -98,6 +98,8 @@ export default async function MyActivitiesPage({
       expectedFinishDate: a.expectedFinishDate?.toISOString() ?? null,
       expectedDays: a.expectedDays,
       actualDays: a.actualDays,
+      isExtraRequirement: a.isExtraRequirement,
+      isDayToDayTask: a.isDayToDayTask,
       taskType: a.taskType,
       taskSubType: a.taskSubType,
       taskSubTypeCost: a.taskSubTypeCost !== null ? Number(a.taskSubTypeCost) : null,

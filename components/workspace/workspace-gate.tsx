@@ -31,7 +31,7 @@ export function ChooseWorkspaceState({ departments }: { departments: WorkspaceOp
     <div className="flex flex-col items-center justify-center min-h-[60vh] text-center gap-5">
       <Building2 className="h-12 w-12 text-muted-foreground" />
       <div>
-        <h1 className="text-xl font-semibold">Choose a workspace</h1>
+        <h1 className="text-xl font-semibold">Choose a department</h1>
         <p className="text-muted-foreground text-sm max-w-sm mt-1">
           You have access to multiple departments. Pick one to continue.
         </p>

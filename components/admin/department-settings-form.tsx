@@ -190,7 +190,7 @@ export function DepartmentSettingsForm({ department, canToggleActive, canChangeB
             <div>
               <p className="text-sm font-medium">Active</p>
               <p className="text-xs text-muted-foreground">
-                Inactive departments can&apos;t be selected as an active workspace by non-admin users.
+                Inactive departments can&apos;t be selected as the active department by non-admin users.
               </p>
             </div>
             <div className="flex items-center gap-2">

@@ -71,6 +71,9 @@ interface SearchParams {
   assignedUserId?: string;
   unassigned?: string;
   priority?: string;
+  /** Classification filters — "yes" | "no"; absent = any. Independent of each other and of every other filter. */
+  extraRequirement?: string;
+  dayToDayTask?: string;
   /** "request" | "manual" — canonical rule: activity.project.projectRequestId != null (see lib/services/activity-sequence-service.ts's isRequestOriginProject). A standalone Activity (no Project) is "manual", same as every existing isRequestOrigin derivation in this app. */
   origin?: string;
   /** Implementation Workspace scope ("Implemented by" filter) — explicit scoped view, permission-validated by buildActivityListWhere. */
@@ -202,6 +205,10 @@ export default async function ActivitiesPage({
   if (origin === "request") andConditions.push({ project: { projectRequestId: { not: null } } });
   else if (origin === "manual") andConditions.push({ OR: [{ projectId: null }, { project: { projectRequestId: null } }] });
 
+  // Classification — each independent ("yes" / "no"; anything else = no filter).
+  if (params.extraRequirement === "yes" || params.extraRequirement === "no") andConditions.push({ isExtraRequirement: params.extraRequirement === "yes" });
+  if (params.dayToDayTask === "yes" || params.dayToDayTask === "no") andConditions.push({ isDayToDayTask: params.dayToDayTask === "yes" });
+
   // A snapshot (spread copy), not a live reference — see
   // app/(main)/projects/page.tsx's identical comment: an earlier
   // terminal-dependent push here must never retroactively change what a
@@ -315,6 +322,8 @@ export default async function ActivitiesPage({
       expectedFinishDate: a.expectedFinishDate?.toISOString() ?? null,
       expectedDays: a.expectedDays,
       actualDays: a.actualDays,
+      isExtraRequirement: a.isExtraRequirement,
+      isDayToDayTask: a.isDayToDayTask,
       taskType: a.taskType,
       taskSubType: a.taskSubType,
       taskSubTypeCost: a.taskSubTypeCost !== null ? Number(a.taskSubTypeCost) : null,

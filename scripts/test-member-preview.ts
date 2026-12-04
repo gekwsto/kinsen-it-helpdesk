@@ -67,6 +67,13 @@ function findElementsByType(node: any, type: any, results: any[] = []): any[] {
 
 const RUN_ID = Date.now();
 
+/** The Project grid (card) branch of ProjectList — from its grid container up to the component's final `return (` (which only adds the preview Dialog). */
+const projectGridBranch = (src: string) => {
+  const start = src.indexOf('<div className="grid gap-4 md:grid-cols-2');
+  const end = start > -1 ? src.indexOf("\n  return (", start) : -1;
+  return start > -1 && end > start ? src.slice(start, end) : null;
+};
+
 async function main() {
   // ══════════════════════ SECTION A — source-text guard ══════════════════════
   console.log("\n=== SECTION A — MemberPreview: reuse, no new fetch, correct empty/many/touch/a11y handling ===\n");
@@ -97,8 +104,8 @@ async function main() {
   check("ProjectList: MemberPreview used inside the Members TableCell (non-empty branch)", /<MemberPreview members=\{project\.members\} label="Members">/.test(projectListSrc));
   check("ProjectList: the Members column header stays a plain TableHead — never converted to SortableTableHead", /<TableHead>Members<\/TableHead>/.test(projectListSrc));
   check("ProjectList: MemberPreview is NOT referenced inside the grid (card) branch — that block never imports/renders it a second way", (() => {
-    const gridStart = projectListSrc.indexOf('return (\n    <div className="grid gap-4 md:grid-cols-2');
-    return gridStart > -1 && !/MemberPreview/.test(projectListSrc.slice(gridStart));
+    const grid = projectGridBranch(projectListSrc);
+    return grid !== null && /<Card/.test(grid) && !/MemberPreview/.test(grid);
   })());
 
   check("ActivityList: MemberPreview used inside the Assigned TableCell", /<MemberPreview members=\{activity\.assignedUsers\} label="Assigned">/.test(activityListSrc));

@@ -9,8 +9,11 @@
  *     explicit ?departmentId=
  *     ?? (activeWorkspace.isAllSelected ? undefined (full accessible union) : activeWorkspace.departmentId)
  *
- * Projects and Activities already implemented this correctly — this file
- * adds regression coverage for them without changing their implementation.
+ * Activities implement this rule. Projects NO LONGER do: the All Projects
+ * list is decoupled from the header department — without an explicit
+ * ?departmentId= it shows the union of every authorized department
+ * (checks 10/11), while an explicit ?departmentId= still narrows (11b) and
+ * an unauthorized one is still denied (12).
  * Tickets previously NEVER substituted the active workspace (an explicit,
  * documented prior fix to protect "All Tickets" from collapsing) — this
  * file's Tickets checks are genuine FAIL-BEFORE/PASS-AFTER proof for the
@@ -205,17 +208,20 @@ async function main() {
     check("9. Workspace A + an explicit status filter still correctly includes Ticket A (status composes with workspace scope, not replaced by it)", ticketIdsStatusFilter.includes(ticketA.id));
 
     // ══════════════════════ PROJECTS ══════════════════════
-    console.log("\n=== PROJECTS — workspace scoping (regression coverage; implementation untouched) ===\n");
+    console.log("\n=== PROJECTS — NOT scoped by the header department (union of authorized departments) ===\n");
     currentSession = { user: { id: dualUser.id, role: Role.USER, customRoleId: null } };
     activeCookieValue = deptA.id;
     const projectsElA = await ProjectsPage({ searchParams: noParams } as any);
     const projectIdsA = (findElementsByType(projectsElA, ProjectList)[0]?.props.projects ?? []).map((p: any) => p.id);
-    check("10. Workspace A: Project A visible, Project B not", projectIdsA.includes(projectA.id) && !projectIdsA.includes(projectB.id));
+    check("10. Header department A: BOTH Project A and Project B visible (the header never scopes the Projects list)", projectIdsA.includes(projectA.id) && projectIdsA.includes(projectB.id));
 
     activeCookieValue = deptB.id;
     const projectsElB = await ProjectsPage({ searchParams: noParams } as any);
     const projectIdsB = (findElementsByType(projectsElB, ProjectList)[0]?.props.projects ?? []).map((p: any) => p.id);
-    check("11. Switching to Workspace B: Project B visible, Project A not", projectIdsB.includes(projectB.id) && !projectIdsB.includes(projectA.id));
+    check("11. Switching the header to department B: the SAME Projects (A and B) visible", projectIdsB.includes(projectA.id) && projectIdsB.includes(projectB.id) && projectIdsB.length === projectIdsA.length);
+    const projectsElExplicitB = await ProjectsPage({ searchParams: Promise.resolve({ departmentId: deptB.id }) } as any);
+    const projectIdsExplicitB = (findElementsByType(projectsElExplicitB, ProjectList)[0]?.props.projects ?? []).map((p: any) => p.id);
+    check("11b. An explicit department filter (B) still narrows: Project B only", projectIdsExplicitB.includes(projectB.id) && !projectIdsExplicitB.includes(projectA.id));
 
     const deniedProjectsRes = await ProjectsPage({ searchParams: Promise.resolve({ departmentId: unrelatedDept.id }) } as any);
     check("12. Unauthorized workspace/department id cannot expose Projects", JSON.stringify(deniedProjectsRes).toLowerCase().includes("denied"));
@@ -223,7 +229,7 @@ async function main() {
     activeCookieValue = deptA.id;
     const projectsElSearch = await ProjectsPage({ searchParams: Promise.resolve({ search: `${TAG} Project A` }) } as any);
     const projectIdsSearch = (findElementsByType(projectsElSearch, ProjectList)[0]?.props.projects ?? []).map((p: any) => p.id);
-    check("13. Workspace A + an explicit search filter composes correctly (still finds Project A within scope)", projectIdsSearch.includes(projectA.id));
+    check("13. An explicit search filter composes correctly (still finds Project A within scope)", projectIdsSearch.includes(projectA.id));
 
     // ══════════════════════ ACTIVITIES ══════════════════════
     console.log("\n=== ACTIVITIES — workspace scoping (regression coverage; implementation untouched) ===\n");

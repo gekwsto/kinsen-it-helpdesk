@@ -114,7 +114,7 @@ function PageShell({ children }: { children: React.ReactNode }) {
       <div>
         <h1 className="text-2xl font-bold">SLA Configuration</h1>
         <p className="text-muted-foreground mt-1">
-          Set response and resolution time targets per ticket priority for the current workspace.
+          Set response and resolution time targets per ticket priority for the current department.
         </p>
       </div>
       {children}

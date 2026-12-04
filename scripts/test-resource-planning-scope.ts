@@ -31,11 +31,12 @@
  *  10. An activity with real dates fully outside [rangeStart, rangeEnd] is
  *      dropped entirely by getResourcePlanningEvents — not in `events`, not
  *      in `unscheduled`.
- *  11. Rows are PARTICIPATION-based (lib/services/participation-service.ts):
- *      a project-only-assignable user with no participation gets NO row;
- *      once they participate (project co-owner) they get one, still tagged
- *      assignableFor: ["project"] — eligibility flags are unchanged and
- *      independent of row visibility.
+ *  11. Rows are STRICT: active department membership AND Activity
+ *      participation (owner / assignee). A project-only-assignable member
+ *      gets NO row without participation, still none as a Project co-owner
+ *      (project-level roles never qualify), and one once assigned to an
+ *      in-scope Activity — still tagged assignableFor: ["project"] (eligibility
+ *      flags are unchanged and independent of row visibility).
  *  12. An inactive user never appears as a resource, even as a participant.
  *  13. Priority filter (getResourcePlanningEvents) narrows events to one
  *      ActivityPriority.
@@ -552,8 +553,12 @@ async function main() {
       await prisma.project.update({ where: { id: project.id }, data: { owners: { connect: [{ id: projectOnlyUser.id }] } } });
       const resourcesWithParticipation = await getResourcePlanningResources({ departmentId: deptA.id });
       const projectOnlyResource = resourcesWithParticipation.find((r) => r.id === projectOnlyUser!.id);
-      check("...once they participate (project co-owner) they get a row", !!projectOnlyResource);
-      check("...still tagged assignableFor: ['project'] only (eligibility flags unchanged)", JSON.stringify(projectOnlyResource?.assignableFor) === '["project"]');
+      check("...Project co-ownership alone still gives NO row (project-level roles never qualify)", !projectOnlyResource);
+      const inScopeActivity = await prisma.projectActivity.findFirstOrThrow({ where: { projectId: project.id, implementationWorkspaces: { some: { departmentId: deptA.id } } }, select: { id: true } });
+      await prisma.projectActivity.update({ where: { id: inScopeActivity.id }, data: { assignedUsers: { connect: [{ id: projectOnlyUser.id }] } } });
+      const afterAssignment = (await getResourcePlanningResources({ departmentId: deptA.id })).find((r) => r.id === projectOnlyUser!.id);
+      check("...once assigned to an in-scope Activity (member + participant) they get a row", !!afterAssignment);
+      check("...still tagged assignableFor: ['project'] only (eligibility flags unchanged)", JSON.stringify(afterAssignment?.assignableFor) === '["project"]');
     }
 
     console.log("\nTesting getResourcePlanningResources excludes inactive users...\n");
@@ -606,8 +611,12 @@ async function main() {
     check("getResourcePlanningEvents' own assignedUserIds output includes them", assignedUserIdsInScope.includes(unassignableAgent.id));
 
     const resourcesForOrphan = await getResourcePlanningResources({ departmentId: deptA.id });
-    const orphanResource = resourcesForOrphan.find((r) => r.id === unassignableAgent!.id);
-    check("An assignee is a participant: they have a row even without any assignable standing", !!orphanResource);
+    check("A NON-member assignee gets no row (strict department membership), although the Activity stays in `events`", !resourcesForOrphan.some((r) => r.id === unassignableAgent!.id));
+    // Joining the department with a role that grants NO assignability: member + participant → row, never a drag target.
+    const viewerMembership = await membershipFixture.create({ data: { userId: unassignableAgent.id, departmentId: deptA.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL } });
+    membershipIds.push(viewerMembership.id);
+    const orphanResource = (await getResourcePlanningResources({ departmentId: deptA.id })).find((r) => r.id === unassignableAgent!.id);
+    check("A MEMBER assignee without any assignable standing has a row", !!orphanResource);
     check("...tagged assignableFor: [] (visible, but never offered as a NEW drag-and-drop assignment target)", JSON.stringify(orphanResource?.assignableFor) === "[]");
 
     console.log("\nTesting department/workspace isolation still holds after broadening the query...\n");

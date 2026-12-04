@@ -55,7 +55,7 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
   // lib/services/project-workspace-transfer-service.ts), confirmed first.
   const [persistedDepartmentId, setPersistedDepartmentId] = useState("");
   const [selectedDepartmentId, setSelectedDepartmentId] = useState("");
-  const [workspaceOptions, setWorkspaceOptions] = useState<{ id: string; name: string }[]>([]);
+  const [workspaceOptions, setWorkspaceOptions] = useState<{ id: string; name: string; companyName?: string | null }[]>([]);
   const [transferCounts, setTransferCounts] = useState<{ activityCount: number; linkedTicketCount: number }>({ activityCount: 0, linkedTicketCount: 0 });
   const [existingMembers, setExistingMembers] = useState<AssignableUser[]>([]);
   const [originalSubDepartmentId, setOriginalSubDepartmentId] = useState("");
@@ -73,7 +73,7 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
   const [businessChangePreview, setBusinessChangePreview] = useState<{ follow: { id: string; title: string; clearsSubDepartment: string | null; subDepartmentDepartmentId?: string | null }[]; kept: { id: string; title: string }[] } | null>(null);
   const workspacesChanged = selectedWorkspaceIds.slice().sort().join(",") !== persistedWorkspaces.map((w) => w.departmentId).sort().join(",");
   const workspaceChanged = !!selectedDepartmentId && !!persistedDepartmentId && selectedDepartmentId !== persistedDepartmentId;
-  const workspaceName = (deptId: string) => workspaceOptions.find((w) => w.id === deptId)?.name ?? "this Workspace";
+  const workspaceName = (deptId: string) => workspaceOptions.find((w) => w.id === deptId)?.name ?? "this Department";
   const [selectedMemberIds, setSelectedMemberIds] = useState<Set<string>>(new Set());
   // Audience — Users: system-wide (never Department-scoped), same
   // eligibility rule Owner(s) always used — editable here for EVERY
@@ -1100,7 +1100,7 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
             <div className="space-y-2">
               <Label>Members</Label>
               <p className="text-xs text-muted-foreground">
-                Only users eligible for this workspace are listed.
+                Only users eligible for this department are listed.
               </p>
               <SearchableCheckList
                 id="project-members"
@@ -1110,7 +1110,7 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
                 selected={selectedMemberIds}
                 onToggle={toggleMember}
                 searchPlaceholder="Search members by name or email…"
-                emptyText="No eligible users for this workspace yet."
+                emptyText="No eligible users for this department yet."
                 noMatchText={(q) => `No members match "${q}".`}
               />
             </div>
@@ -1249,7 +1249,7 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
             <dd className="font-medium" data-testid="transfer-kept-count">{businessChangePreview?.kept.length ?? 0}</dd>
             <dt className="text-muted-foreground">Linked Tickets</dt>
             <dd className="font-medium" data-testid="transfer-ticket-count">
-              {transferCounts.linkedTicketCount} — stay in their current Workspaces, links kept
+              {transferCounts.linkedTicketCount} — stay in their current Departments, links kept
             </dd>
           </dl>
           <DialogFooter>

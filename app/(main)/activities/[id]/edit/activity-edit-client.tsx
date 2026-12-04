@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { WorkspaceMultiSelect } from "@/components/projects/workspace-multi-select";
+import { WorkspaceCombobox } from "@/components/projects/workspace-combobox";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Select,
@@ -23,14 +24,18 @@ import { ChevronRight, Loader2, Plus } from "lucide-react";
 import { ActivityStatus, ActivityPriority } from "@prisma/client";
 import { ActivityDeleteButton } from "@/components/activities/activity-delete-button";
 import { ProjectCreateDialog } from "@/components/projects/project-create-dialog";
-import { parseDurationOverride } from "@/components/projects/project-duration-field";
+import { ProjectDurationField, parseDurationOverride } from "@/components/projects/project-duration-field";
 import { calculateWorkingDays } from "@/lib/date-only";
+import { ActivityClassificationFields } from "@/components/activities/activity-classification-fields";
 
 interface Project {
   id: string;
   title: string;
   projectRequestId: string | null;
   endDate?: string | null;
+  /** The Project's "Department Belongs to" — a Project Activity inherits it. */
+  departmentId?: string | null;
+  department?: { id: string; name: string } | null;
   implementationWorkspaces?: { departmentId: string; department: { id: string; name: string; isActive: boolean; company?: { name: string } | null } }[];
 }
 interface PersistedWorkspace { departmentId: string; subDepartmentId: string | null; name: string; companyName: string | null; inactive: boolean }
@@ -66,8 +71,12 @@ interface ActivityDetailResponse {
   dueDate?: string | null;
   progress?: number | null;
   isMilestone?: boolean;
+  isExtraRequirement?: boolean;
+  isDayToDayTask?: boolean;
   subDepartmentId?: string | null;
   departmentId?: string | null;
+  /** "Department Belongs to" (business Department). */
+  department?: { id: string; name: string } | null;
   /** The department actually used to resolve status/progress config — `departmentId` when set, otherwise the app's configured legacy department. See app/api/activities/[id]/route.ts and the final report for why this is required (not `departmentId` directly) to fetch this activity's status options. */
   effectiveDepartmentId?: string | null;
   statusLabel?: string;
@@ -81,8 +90,9 @@ interface ActivityDetailResponse {
   project?: { id: string; title: string; projectRequestId: string | null } | null;
   expectedStartDate?: string | null;
   expectedFinishDate?: string | null;
-  /** Server-derived, never editable — see prisma/schema.prisma's ProjectActivity.expectedDays doc comment. */
+  /** Expected Days — automatic (working days of the Expected dates) or manual when expectedDaysOverridden. */
   expectedDays?: number | null;
+  expectedDaysOverridden?: boolean;
   /** Server-derived on the COMPLETED transition, never editable. */
   actualDays?: number | null;
   ownerId?: string | null;
@@ -100,14 +110,28 @@ interface ActivityDetailResponse {
 
 interface Props {
   id: string;
+  /** "Department Belongs to" options — every active Department (server-resolved, same source as the Project forms). */
+  belongsToDepartments?: { id: string; name: string }[];
 }
 
-export function ActivityEditClient({ id }: Props) {
+export function ActivityEditClient({ id, belongsToDepartments = [] }: Props) {
   const router = useRouter();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [projects, setProjects] = useState<Project[]>([]);
+  // Owner options — eligible in the implementation Workspaces (unchanged rule).
   const [assignableUsers, setAssignableUsers] = useState<AssignableUser[]>([]);
+  // Related Users options — every ACTIVE user across the organization (GET
+  // /api/users), plus this Activity's current Related Users (kept even if
+  // since deactivated; never offered as NEW selections). PATCH re-checks.
+  const [activeUsers, setActiveUsers] = useState<AssignableUser[]>([]);
+  const [persistedRelatedUsers, setPersistedRelatedUsers] = useState<AssignableUser[]>([]);
+  useEffect(() => {
+    fetch("/api/users")
+      .then((r) => (r.ok ? r.json() : []))
+      .then((u) => setActiveUsers(Array.isArray(u) ? u : []))
+      .catch(() => setActiveUsers([]));
+  }, []);
 
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -115,7 +139,14 @@ export function ActivityEditClient({ id }: Props) {
   // "Implemented by" — this Activity's own implementation Workspaces.
   const [persistedWorkspaces, setPersistedWorkspaces] = useState<PersistedWorkspace[]>([]);
   const [implementedBy, setImplementedBy] = useState<string[]>([]);
-  const [standaloneWorkspaceOptions, setStandaloneWorkspaceOptions] = useState<{ id: string; name: string }[]>([]);
+  const [standaloneWorkspaceOptions, setStandaloneWorkspaceOptions] = useState<{ id: string; name: string; companyName?: string | null }[]>([]);
+  // "Department Belongs to" — editable only for a standalone Activity (a
+  // Project Activity inherits its Project's; PATCH enforces both rules).
+  const [belongsToId, setBelongsToId] = useState("");
+  const [persistedDepartment, setPersistedDepartment] = useState<{ id: string; name: string } | null>(null);
+  // The current status' own label/color — kept selectable when the
+  // department's enabled statuses are reloaded after a Belongs-to change.
+  const [currentStatusDisplay, setCurrentStatusDisplay] = useState<StatusOption | null>(null);
   const [status, setStatus] = useState<ActivityStatus>(ActivityStatus.TODO);
   const [priority, setPriority] = useState<ActivityPriority>(ActivityPriority.MEDIUM);
   const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
@@ -123,6 +154,9 @@ export function ActivityEditClient({ id }: Props) {
   const [dueDate, setDueDate] = useState("");
   const [progress, setProgress] = useState<number | null>(0);
   const [isMilestone, setIsMilestone] = useState(false);
+  // Classification — independent, optional flags (both may be set).
+  const [isExtraRequirement, setIsExtraRequirement] = useState(false);
+  const [isDayToDayTask, setIsDayToDayTask] = useState(false);
   const [subDepartments, setSubDepartments] = useState<{ id: string; name: string }[]>([]);
   const [subDepartmentId, setSubDepartmentId] = useState("");
   const [statusOptions, setStatusOptions] = useState<StatusOption[]>([]);
@@ -137,13 +171,14 @@ export function ActivityEditClient({ id }: Props) {
   // comments for the full Radix SelectBubbleInput explanation.
   const [pendingProjectSelection, setPendingProjectSelection] = useState<string | null>(null);
 
+  // Expected Start/Finish — editable (optionally) for EVERY Activity.
+  const [expectedStartDate, setExpectedStartDate] = useState("");
+  const [expectedFinishDate, setExpectedFinishDate] = useState("");
   // Request-origin-only — shown/editable (optionally; never required on
   // edit, unlike at initial request-origin creation) whenever the
   // CURRENTLY SELECTED project (see isRequestOrigin below, reactive off
   // `projects`/`projectId`, same as ActivityNewForm) itself originates from
   // a Project Request.
-  const [expectedStartDate, setExpectedStartDate] = useState("");
-  const [expectedFinishDate, setExpectedFinishDate] = useState("");
   const [ownerId, setOwnerId] = useState("");
   // Task Type (NEW, required for every Activity — not just request-origin).
   const [taskTypeId, setTaskTypeId] = useState("");
@@ -159,12 +194,15 @@ export function ActivityEditClient({ id }: Props) {
   // user switches Task Sub Type in this form, so a stale value never
   // silently carries over to a different subtype.
   const [manualEstimatedCost, setManualEstimatedCost] = useState("");
-  // Expected Days — a MANUAL estimate for request-origin Activities (same
-  // semantics as the Project-level Expected Total Initial Days): the stored
-  // value is shown and editable here, Expected date changes never alter it,
-  // and it's sent (as expectedDaysOverride) ONLY when the user changed it.
+  // Expected Days — every Activity, same semantics as the Project-level
+  // Expected Total Initial Days (shared ProjectDurationField): automatic =
+  // working days of the Expected dates; manual = an override kept across
+  // date changes. Sent (as expectedDaysOverride) only when the mode or the
+  // manual value actually changed.
   const [expectedDays, setExpectedDays] = useState<number | null>(null);
-  const [expectedDaysText, setExpectedDaysText] = useState("");
+  const [expectedDaysOverridden, setExpectedDaysOverridden] = useState(false);
+  const [expectedDaysManualText, setExpectedDaysManualText] = useState<string | null>(null);
+  const [loadedExpectedDates, setLoadedExpectedDates] = useState<{ start: string; finish: string }>({ start: "", finish: "" });
   // Server-derived, read-only display values — never sent back on PATCH.
   const [actualDays, setActualDays] = useState<number | null>(null);
   const [estimatedCost, setEstimatedCost] = useState<number | null>(null);
@@ -181,12 +219,18 @@ export function ActivityEditClient({ id }: Props) {
           setStatus(activity.status ?? ActivityStatus.TODO);
           setPriority(activity.priority ?? ActivityPriority.MEDIUM);
           setSelectedUserIds((activity.assignedUsers ?? []).map((usr: any) => usr.id));
+          setPersistedRelatedUsers((activity.assignedUsers ?? []).map((usr: any) => ({ id: usr.id, name: usr.name ?? null, email: usr.email })));
           setStartDate(activity.startDate ? activity.startDate.substring(0, 10) : "");
           setDueDate(activity.dueDate ? activity.dueDate.substring(0, 10) : "");
           setProgress(activity.progress ?? null);
           setIsMilestone(activity.isMilestone ?? false);
+          setIsExtraRequirement(activity.isExtraRequirement ?? false);
+          setIsDayToDayTask(activity.isDayToDayTask ?? false);
           setSubDepartmentId(activity.subDepartmentId ?? "");
           setActivityDepartmentId(activity.departmentId ?? null);
+          setBelongsToId(activity.departmentId ?? "");
+          setPersistedDepartment(activity.department ?? null);
+          if (activity.status) setCurrentStatusDisplay({ status: activity.status, label: activity.statusLabel ?? activity.status, color: activity.statusColor ?? "#94a3b8" });
           const ws: PersistedWorkspace[] = (activity.implementationWorkspaces ?? []).map((w: any) => ({ departmentId: w.departmentId, subDepartmentId: w.subDepartment?.id ?? null, name: w.department.name, companyName: w.department.company?.name ?? null, inactive: !w.department.isActive }));
           setPersistedWorkspaces(ws);
           setImplementedBy(ws.map((w) => w.departmentId));
@@ -203,7 +247,9 @@ export function ActivityEditClient({ id }: Props) {
           setTaskTypeId(activity.taskTypeId ?? "");
           setTaskSubTypeId(activity.taskSubTypeId ?? "");
           setExpectedDays(typeof activity.expectedDays === "number" ? activity.expectedDays : null);
-          setExpectedDaysText(typeof activity.expectedDays === "number" ? String(activity.expectedDays) : "");
+          setExpectedDaysOverridden(!!activity.expectedDaysOverridden);
+          setExpectedDaysManualText(activity.expectedDaysOverridden ? (typeof activity.expectedDays === "number" ? String(activity.expectedDays) : "") : null);
+          setLoadedExpectedDates({ start: activity.expectedStartDate ? activity.expectedStartDate.substring(0, 10) : "", finish: activity.expectedFinishDate ? activity.expectedFinishDate.substring(0, 10) : "" });
           setActualDays(typeof activity.actualDays === "number" ? activity.actualDays : null);
           setEstimatedCost(activity.estimatedCost !== null && activity.estimatedCost !== undefined ? Number(activity.estimatedCost) : null);
           setActualCost(activity.actualCost !== null && activity.actualCost !== undefined ? Number(activity.actualCost) : null);
@@ -302,8 +348,16 @@ export function ActivityEditClient({ id }: Props) {
     // operations here. The Activity itself is NOT auto-saved; the user
     // still presses "Save Changes" normally, and if that later fails the
     // newly-created Project is left exactly as-is (never deleted).
-    setProjects((prev) => (prev.some((p) => p.id === project.id) ? prev : [...prev, { id: project.id, title: project.title, projectRequestId: null }]));
+    setProjects((prev) => (prev.some((p) => p.id === project.id) ? prev : [...prev, { id: project.id, title: project.title, projectRequestId: null, departmentId: activityDepartmentId, department: persistedDepartment }]));
     setPendingProjectSelection(project.id);
+    // Its "Implemented by" Workspaces (this Activity's options) — from the server.
+    fetch(`/api/projects/${project.id}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((pp) => {
+        if (!pp?.id) return;
+        setProjects((prev) => prev.map((x) => (x.id === pp.id ? { ...x, departmentId: pp.departmentId ?? x.departmentId, department: pp.department ?? x.department, implementationWorkspaces: pp.implementationWorkspaces ?? [] } : x)));
+      })
+      .catch(() => {});
   };
 
   const toggleUser = (userId: string) => {
@@ -319,6 +373,35 @@ export function ActivityEditClient({ id }: Props) {
   // independently re-derives/enforces the identical rule server-side for
   // that relink case.
   const selectedProject = projects.find((p) => p.id === projectId);
+  // "Department Belongs to": a standalone Activity's own (editable) choice;
+  // under a Project, the Project's department (inherited, shown fixed).
+  // Every active Department (same as the Project forms) plus the current one
+  // (kept displayable even if since deactivated).
+  const belongsToOptions = [
+    ...(persistedDepartment && !belongsToDepartments.some((o) => o.id === persistedDepartment.id) ? [{ id: persistedDepartment.id, name: persistedDepartment.name }] : []),
+    ...belongsToDepartments,
+  ];
+  const belongsToChanged = !projectId && !!belongsToId && belongsToId !== (activityDepartmentId ?? "");
+  // Department-dependent data reloaded after a Belongs-to change (the
+  // initial load above already fetched the persisted department's).
+  useEffect(() => {
+    if (!belongsToChanged) return;
+    setSubDepartmentId("");
+    let cancelled = false;
+    Promise.all([
+      fetch(`/api/departments/${belongsToId}/sub-departments`).then((r) => (r.ok ? r.json() : [])).catch(() => []),
+      fetch(`/api/departments/${belongsToId}/activity-statuses`).then((r) => (r.ok ? r.json() : [])).catch(() => []),
+    ]).then(([sd, st]) => {
+      if (cancelled) return;
+      setSubDepartments(Array.isArray(sd) ? sd : []);
+      const enabled: StatusOption[] = Array.isArray(st) ? st.map((row: any) => ({ status: row.status, label: row.label, color: row.color })) : [];
+      setStatusOptions(!currentStatusDisplay || enabled.some((o) => o.status === currentStatusDisplay.status) ? enabled : [...enabled, currentStatusDisplay]);
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [belongsToId, belongsToChanged]);
   // "Implemented by" options: the (selected) Project's own implementation
   // Workspaces; a standalone Activity: Workspaces where the user may create
   // Activities, plus its current ones (an inactive one stays listed).
@@ -368,12 +451,22 @@ export function ActivityEditClient({ id }: Props) {
       toast.error("Expected Finish cannot be before Expected Start.");
       return;
     }
-    const expectedDaysEdited = isRequestOrigin && expectedDaysText.trim() !== (expectedDays !== null ? String(expectedDays) : "");
-    const expectedDaysParsed = parseDurationOverride(expectedDaysText);
-    if (expectedDaysEdited && (!expectedDaysText.trim() || !expectedDaysParsed.ok)) {
+    const expectedDaysParsed = parseDurationOverride(expectedDaysManualText);
+    if (expectedDaysManualText !== null && (!expectedDaysManualText.trim() || !expectedDaysParsed.ok)) {
       toast.error("Expected Days must be a whole, non-negative number of days.");
       return;
     }
+    // Manual value set/changed -> send it; manual -> automatic -> send null
+    // (reset); otherwise omit (an automatic value follows date changes
+    // server-side, a manual one stays as stored).
+    const expectedDaysOverridePayload =
+      expectedDaysManualText !== null
+        ? !expectedDaysOverridden || expectedDaysParsed.ok && expectedDaysParsed.value !== expectedDays
+          ? { expectedDaysOverride: expectedDaysParsed.ok ? expectedDaysParsed.value : null }
+          : {}
+        : expectedDaysOverridden
+        ? { expectedDaysOverride: null }
+        : {};
     if (taskSubTypeNeedsManualCost) {
       const parsed = Number(manualEstimatedCost);
       if (!manualEstimatedCost.trim() || !Number.isFinite(parsed) || parsed < 0) {
@@ -398,6 +491,8 @@ export function ActivityEditClient({ id }: Props) {
           // activity's existing project untouched instead of making it
           // Standalone.
           projectId: projectId || null,
+          // "Department Belongs to" — only for a standalone Activity, only when changed.
+          ...(belongsToChanged ? { departmentId: belongsToId } : {}),
           status,
           priority,
           assignedUserIds: selectedUserIds,
@@ -406,6 +501,15 @@ export function ActivityEditClient({ id }: Props) {
           // progress is not sent — it's derived server-side from status
           // (per-department configurable, never manually editable).
           isMilestone,
+          isExtraRequirement,
+          isDayToDayTask,
+          // Expected Start/Finish — every Activity; explicit null when cleared.
+          // The server recalculates Expected Days only when a date actually
+          // changes (and never for a request-origin Activity's manual value).
+          expectedStartDate: expectedStartDate || null,
+          expectedFinishDate: expectedFinishDate || null,
+          // Expected Days — every Activity (see expectedDaysOverridePayload).
+          ...expectedDaysOverridePayload,
           subDepartmentId: subDepartmentId || null,
           // Task Type (NEW) — required on this route's own schema whenever
           // the key is present at all, so only ever sent when there's a
@@ -424,10 +528,8 @@ export function ActivityEditClient({ id }: Props) {
           // so a relink that fills in the metadata in the same request
           // works; otherwise omitted entirely so a normal/manual Project's
           // Activity edit never even mentions these keys.
-          ...(isRequestOrigin || expectedStartDate || expectedFinishDate || ownerId || taskSubTypeId
+          ...(isRequestOrigin || ownerId || taskSubTypeId
             ? {
-                expectedStartDate: expectedStartDate || null,
-                expectedFinishDate: expectedFinishDate || null,
                 ownerId: ownerId || null,
                 taskSubTypeId: taskSubTypeId || null,
                 // Only meaningful when the selected Task Sub Type has no
@@ -437,10 +539,6 @@ export function ActivityEditClient({ id }: Props) {
                 // convention as taskSubTypeId above; the server's own
                 // re-snapshot is idempotent when the value hasn't moved.
                 ...(taskSubTypeNeedsManualCost ? { manualEstimatedCost: Number(manualEstimatedCost) } : {}),
-                // Explicit manual Expected Days edit only — omitted otherwise,
-                // so the stored estimate is never touched by a save that only
-                // changed dates or other fields.
-                ...(expectedDaysEdited && expectedDaysParsed.ok ? { expectedDaysOverride: expectedDaysParsed.value } : {}),
               }
             : {}),
         }),
@@ -548,8 +646,39 @@ export function ActivityEditClient({ id }: Props) {
                 Column count adapts to whether Sub-Department is actually
                 rendered, so Project never ends up sharing a row with a
                 visually empty trailing cell. */}
+            {/* Same layout/order as the Project forms: "Department Belongs
+                to" (one) then "Implemented by" (one or more) — independent. */}
+            {projectId ? (
+              <div className="space-y-2" data-testid="activity-belongs-to-field">
+                <Label>Department Belongs to</Label>
+                <div className="flex h-9 items-center rounded-md border bg-muted/40 px-3 text-sm" data-testid="activity-belongs-to-fixed">
+                  {selectedProject?.department?.name ?? (selectedProject?.departmentId === activityDepartmentId ? persistedDepartment?.name : null) ?? "The project's department"}
+                </div>
+                <p className="text-xs text-muted-foreground">The department to which this activity belongs — inherited from the selected project.</p>
+              </div>
+            ) : (
+              <div className="space-y-2" data-testid="activity-belongs-to-field">
+                <Label htmlFor="activity-belongs-to">
+                  Department Belongs to <span className="text-destructive">*</span>
+                </Label>
+                <WorkspaceCombobox
+                  id="activity-belongs-to"
+                  workspaces={belongsToOptions}
+                  value={belongsToId}
+                  onChange={setBelongsToId}
+                  placeholder="Select a department"
+                  searchPlaceholder="Search departments…"
+                  emptyText="No departments available."
+                  noMatchText="No departments match your search."
+                />
+                <p className="text-xs text-muted-foreground">The department to which this activity belongs.</p>
+              </div>
+            )}
+
             <div className="space-y-2" data-testid="activity-implemented-by-field">
-              <Label htmlFor="activity-implemented-by">Implemented by</Label>
+              <Label htmlFor="activity-implemented-by">
+                Implemented by <span className="text-destructive">*</span>
+              </Label>
               <WorkspaceMultiSelect
                 id="activity-implemented-by"
                 options={workspaceOptions}
@@ -566,10 +695,10 @@ export function ActivityEditClient({ id }: Props) {
 
             <div className={`grid grid-cols-1 gap-4 ${subDepartments.length > 0 ? "sm:grid-cols-2" : ""}`}>
               <div className="space-y-2">
-                <Label>Project</Label>
+                <Label htmlFor="activity-project">Project</Label>
                 <div className="flex gap-1.5">
                   <Select value={projectId || ""} onValueChange={setProjectId}>
-                    <SelectTrigger>
+                    <SelectTrigger id="activity-project">
                       <SelectValue placeholder="Standalone" />
                     </SelectTrigger>
                     <SelectContent>
@@ -584,10 +713,12 @@ export function ActivityEditClient({ id }: Props) {
                     variant="outline"
                     size="sm"
                     className="shrink-0 gap-1"
-                    disabled={!activityDepartmentId || !canCreateProjectInDept}
+                    disabled={!activityDepartmentId || !canCreateProjectInDept || belongsToChanged}
                     title={
                       !activityDepartmentId
                         ? "Select a department first."
+                        : belongsToChanged
+                        ? "Save the Department Belongs to change first."
                         : !canCreateProjectInDept
                         ? "You don't have permission to create projects in this department."
                         : undefined
@@ -643,6 +774,43 @@ export function ActivityEditClient({ id }: Props) {
               </Select>
             </div>
 
+            {/* Expected Dates — every Activity (optional on edit). Expected
+                Days below: automatic (recalculated by the server when a date
+                changes) or manual (kept across date changes) — every origin. */}
+            <div className="space-y-4 rounded-lg border p-4 bg-muted/20" data-testid="activity-expected-dates">
+              <div>
+                <h3 className="text-sm font-semibold">Expected Dates</h3>
+                <p className="text-xs text-muted-foreground mt-0.5">Optional planning baseline, shown in the Expected Gantt and Resource Planning views.</p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <Label htmlFor="expected-start">Expected Start</Label>
+                  <DateInput id="expected-start" value={expectedStartDate} onChange={(e) => setExpectedStartDate(e.target.value)} />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="expected-finish">Expected Finish</Label>
+                  <DateInput id="expected-finish" value={expectedFinishDate} onChange={(e) => setExpectedFinishDate(e.target.value)} />
+                </div>
+              </div>
+              {/* Same shared duration field as the Project forms. In
+                  automatic mode it shows the stored value until a date
+                  changes (the server only recalculates on a date change),
+                  then the new working-day calculation. */}
+              <ProjectDurationField
+                id="expected-days"
+                label="Expected Days"
+                calculatedValue={
+                  expectedStartDate === loadedExpectedDates.start && expectedFinishDate === loadedExpectedDates.finish && !expectedDaysOverridden && expectedDays !== null
+                    ? expectedDays
+                    : calculateWorkingDays(expectedStartDate || null, expectedFinishDate || null)
+                }
+                manualText={expectedDaysManualText}
+                onManualTextChange={setExpectedDaysManualText}
+                sourceLabel="Expected Start/Finish"
+                disabled={saving}
+              />
+            </div>
+
             {/* Request-origin-only — only ever shown for an Activity whose
                 (current or newly-selected) project originates from a
                 Project Request. Every field here is OPTIONAL on edit
@@ -656,47 +824,6 @@ export function ActivityEditClient({ id }: Props) {
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div className="space-y-2">
-                    <Label htmlFor="expected-start">Expected Start</Label>
-                    <DateInput id="expected-start" value={expectedStartDate} onChange={(e) => setExpectedStartDate(e.target.value)} />
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="expected-finish">Expected Finish</Label>
-                    <DateInput id="expected-finish" value={expectedFinishDate} onChange={(e) => setExpectedFinishDate(e.target.value)} />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <Label htmlFor="expected-days">Expected Days</Label>
-                      {calculateWorkingDays(expectedStartDate || null, expectedFinishDate || null) !== null && (
-                        <button
-                          type="button"
-                          onClick={() => setExpectedDaysText(String(calculateWorkingDays(expectedStartDate, expectedFinishDate)))}
-                          className="text-xs text-muted-foreground hover:text-foreground"
-                        >
-                          Recalculate from Expected dates
-                        </button>
-                      )}
-                    </div>
-                    <div className="relative">
-                      <Input
-                        id="expected-days"
-                        type="number"
-                        inputMode="numeric"
-                        min={0}
-                        step={1}
-                        value={expectedDaysText}
-                        onChange={(e) => setExpectedDaysText(e.target.value)}
-                        placeholder="Not set"
-                        aria-describedby="expected-days-helper"
-                        className="pr-14"
-                      />
-                      <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-sm text-muted-foreground">days</span>
-                    </div>
-                    <p id="expected-days-helper" className="text-xs text-muted-foreground">Manual estimate used for the Estimated Cost. Changing Expected Start/Finish never changes it.</p>
-                  </div>
                   <div className="space-y-2">
                     <Label htmlFor="actual-days">Actual Days</Label>
                     <Input
@@ -830,16 +957,22 @@ export function ActivityEditClient({ id }: Props) {
             <div className="space-y-2">
               <Label>{isRequestOrigin ? "Related Users" : "Assigned Users"}</Label>
               <p className="text-xs text-muted-foreground">
-                Only users eligible for this workspace are listed.
+                Any active user in the organization can be selected.
               </p>
               <SearchableCheckList
                 id="activity-assigned-users"
                 testId="activity-assigned-users"
-                items={assignableUsers.map((u) => ({ id: u.id, label: u.name ?? u.email, searchText: u.email }))}
+                items={[
+                  ...activeUsers.map((u) => ({ id: u.id, label: u.name ?? u.email, searchText: u.email })),
+                  // Current Related Users no longer active — kept (and removable), never new.
+                  ...persistedRelatedUsers
+                    .filter((p) => !activeUsers.some((u) => u.id === p.id))
+                    .map((u) => ({ id: u.id, label: u.name ?? u.email, searchText: u.email, inactive: true })),
+                ]}
                 selected={selectedUserIds}
                 onToggle={toggleUser}
                 searchPlaceholder="Search users by name or email…"
-                emptyText="No eligible users for this workspace yet."
+                emptyText="No active users found."
                 noMatchText={(q) => `No users match "${q}".`}
               />
             </div>
@@ -859,6 +992,14 @@ export function ActivityEditClient({ id }: Props) {
                 </p>
               </div>
             </div>
+
+            <ActivityClassificationFields
+              isExtraRequirement={isExtraRequirement}
+              isDayToDayTask={isDayToDayTask}
+              onExtraRequirementChange={setIsExtraRequirement}
+              onDayToDayTaskChange={setIsDayToDayTask}
+              disabled={saving}
+            />
 
             {isMilestone ? (
               <div className="space-y-2">
@@ -933,6 +1074,7 @@ export function ActivityEditClient({ id }: Props) {
           open={projectDialogOpen}
           onOpenChange={setProjectDialogOpen}
           departmentId={activityDepartmentId}
+          departmentName={persistedDepartment?.name}
           onCreated={handleProjectCreated}
         />
       )}

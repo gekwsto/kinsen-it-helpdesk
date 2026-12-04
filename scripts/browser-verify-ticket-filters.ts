@@ -14,6 +14,7 @@
  * either is unavailable.
  */
 import { chromium, type Page, type ConsoleMessage } from "playwright";
+import { switchHeaderDepartment, waitForAppShellReady, waitForTicketListReady } from "./browser-readiness";
 import { prisma } from "@/lib/prisma";
 import { createDepartment } from "@/lib/services/department-service";
 
@@ -46,26 +47,17 @@ function attachCapture(page: Page, consoleErrors: string[], failedRequests: stri
       isAborted &&
       (req.url().includes("_rsc=") ||
         (req.url().includes("/api/notifications") && req.method() === "GET") ||
+        // Live Ticket-list EventSource (added after this suite) — the browser aborts it on every full navigation, same as the notifications stream above.
+        (new URL(req.url()).pathname === "/api/tickets/stream" && req.method() === "GET") ||
         (req.url().includes("/_next/static/css/") && req.method() === "GET"));
     if (!isBenign) failedRequests.push(`[requestfailed] ${req.method()} ${req.url()} — ${req.failure()?.errorText}`);
   });
 }
 
 async function switchWorkspace(page: Page, departmentName: string) {
-  const trigger = page.locator("header button", { has: page.locator("text=Workspace") }).first();
-  await trigger.click();
-  await page.waitForSelector('input[placeholder="Search workspaces..."]', { timeout: 5000 });
-  const searchInput = page.locator('input[placeholder="Search workspaces..."]');
-  await searchInput.fill(departmentName);
-  await page.waitForFunction((name) => document.body.innerText.includes(name), departmentName, { timeout: 5000 }).catch(() => {});
-  const activeWorkspaceResponse = page.waitForResponse(
-    (res) => res.url().includes("/api/workspace/active") && res.request().method() === "POST",
-    { timeout: 8000 }
-  );
-  await page.locator(`[role="menuitem"]:has-text("${departmentName}")`).first().click();
-  await activeWorkspaceResponse.catch(() => {});
-  await page.waitForFunction((name) => document.body.innerText.includes(name), departmentName, { timeout: 8000 }).catch(() => {});
-  await page.waitForLoadState("networkidle");
+  // Shared, UI-state-driven switch (see scripts/browser-readiness.ts) — replaces
+  // the old networkidle wait, which never settles (live notifications stream).
+  await switchHeaderDepartment(page, departmentName);
 }
 
 async function readComboboxOptions(page: Page, comboboxIndex: number): Promise<string[]> {
@@ -172,12 +164,12 @@ async function main() {
       page.click('button:has-text("Sign in as Admin")'),
     ]);
     check("Login redirected away from /login", !page.url().includes("/login"));
-    await page.waitForLoadState("networkidle");
+    await waitForAppShellReady(page);
 
     console.log(`\nSwitching to workspace "${deptX.name}" and opening All Tickets...\n`);
     await switchWorkspace(page, deptX.name);
     await page.goto(`${BASE_URL}/tickets?status=all`);
-    await page.waitForLoadState("networkidle");
+    await waitForTicketListReady(page);
     await page.evaluate(() => {
       (window as any).__noReloadMarker = true;
     });
@@ -235,7 +227,7 @@ async function main() {
     console.log("\nInvalid-filter-reset: selecting Workspace X's 'InProgress', then switching to Workspace Y removes it from the URL...\n");
     await switchWorkspace(page, deptX.name);
     await page.goto(`${BASE_URL}/tickets?status=all`);
-    await page.waitForLoadState("networkidle");
+    await waitForTicketListReady(page);
     const statusTrigger = page.locator('button[role="combobox"]').nth(STATUS_INDEX);
     await statusTrigger.click();
     await page.getByRole("option", { name: new RegExp(IN_PROGRESS) }).click();
@@ -252,7 +244,7 @@ async function main() {
     console.log("\nInvalid-filter-reset: a selection that remains valid (same name in both) is preserved across the switch...\n");
     await switchWorkspace(page, deptX.name);
     await page.goto(`${BASE_URL}/tickets?status=all`);
-    await page.waitForLoadState("networkidle");
+    await waitForTicketListReady(page);
     const statusTrigger2 = page.locator('button[role="combobox"]').nth(STATUS_INDEX);
     await statusTrigger2.click();
     await page.getByRole("option", { name: new RegExp(`^${OPEN}$`) }).click();

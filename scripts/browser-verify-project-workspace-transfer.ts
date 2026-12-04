@@ -137,21 +137,24 @@ async function main() {
     await projectsA.waitForFunction(([t, b]) => Array.from(document.querySelectorAll("tr")).some((tr) => tr.textContent?.includes(t) && tr.textContent?.includes(b)) || document.body.innerText.includes(b), [project.title, deptB.name] as const, { timeout: 30000 }).catch(() => undefined);
     check("Workspace A Project list still lists the Project (A still implements it), refreshed live", (await projectsA.getByText(project.title).count()) > 0 && (await rowA.count()) > 0);
     check("Workspace A Activity list still lists both Activities", (await activitiesA.getByText(a2.title).count()) > 0 && (await activitiesA.getByText(a1.title).count()) > 0);
+    // Each tab holds long-lived SSE streams (notifications + list refresh); close the finished
+    // helper tabs BEFORE opening another one, or a 4th tab exhausts the browser's per-origin
+    // HTTP/1.1 connection pool and its navigation hangs.
+    await Promise.all([projectsA.close(), activitiesA.close()]);
     const projectsB = await context.newPage();
     await projectsB.goto(`${BASE_URL}/projects?departmentId=${deptB.id}`);
     await projectsB.locator("main").waitFor();
     check("Workspace B Project list does NOT list it (B only owns it; it does not implement it)", !(await projectsB.getByText(project.title).first().isVisible({ timeout: 5000 }).catch(() => false)));
     await projectsB.goto(`${BASE_URL}/projects?belongsToDepartmentId=${deptB.id}&departmentId=${deptA.id}`);
-    check("Department (Belongs to) = B filter within Workspace A lists it", await projectsB.getByText(project.title).first().isVisible({ timeout: 60000 }).catch(() => false));
+    // Locator.isVisible() ignores its timeout (returns immediately) — actually wait for the row.
+    check("Department (Belongs to) = B filter within Workspace A lists it", await projectsB.getByText(project.title).first().waitFor({ state: "visible", timeout: 60000 }).then(() => true).catch(() => false));
     await projectsB.goto(`${BASE_URL}/projects/gantt?departmentId=${deptA.id}`);
     await projectsB.getByTestId("timeline-mode-toggle").waitFor({ timeout: 60000 });
     check("Project Gantt (A, implementation) shows the Project and both Activities", (await projectsB.getByRole("link", { name: project.title, exact: true }).count()) > 0 && (await projectsB.getByRole("link", { name: a1.title, exact: true }).count()) > 0 && (await projectsB.getByRole("link", { name: a2.title, exact: true }).count()) > 0);
     const cookie = (await context.cookies(BASE_URL)).find((c) => c.name === "active_department_id");
     check("The user's active Workspace was NOT changed (still A)", cookie?.value === deptA.id);
-    // Each tab holds long-lived SSE streams (notifications + list refresh);
-    // close the helper tabs so they don't exhaust the browser's per-origin
-    // HTTP/1.1 connection pool for the main tab.
-    await Promise.all([projectsA.close(), activitiesA.close(), projectsB.close()]);
+    // Close the last helper tab so it doesn't exhaust the connection pool for the main tab.
+    await projectsB.close();
 
     await page.goto(`${BASE_URL}/projects/${project.id}/edit`);
     await field.waitFor({ timeout: 60000 });
@@ -189,7 +192,23 @@ async function main() {
     await sp.goto(`${BASE_URL}/projects/${extra.id}/edit`);
     const spField = sp.getByTestId("project-workspace-field");
     await spField.waitFor({ timeout: 60000 });
-    check("A user with project.edit but no project.create anywhere else sees 'Department Belongs to' but cannot change it (selector disabled)", await spField.getByRole("combobox").isDisabled());
+    // The selector lists ALL active Departments (option visibility never grants access);
+    // the server still rejects a destination the user holds no project.create in.
+    const spCombo = spField.getByRole("combobox");
+    check("A user with project.edit but no project.create anywhere else sees 'Department Belongs to' listing all active Departments (incl. B)", (await spCombo.innerText()).includes(deptA.name) && !(await spCombo.isDisabled()));
+    await spCombo.click();
+    await sp.getByRole("option", { name: new RegExp(deptB.name) }).click();
+    await sp.getByRole("button", { name: "Save Changes" }).click();
+    const spDialog = sp.getByTestId("workspace-transfer-dialog");
+    await spDialog.waitFor({ state: "visible", timeout: 10000 });
+    const [spPatch] = await Promise.all([
+      sp.waitForResponse((r) => r.url().endsWith(`/api/projects/${extra.id}`) && r.request().method() === "PATCH", { timeout: 30000 }),
+      spDialog.getByRole("button", { name: "Change and save" }).click(),
+    ]);
+    const spBody = await spPatch.json().catch(() => ({}));
+    check("...but choosing B and saving is rejected server-side (403 forbidden_destination) and the Project stays in A",
+      spPatch.status() === 403 && JSON.stringify(spBody).includes("forbidden_destination") && (await prisma.project.findUniqueOrThrow({ where: { id: extra.id } })).departmentId === deptA.id,
+      `${spPatch.status()} ${JSON.stringify(spBody).slice(0, 160)}`);
     await otherContext.close();
   } finally {
     await browser.close();

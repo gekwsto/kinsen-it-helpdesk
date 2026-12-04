@@ -28,7 +28,8 @@ import { shiftActivityDate } from "@/lib/resource-planning-date-math";
 import { calendarDaysBetween, dateOnlyAsLocalDate, shiftDateOnly } from "@/lib/date-only";
 import { shouldKeepLocal, recordConfirmedWrite } from "@/lib/timeline-reconcile";
 import { ACTIVITY_PRIORITY_LABEL } from "@/lib/activity-priority";
-import { STATUS_BAR, STATUS_LABEL, PRIORITY_CLS } from "@/components/gantt/status-colors";
+import { STATUS_LABEL, PRIORITY_CLS } from "@/components/gantt/status-colors";
+import { resolveResourcePlanningClassification } from "@/lib/resource-planning-classification";
 import { buildSchedulingPatch, DEFAULT_TIMELINE_MODE, type TimelineMode } from "@/lib/timeline-mode";
 
 export interface ResourceRow extends ResourcePlanningResource {
@@ -50,9 +51,11 @@ interface ResourceTimelineProps {
 
 // Drag mechanics below are standalone (this component groups by agent, not
 // by project/activity, so it doesn't share Gantt's GanttGroup/GanttItem
-// shape) — but the status/priority color maps ARE the shared
-// components/gantt/status-colors.ts ones, so the two views can never drift
-// out of visual sync.
+// shape). Bar BACKGROUNDS are Resource-Planning-specific: classification only
+// (lib/resource-planning-classification.ts — Day-to-Day Task / Extra
+// Requirement / Originally Planned), never status. The tooltip's status
+// label and priority pill still use the shared
+// components/gantt/status-colors.ts maps.
 //
 // Day-column width is NOT a fixed constant — a fixed px-per-day either
 // leaves a large blank strip on wide screens or forces the chart wider than
@@ -725,7 +728,10 @@ export function ResourceTimeline({ resources, events, rangeStart, rangeEnd, view
                       const barKey = `${r.id}:${e.id}`;
                       const lane = laneByEvent.get(barKey) ?? 0;
                       const top = LANE_TOP + lane * (BAR_H + LANE_GAP);
-                      const barColor = e.statusColor ? undefined : (STATUS_BAR[e.status] ?? "bg-slate-400");
+                      // Background = classification ONLY (one shared resolver, both
+                      // timeline modes) — never status/priority/overdue/project.
+                      // Status stays in the tooltip below.
+                      const classification = resolveResourcePlanningClassification(e);
                       // A clipped edge gets its rounding removed — a rounded
                       // corner sitting exactly at the grid boundary reads as
                       // "this is where the event ends," which is wrong when
@@ -746,15 +752,12 @@ export function ResourceTimeline({ resources, events, rangeStart, rangeEnd, view
 
                       const barInner = (
                         <div
-                          className={cn(
-                            "relative w-full h-full overflow-hidden transition-opacity",
-                            cornerClass,
-                            barColor,
-                            e.status === "CANCELLED" && "opacity-40"
-                          )}
-                          style={e.statusColor ? { backgroundColor: e.statusColor } : undefined}
+                          className={cn("relative w-full h-full overflow-hidden", cornerClass)}
+                          style={{ backgroundColor: classification.color, color: classification.textColor }}
+                          data-testid="rp-activity-bar"
+                          data-classification={classification.key}
                         >
-                          <span className="absolute inset-0 flex items-center px-2 text-[11px] font-medium text-white truncate pointer-events-none">
+                          <span className="absolute inset-0 flex items-center px-2 text-[11px] font-medium truncate pointer-events-none">
                             {e.projectTitle ? `${e.projectTitle} — ${e.title}` : e.title}
                           </span>
                         </div>
@@ -778,7 +781,7 @@ export function ResourceTimeline({ resources, events, rangeStart, rangeEnd, view
                       ) : (
                         <Link
                           href={`/activities/${e.id}`}
-                          className="absolute cursor-pointer hover:opacity-90 transition-opacity"
+                          className="absolute cursor-pointer rounded-md hover:ring-2 hover:ring-foreground/40 hover:ring-offset-1 hover:ring-offset-background"
                           style={{ left, width, top, height: BAR_H }}
                         >
                           {barInner}

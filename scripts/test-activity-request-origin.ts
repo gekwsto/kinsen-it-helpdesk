@@ -295,7 +295,10 @@ async function main() {
     // Working-day transition: a historical (pre-transition, calendar-day)
     // stored expectedDays must NOT be silently rewritten by a full-form
     // re-save that sends the same dates — only a REAL date change recalculates.
-    await prisma.projectActivity.update({ where: { id: forgedDaysActivity.id }, data: { expectedDays: 12 } });
+    // A historical request-origin Activity as migrated: its stored Expected
+    // Days is MANUAL (20261213090000_activity_expected_days_override backfills
+    // expectedDaysOverridden = true for every request-origin Activity).
+    await prisma.projectActivity.update({ where: { id: forgedDaysActivity.id }, data: { expectedDays: 12, expectedDaysOverridden: true } });
     const resaveSameDates = await (await activitiesPATCH(jsonReq({ title: `${TAG} ForgedDays Renamed`, expectedStartDate: "2026-05-05", expectedFinishDate: "2026-05-17" }, "PATCH"), { params: Promise.resolve({ id: forgedDaysActivity.id }) })).json();
     check("11b. Re-saving with the SAME Expected dates keeps the stored historical expectedDays (12) — no silent recalculation", resaveSameDates.expectedDays === 12);
     // Request-origin Expected Days is a MANUAL estimate (same semantics as the
@@ -501,11 +504,15 @@ async function main() {
     check("53. ...and editable (unrelated field) without requiring any of the new fields to be backfilled first", legacyEditRes.status === 200);
     check("54. ...a legacy REQUEST-ORIGIN Activity (legacyActivity, completed above) transitioned status successfully too", legacyCompleteRes.status === 200);
 
-    // Manual (non-request-origin) Activities keep the previous behaviour.
+    // Manual (non-request-origin) Activities: automatic by default; Expected
+    // Days is now manually editable for EVERY Activity origin.
     const manualDated = await (await activitiesPATCH(jsonReq({ expectedStartDate: "2026-05-05", expectedFinishDate: "2026-05-12" }, "PATCH"), { params: Promise.resolve({ id: legacyManual.id }) })).json();
     check("55. Manual-project Activity: Expected dates still derive Expected Days (Tue 05-05 -> Tue 05-12 = 5)", manualDated.expectedDays === 5);
     const manualOverride = await activitiesPATCH(jsonReq({ expectedDaysOverride: 3 }, "PATCH"), { params: Promise.resolve({ id: legacyManual.id }) });
-    check("55. ...and Expected Days is NOT manually editable there (400 expected_days_not_editable)", manualOverride.status === 400 && (await manualOverride.json()).code === "expected_days_not_editable");
+    const manualOverrideBody = await manualOverride.json();
+    check("55. ...and Expected Days IS manually editable there too (200, 3, marked manual)", manualOverride.status === 200 && manualOverrideBody.expectedDays === 3 && manualOverrideBody.expectedDaysOverridden === true);
+    const manualAfterDates = await (await activitiesPATCH(jsonReq({ expectedFinishDate: "2026-05-19" }, "PATCH"), { params: Promise.resolve({ id: legacyManual.id }) })).json();
+    check("55. ...and the manual value survives a later Expected date change (still 3)", manualAfterDates.expectedDays === 3);
 
     // ══════════════════════ 60. Gantt date contract ══════════════════════
     // Updated for the approved Actual / Expected timeline modes: Actual mode

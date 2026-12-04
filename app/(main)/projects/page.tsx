@@ -1,8 +1,8 @@
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { getAccessibleDepartmentSummaries, getNavVisibilityFlags } from "@/lib/services/department-scope-service";
+import { getCreatableDepartmentOptions, getNavVisibilityFlags } from "@/lib/services/department-scope-service";
 import { getActiveWorkspace } from "@/lib/services/workspace-service";
-import { NoWorkspaceState, ChooseWorkspaceState } from "@/components/workspace/workspace-gate";
+import { NoWorkspaceState } from "@/components/workspace/workspace-gate";
 import { ViewToggle } from "@/components/ui/view-toggle";
 import { ProjectList } from "@/components/projects/project-list";
 import { ProjectFilters } from "@/components/projects/project-filters";
@@ -74,20 +74,20 @@ export default async function ProjectsPage({
   // the exact in-page counterpart of the sidebar's "New Project" bug.
   const canCreate = projectsNavFlags.canCreateProjects;
 
+  // The header's active department is used ONLY for the "no department
+  // access at all" state — it never scopes this list.
   const activeWorkspace = await getActiveWorkspace(session.user.id, session.user.role);
-  if (!activeWorkspace.departmentId && !activeWorkspace.isAllSelected) {
-    return activeWorkspace.departments.length === 0 ? (
-      <NoWorkspaceState />
-    ) : (
-      <ChooseWorkspaceState departments={activeWorkspace.departments} />
-    );
+  if (!activeWorkspace.departmentId && !activeWorkspace.isAllSelected && activeWorkspace.departments.length === 0) {
+    return <NoWorkspaceState />;
   }
 
-  // Same resolution order as app/(main)/tickets/page.tsx: an explicit
-  // ?departmentId= wins as an "explicit scoped view," validated against real
-  // permission inside buildProjectListQuery below (never trusted as-is) — a
-  // query param can narrow results, it can never widen access.
-  const effectiveDepartmentId = params.departmentId ?? (activeWorkspace.isAllSelected ? undefined : activeWorkspace.departmentId);
+  // Decoupled from the header's active department: without an explicit
+  // ?departmentId= the list is the union of every Project the user may view
+  // across ALL their authorized departments (buildProjectListWhere). An
+  // explicit ?departmentId= is validated against real permission inside
+  // buildProjectListQuery (never trusted as-is) — it can narrow results,
+  // never widen access. The Excel export resolves it identically.
+  const effectiveDepartmentId = params.departmentId || undefined;
 
   const query = await buildProjectListQuery(session.user.id, session.user.role, effectiveDepartmentId, params);
   if (query.denied) {
@@ -120,7 +120,7 @@ export default async function ProjectsPage({
   // parallel, but NOT inside the array-form $transaction, which requires
   // every element to be a raw PrismaPromise (getAccessibleDepartmentSummaries
   // is a composed service call, not one, and would break at runtime there).
-  const [[projects, totalCount], departments, owners, members, projectStatuses, businessDepartments] = await Promise.all([
+  const [[projects, totalCount], departments, owners, members, projectStatuses] = await Promise.all([
     prisma.$transaction([
       prisma.project.findMany({
         where,
@@ -157,7 +157,11 @@ export default async function ProjectsPage({
       }),
       prisma.project.count({ where }),
     ]),
-    getAccessibleDepartmentSummaries(session.user.id, session.user.role, "project.view"),
+    // Department filter options (both "Department" and "Implemented by"):
+    // only the departments where the user holds project.view through an
+    // ACTIVE membership (every active department for Administrator/
+    // Director), with Company names to disambiguate same-named ones.
+    getCreatableDepartmentOptions(session.user.id, session.user.role, "project.view"),
     // Owner/Member filter-dropdown options — built from the REAL Project.owner/
     // Project.members relations, scoped by the exact same authorized+department
     // `scope` the main list query above uses as its own base condition (never a
@@ -168,8 +172,6 @@ export default async function ProjectsPage({
     getProjectOwnerOptions(scope),
     getProjectMemberOptions(scope),
     listProjectStatusDefinitions(),
-    // "Department" (Belongs to) filter options — any active Department may own a Project (approved); the filter only narrows authorized rows.
-    prisma.department.findMany({ where: { isActive: true }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
   ]);
 
   const pagination = computePagination(totalCount, requestedPage, pageSize);
@@ -249,7 +251,7 @@ export default async function ProjectsPage({
         </div>
       </div>
 
-      <ProjectFilters options={{ departments, businessDepartments, owners, members, statuses: projectStatuses }} />
+      <ProjectFilters options={{ departments, owners, members, statuses: projectStatuses }} />
 
       {projects.length === 0 ? (
         <div className="text-center py-20">

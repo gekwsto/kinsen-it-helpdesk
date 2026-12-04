@@ -39,14 +39,14 @@ function attachCapture(page: Page, consoleErrors: string[]) {
 }
 
 async function switchWorkspace(page: Page, departmentName: string) {
-  const trigger = page.locator("header button", { has: page.locator("text=Workspace") }).first();
+  const trigger = page.locator("header button", { has: page.locator("text=Department") }).first();
   await trigger.click();
-  await page.waitForSelector('input[placeholder="Search workspaces..."]', { timeout: 5000 });
+  await page.waitForSelector('input[placeholder="Search departments..."]', { timeout: 5000 });
   // "All Workspaces" is a fixed/pinned entry above the search-filtered
   // department list — typing it into the search box filters it OUT rather
   // than finding it, so it's selected directly, unfiltered.
-  if (departmentName !== "All Workspaces") {
-    await page.fill('input[placeholder="Search workspaces..."]', departmentName);
+  if (departmentName !== "All Departments") {
+    await page.fill('input[placeholder="Search departments..."]', departmentName);
     await page.waitForFunction((name) => document.body.innerText.includes(name), departmentName, { timeout: 5000 }).catch(() => {});
   }
   // .catch() chained IMMEDIATELY at creation (same synchronous tick) —
@@ -138,7 +138,7 @@ async function main() {
     check("Login redirected away from /login", !page.url().includes("/login"));
 
     console.log("\n=== A. /tickets (All Tickets, All Workspaces) ===\n");
-    await switchWorkspace(page, "All Workspaces");
+    await switchWorkspace(page, "All Departments");
     await checkColumnOrderAndValues(page, `${BASE_URL}/tickets?status=all`, "All Tickets", {
       [TITLE_OPEN_X]: deptX.name,
       [TITLE_CLOSED_X]: deptX.name,

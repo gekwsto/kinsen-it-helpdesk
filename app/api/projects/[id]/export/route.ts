@@ -120,6 +120,8 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
       actualDays: a.actualDays,
       progress: a.progress,
       isCompleted: a.isCompleted,
+      isExtraRequirement: a.isExtraRequirement,
+      isDayToDayTask: a.isDayToDayTask,
       createdAt: a.createdAt,
     })),
   };

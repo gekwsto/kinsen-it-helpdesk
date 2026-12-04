@@ -2,7 +2,7 @@
 
 import { SearchableCheckList } from "@/components/shared/searchable-check-list";
 import { DateInput } from "@/components/ui/date-input";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { calculateWorkingDays } from "@/lib/date-only";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
@@ -12,6 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { WorkspaceMultiSelect } from "@/components/projects/workspace-multi-select";
+import { WorkspaceCombobox } from "@/components/projects/workspace-combobox";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Select,
@@ -26,6 +27,8 @@ import { ProjectCreateDialog } from "@/components/projects/project-create-dialog
 import { useCreateWithAttachments } from "@/hooks/use-create-with-attachments";
 import { PendingAttachmentsField } from "@/components/attachments/pending-attachments-field";
 import { PostCreateUploadPanel } from "@/components/attachments/post-create-upload-panel";
+import { ActivityClassificationFields } from "@/components/activities/activity-classification-fields";
+import { ProjectDurationField, parseDurationOverride } from "@/components/projects/project-duration-field";
 
 // projectRequestId is the canonical, server-resolved provenance signal —
 // present on every /api/projects row already (a plain scalar column, never
@@ -36,6 +39,9 @@ interface Project {
   title: string;
   projectRequestId: string | null;
   endDate?: string | null;
+  /** The Project's "Department Belongs to" — a Project Activity INHERITS it (POST /api/activities enforces). */
+  departmentId?: string | null;
+  department?: { id: string; name: string } | null;
   /** "Implemented by" of the Project — an Activity's Workspaces must be a subset. */
   implementationWorkspaces?: { departmentId: string; department: { id: string; name: string; isActive: boolean; company?: { name: string } | null } }[];
 }
@@ -83,36 +89,32 @@ interface ActivityNewFormProps {
    */
   implementationOptions?: { id: string; name: string; companyName?: string | null }[];
   /**
-   * Standalone mode only — whether the current user holds `project.create`
-   * in `departmentId` (computed server-side by the page, same canActOnEntity
-   * gate POST /api/projects itself enforces). Governs whether "+ New
-   * Project" is offered at all; unused in inline mode (see the doc comment
-   * on the "+ New Project" button below for why inline doesn't get one).
+   * Standalone mode only — "Department Belongs to" options: the departments
+   * where the user may create Activities (server-resolved, the same set POST
+   * /api/activities' resolveDepartmentForCreate accepts), with Company names
+   * for same-named departments. Same WorkspaceCombobox as New Project.
    */
-  canCreateProject?: boolean;
+  belongsToOptions?: { id: string; name: string; companyName?: string | null }[];
+  /** Standalone mode only — initial "Department Belongs to", resolved by the page exactly like New Project's preselection. */
+  defaultDepartmentId?: string;
   /**
-   * Standalone mode only — whether the current user holds effective
-   * project.edit (global grant OR `departmentId`'s own grant, via
-   * hasEffectiveEntityPermission — see app/(main)/activities/new/page.tsx)
-   * for the SAME department the nested "+ New Project" dialog creates into.
-   * project.create never implies project.edit; this governs whether THAT
-   * dialog's own Attachments section is offered — completely independent
-   * of `canUploadAttachments` below, which is this Activity's own. Unused
-   * in inline mode (the nested dialog is never rendered there at all).
+   * Standalone mode only — server-computed capability sets per department
+   * (the form only checks membership; POST routes re-check):
+   *  - editableDepartmentIds: effective activity.edit -> this Activity's
+   *    Attachments (an upload is authorized by activity.edit in the business
+   *    Department OR any implementation Workspace);
+   *  - projectCreateDepartmentIds: project.create -> "+ New Project" (the
+   *    nested dialog creates into this Activity's Department Belongs to);
+   *  - projectEditDepartmentIds: project.edit -> that dialog's Attachments.
    */
-  canUploadProjectAttachments?: boolean | null;
+  editableDepartmentIds?: string[];
+  projectCreateDepartmentIds?: string[];
+  projectEditDepartmentIds?: string[];
   /**
-   * Whether the current user holds effective activity.edit (global grant OR
-   * `departmentId`'s own grant — the hasEffectiveEntityPermission union,
-   * computed server-side by the caller: app/(main)/activities/new/page.tsx
-   * for standalone, ticket-form.tsx/ticket-actions.tsx for inline) for this
-   * form's fixed department. activity.create never implies activity.edit —
-   * they're independently grantable, same as project.create/project.edit.
-   * Governs whether the Attachments section is offered at all, in BOTH
-   * modes (Activity's department is always fixed, never a Select, so one
-   * capability value covers standalone and inline alike). POST
-   * /api/activities/[id]/attachments still independently re-checks this
-   * regardless of what the client renders.
+   * Inline mode only — whether the current user holds effective activity.edit
+   * for the fixed `departmentId` (computed by the caller:
+   * ticket-form.tsx/ticket-actions.tsx). Governs the Attachments section;
+   * POST /api/activities/[id]/attachments re-checks regardless.
    */
   canUploadAttachments?: boolean | null;
   /**
@@ -128,7 +130,11 @@ interface ActivityNewFormProps {
   onCancel?: () => void;
 }
 
-export function ActivityNewForm({ departmentId, mode = "standalone", preselectedProjectId, implementationOptions = [], canCreateProject = false, canUploadProjectAttachments = null, canUploadAttachments = null, onLockChange, onCreated, onCancel }: ActivityNewFormProps) {
+export function ActivityNewForm({ departmentId, mode = "standalone", preselectedProjectId, implementationOptions = [], belongsToOptions = [], defaultDepartmentId, editableDepartmentIds = [], projectCreateDepartmentIds = [], projectEditDepartmentIds = [], canUploadAttachments = null, onLockChange, onCreated, onCancel }: ActivityNewFormProps) {
+  // "Department Belongs to" — standalone, no Project selected. Independent of
+  // "Implemented by" (neither is ever derived from the other), same as Projects.
+  const [belongsToId, setBelongsToId] = useState<string>(defaultDepartmentId ?? "");
+  const [belongsToError, setBelongsToError] = useState<string | null>(null);
   // "Implemented by" — explicit, starts EMPTY (never copied from the
   // business Department or from all of the Project's Workspaces).
   const [implementedBy, setImplementedBy] = useState<string[]>([]);
@@ -158,7 +164,18 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [inline, attachments.createdEntity, attachments.entries.length]);
   const [projects, setProjects] = useState<Project[]>([]);
+  // Owner options — eligible in the selected implementation Workspaces (unchanged rule).
   const [assignableUsers, setAssignableUsers] = useState<AssignableUser[]>([]);
+  // Related Users options — every ACTIVE user across the organization
+  // (GET /api/users: active users only; no Company/Department/membership
+  // filter). POST /api/activities re-checks (areActiveRelatedUsers).
+  const [relatedUserOptions, setRelatedUserOptions] = useState<AssignableUser[]>([]);
+  useEffect(() => {
+    fetch("/api/users")
+      .then((r) => (r.ok ? r.json() : []))
+      .then((u) => setRelatedUserOptions(Array.isArray(u) ? u : []))
+      .catch(() => setRelatedUserOptions([]));
+  }, []);
 
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -181,11 +198,18 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
   const [statusOptions, setStatusOptions] = useState<StatusOption[]>([]);
   const [projectDialogOpen, setProjectDialogOpen] = useState(false);
 
-  // Request-origin-only — only ever shown/required when the SELECTED
-  // Project itself originates from a Project Request (see `isRequestOrigin`
-  // below, derived from projectId + `projects`, never a flag of its own).
+  // Expected Start/Finish — available to EVERY Activity; REQUIRED only when
+  // the SELECTED Project originates from a Project Request (see
+  // `isRequestOrigin` below, derived from projectId + `projects`).
   const [expectedStartDate, setExpectedStartDate] = useState("");
   const [expectedFinishDate, setExpectedFinishDate] = useState("");
+  // Expected Days: null = automatic (working days from the Expected dates);
+  // a string = manual override text (sent as expectedDaysOverride).
+  const [expectedDaysManualText, setExpectedDaysManualText] = useState<string | null>(null);
+  // Classification — independent, optional, unchecked by default.
+  const [isExtraRequirement, setIsExtraRequirement] = useState(false);
+  const [isDayToDayTask, setIsDayToDayTask] = useState(false);
+  // Request-origin-only — only ever shown/required for a request-origin Project.
   const [ownerId, setOwnerId] = useState("");
   // Task Type (NEW, required for every Activity — not just request-origin).
   const [taskTypeId, setTaskTypeId] = useState("");
@@ -203,31 +227,54 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
   // selection can never silently apply to a newly-selected one.
   const [manualEstimatedCost, setManualEstimatedCost] = useState("");
 
+  // The Activity's business Department ("Department Belongs to"):
+  //  - inline (Ticket flow): fixed to the caller's department, unchanged;
+  //  - standalone: the explicit Belongs-to selection (preselected from the
+  //    ?projectId= Project's own department). The Project list below only
+  //    offers Projects that belong to it, so a selected Project's department
+  //    always equals it — the inheritance rule POST /api/activities enforces.
+  const effectiveDepartmentId: string | null = inline ? departmentId : belongsToId || null;
+
+  // Reference data (department-independent).
   useEffect(() => {
-    const assignableUrl = `/api/users?assignableFor=activity${departmentId ? `&departmentId=${departmentId}` : ""}`;
-    // Inline mode (and standalone WITH a preselected Project — e.g. arriving
-    // from a Project's own "Add Activity" button) scopes the Project picker
-    // to the SAME department the activity itself will be created in — a
-    // cross-department project would just be rejected by POST
-    // /api/activities anyway (see its own "different department" check),
-    // this only avoids offering it in the first place. Scoping is also what
-    // GUARANTEES the preselected project is actually present in the fetched
-    // list: an unscoped `limit=100` fetch has no ordering guarantee that
-    // includes any specific project, which would silently defeat the
-    // preselection effect below (`projects.some(...)` would never find it).
-    // Plain standalone /activities/new (no preselection at all) keeps its
-    // existing, unscoped project list unchanged — unrelated to this fix.
-    const projectsUrl = (inline || preselectedProjectId) && departmentId ? `/api/projects?departmentId=${departmentId}&limit=100` : "/api/projects?limit=100";
     Promise.all([
-      fetch(projectsUrl).then((r) => r.json()),
-      fetch(assignableUrl).then((r) => (r.ok ? r.json() : [])),
-      departmentId ? fetch(`/api/departments/${departmentId}/sub-departments`).then((r) => (r.ok ? r.json() : [])) : Promise.resolve([]),
-      departmentId ? fetch(`/api/departments/${departmentId}/activity-statuses`).then((r) => (r.ok ? r.json() : [])) : Promise.resolve([]),
       fetch("/api/task-types").then((r) => (r.ok ? r.json() : [])),
       fetch("/api/task-sub-types").then((r) => (r.ok ? r.json() : [])),
     ])
-      .then(([p, u, sd, statuses, taskTypeOptions, taskSubTypeOptions]) => {
-        const list: Project[] = Array.isArray(p?.projects) ? p.projects : [];
+      .then(([taskTypeOptions, taskSubTypeOptions]) => {
+        setTaskTypes(Array.isArray(taskTypeOptions) ? taskTypeOptions : []);
+        setTaskSubTypes(Array.isArray(taskSubTypeOptions) ? taskSubTypeOptions : []);
+      })
+      .catch(() => {});
+  }, []);
+
+  // Project options — scoped to the department the Activity will be created
+  // in (a cross-department Project would just be rejected by POST
+  // /api/activities). Inline: the Ticket's department, unchanged. Standalone:
+  // only Projects whose "Department Belongs to" IS the selected department
+  // (the ?departmentId= list also returns Projects merely implemented by
+  // it); nothing until a department is selected. Scoping also GUARANTEES a
+  // preselected Project is present (an unscoped `limit=100` list has no
+  // ordering guarantee). A department change drops a Project that no longer
+  // matches — never sent with a mismatching department.
+  const projectsRef = useRef<Project[]>([]);
+  projectsRef.current = projects;
+  const projectScopeId = inline ? departmentId : effectiveDepartmentId;
+  useEffect(() => {
+    if (!inline) {
+      setProjectId((prev) => (prev && projectsRef.current.find((p) => p.id === prev)?.departmentId === projectScopeId ? prev : ""));
+    }
+    if (!projectScopeId) {
+      setProjects([]);
+      return;
+    }
+    let cancelled = false;
+    fetch(`/api/projects?departmentId=${projectScopeId}&limit=100`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((p) => {
+        if (cancelled) return;
+        const all: Project[] = Array.isArray(p?.projects) ? p.projects : [];
+        const list = inline ? all : all.filter((x) => x.departmentId === projectScopeId);
         setProjects(list);
         // Multi-Workspace: an explicit ?departmentId= list means "implemented
         // by" that Department, so a preselected Project whose business
@@ -237,26 +284,18 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
           fetch(`/api/projects/${preselectedProjectId}`)
             .then((r) => (r.ok ? r.json() : null))
             .then((pp) => {
-              if (!pp?.id) return;
-              setProjects((prev) => (prev.some((x) => x.id === pp.id) ? prev : [...prev, { id: pp.id, title: pp.title, projectRequestId: pp.projectRequestId ?? null, implementationWorkspaces: pp.implementationWorkspaces ?? [] }]));
+              if (cancelled || !pp?.id || (!inline && pp.departmentId !== projectScopeId)) return;
+              setProjects((prev) => (prev.some((x) => x.id === pp.id) ? prev : [...prev, { id: pp.id, title: pp.title, projectRequestId: pp.projectRequestId ?? null, departmentId: pp.departmentId ?? null, department: pp.department ?? null, implementationWorkspaces: pp.implementationWorkspaces ?? [] }]));
             })
             .catch(() => {});
         }
-        void u; // assignees come from the selected implementation Workspaces (see below)
-        setSubDepartments(Array.isArray(sd) ? sd : []);
-        setTaskTypes(Array.isArray(taskTypeOptions) ? taskTypeOptions : []);
-        setTaskSubTypes(Array.isArray(taskSubTypeOptions) ? taskSubTypeOptions : []);
-        const options: StatusOption[] = Array.isArray(statuses) ? statuses.map((row: any) => ({ status: row.status, label: row.label, color: row.color })) : [];
-        setStatusOptions(options);
-        // Default to the department's own lowest-sortOrder enabled status
-        // (e.g. its own "To Do" equivalent) instead of the raw enum's TODO —
-        // a department that renamed/reordered its statuses gets the right
-        // default, not a fixed guess.
-        if (options.length > 0) setStatus(options[0].status);
       })
       .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [departmentId, inline, preselectedProjectId]);
+  }, [projectScopeId, inline, preselectedProjectId]);
 
   // Applies the preselected Project only once it's confirmed present in
   // `projects` — see the `projectId` state's own doc comment above for why
@@ -287,9 +326,21 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
   const handleProjectCreated = (project: { id: string; title: string }) => {
     // Always a manual creation (the nested "+ New Project" dialog has no
     // request-origin path of its own) — projectRequestId is genuinely null
-    // here, never a placeholder.
-    setProjects((prev) => (prev.some((p) => p.id === project.id) ? prev : [...prev, { id: project.id, title: project.title, projectRequestId: null }]));
+    // here, never a placeholder. Created INTO this Activity's Department
+    // Belongs to (the dialog's fixed department).
+    const createdIn = effectiveDepartmentId;
+    const createdInName = belongsToOptions.find((d) => d.id === createdIn)?.name ?? "";
+    setProjects((prev) => (prev.some((p) => p.id === project.id) ? prev : [...prev, { id: project.id, title: project.title, projectRequestId: null, departmentId: createdIn, department: createdIn ? { id: createdIn, name: createdInName } : null }]));
     setPendingProjectSelection(project.id);
+    // Its "Implemented by" Workspaces (the Activity's options) — loaded from
+    // the server rather than guessed from the dialog's form state.
+    fetch(`/api/projects/${project.id}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((pp) => {
+        if (!pp?.id) return;
+        setProjects((prev) => prev.map((x) => (x.id === pp.id ? { ...x, departmentId: pp.departmentId ?? x.departmentId, department: pp.department ?? x.department, implementationWorkspaces: pp.implementationWorkspaces ?? [] } : x)));
+      })
+      .catch(() => {});
   };
 
   const toggleUser = (userId: string) => {
@@ -305,6 +356,37 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
   // Project row itself; this only drives which fields the UI shows/
   // requires client-side.
   const selectedProject = projects.find((p) => p.id === projectId);
+  // Inline only — the fixed department's display name.
+  const effectiveDepartmentName = inline ? [...belongsToOptions, ...(fetchedImplementationOptions ?? [])].find((d) => d.id === departmentId)?.name ?? null : null;
+
+  // Department-dependent form data (Sub-Departments, the department's own
+  // Activity statuses) — reloaded whenever the effective department changes.
+  useEffect(() => {
+    setSubDepartmentId("");
+    if (!effectiveDepartmentId) {
+      setSubDepartments([]);
+      setStatusOptions([]);
+      return;
+    }
+    let cancelled = false;
+    Promise.all([
+      fetch(`/api/departments/${effectiveDepartmentId}/sub-departments`).then((r) => (r.ok ? r.json() : [])).catch(() => []),
+      fetch(`/api/departments/${effectiveDepartmentId}/activity-statuses`).then((r) => (r.ok ? r.json() : [])).catch(() => []),
+    ]).then(([sd, statuses]) => {
+      if (cancelled) return;
+      setSubDepartments(Array.isArray(sd) ? sd : []);
+      const options: StatusOption[] = Array.isArray(statuses) ? statuses.map((row: any) => ({ status: row.status, label: row.label, color: row.color })) : [];
+      setStatusOptions(options);
+      // Default to the department's own lowest-sortOrder enabled status
+      // (e.g. its own "To Do" equivalent) instead of the raw enum's TODO —
+      // a department that renamed/reordered its statuses gets the right
+      // default, not a fixed guess.
+      if (options.length > 0) setStatus(options[0].status);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [effectiveDepartmentId]);
   const workspaceOptions = selectedProject
     ? (selectedProject.implementationWorkspaces ?? []).map((w) => ({ id: w.departmentId, name: w.department.name, companyName: w.department.company?.name ?? null, inactive: !w.department.isActive }))
     : (implementationOptions.length > 0 ? implementationOptions : fetchedImplementationOptions ?? []).map((o) => ({ id: o.id, name: o.name, companyName: (o as { companyName?: string | null }).companyName ?? null }));
@@ -343,6 +425,10 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
   const taskSubTypeNeedsManualCost = !!selectedTaskSubType && selectedTaskSubType.cost === null;
   // Working days, same canonical calculation the server persists (lib/date-only.ts).
   const previewExpectedDays = calculateWorkingDays(expectedStartDate, expectedFinishDate);
+  // The Expected Days this Activity will be created with — the manual value
+  // when overridden (and valid), otherwise the working-day calculation.
+  const expectedDaysParsed = parseDurationOverride(expectedDaysManualText);
+  const finalExpectedDays = expectedDaysManualText !== null ? (expectedDaysParsed.ok ? expectedDaysParsed.value : null) : previewExpectedDays;
   // The effective per-unit cost this Activity would snapshot — the
   // configured cost when one exists, otherwise whatever the user has
   // typed into the manual field so far (parsed defensively; an invalid/
@@ -361,7 +447,20 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
   // creation so the number isn't a total surprise. No resolvable unit
   // cost (configured or manual) means no preview at all — NEVER treated
   // as a 0 cost.
-  const previewEstimatedCost = effectiveUnitCost !== null && previewExpectedDays !== null ? effectiveUnitCost * previewExpectedDays : null;
+  const previewEstimatedCost = effectiveUnitCost !== null && finalExpectedDays !== null ? effectiveUnitCost * finalExpectedDays : null;
+
+  // Attachments: inline uses the caller's value. Standalone: activity.edit in
+  // the business Department OR any selected implementation Workspace (the
+  // canEditActivity rule the attachments route re-checks); `null` (neutral,
+  // not a denial) until any department is selected.
+  const attachmentScope = [effectiveDepartmentId, ...implementedBy].filter((id): id is string => !!id);
+  const canUploadActivityAttachments: boolean | null = inline
+    ? canUploadAttachments
+    : attachmentScope.length === 0
+    ? null
+    : attachmentScope.some((id) => editableDepartmentIds.includes(id));
+  const canCreateProject = !!effectiveDepartmentId && projectCreateDepartmentIds.includes(effectiveDepartmentId);
+  const canUploadProjectAttachments = !!effectiveDepartmentId && projectEditDepartmentIds.includes(effectiveDepartmentId);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -372,6 +471,10 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
     if (inline && !departmentId) {
       toast.error("No department resolved for this activity.");
       return;
+    }
+    if (!effectiveDepartmentId) {
+      if (!inline) setBelongsToError("Select the department this activity belongs to.");
+      return toast.error("Select the department this activity belongs to.");
     }
     // Task Type is REQUIRED for every Activity, manual or request-origin
     // alike — client-side UX guard only, POST /api/activities
@@ -385,10 +488,16 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
     // re-derives isRequestOrigin from the Project row itself and enforces
     // the identical requirement; this just avoids a round-trip for the
     // obvious case.
+    // Same rule as the server (finish >= start once both are set) — for every Activity.
+    if (expectedStartDate && expectedFinishDate && new Date(expectedFinishDate) < new Date(expectedStartDate)) {
+      return toast.error("Expected Finish cannot be before Expected Start.");
+    }
+    if (expectedDaysManualText !== null && !expectedDaysParsed.ok) {
+      return toast.error("Expected Days must be a whole, non-negative number of days.");
+    }
     if (isRequestOrigin) {
       if (!expectedStartDate) return toast.error("Expected Start is required for an Activity under a request-origin Project.");
       if (!expectedFinishDate) return toast.error("Expected Finish is required for an Activity under a request-origin Project.");
-      if (new Date(expectedFinishDate) < new Date(expectedStartDate)) return toast.error("Expected Finish cannot be before Expected Start.");
       if (!taskSubTypeId) return toast.error("Select a Task Sub Type.");
       if (taskSubTypeNeedsManualCost) {
         const n = Number(manualEstimatedCost);
@@ -419,19 +528,23 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
             startDate: startDate || undefined,
             dueDate: dueDate || undefined,
             subDepartmentId: subDepartmentId || undefined,
-            // Explicit in BOTH modes — resolves to the identical department
-            // standalone /activities/new already got via the active-workspace
-            // fallback (this `departmentId` prop IS that same value there),
-            // so this changes nothing observable for standalone; inline mode
-            // requires it (never relies on the fallback, which is scoped to
-            // the CALLER's active workspace, not necessarily the ticket's own).
-            departmentId: departmentId || undefined,
+            // Always explicit — never the active-workspace fallback (which
+            // is undefined under "All Workspaces"): the Belongs-to selection
+            // (standalone), the Project's own department (inherited), or the
+            // Ticket's department (inline).
+            departmentId: effectiveDepartmentId,
             implementationWorkspaces: implementedBy.map((id) => ({ departmentId: id })),
             taskTypeId,
+            // Optional for every Activity (required above only for request-origin).
+            expectedStartDate: expectedStartDate || undefined,
+            expectedFinishDate: expectedFinishDate || undefined,
+            // Manual Expected Days only when overridden; otherwise the server
+            // calculates the working days itself.
+            ...(expectedDaysManualText !== null && expectedDaysParsed.ok && expectedDaysParsed.value !== null ? { expectedDaysOverride: expectedDaysParsed.value } : {}),
+            isExtraRequirement,
+            isDayToDayTask,
             ...(isRequestOrigin
               ? {
-                  expectedStartDate,
-                  expectedFinishDate,
                   ownerId,
                   taskSubTypeId,
                   ...(taskSubTypeNeedsManualCost ? { manualEstimatedCost: Number(manualEstimatedCost) } : {}),
@@ -549,9 +662,9 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-2">
-                <Label>Status</Label>
+                <Label htmlFor="activity-status">Status</Label>
                 <Select value={status} onValueChange={(v) => setStatus(v as ActivityStatus)}>
-                  <SelectTrigger>
+                  <SelectTrigger id="activity-status">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -579,11 +692,68 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
               </div>
             </div>
 
+            {/* Multi-Workspace: two independent concepts, same layout/order as
+                the Project form — "Department Belongs to" (business
+                ownership, one) then "Implemented by" (one or more). */}
+            {inline ? (
+              // Fixed to the Ticket's department (same as the inline Project form).
+              <div className="space-y-2" data-testid="activity-belongs-to-field">
+                <Label>Department Belongs to</Label>
+                <div className="flex h-9 items-center rounded-md border bg-muted/40 px-3 text-sm" data-testid="activity-belongs-to-fixed">
+                  {effectiveDepartmentName ?? "This ticket's department"}
+                </div>
+                <p className="text-xs text-muted-foreground">The department to which this activity belongs.</p>
+              </div>
+            ) : (
+              <div className="space-y-2" data-testid="activity-belongs-to-field">
+                <Label htmlFor="activity-belongs-to">
+                  Department Belongs to <span className="text-destructive">*</span>
+                </Label>
+                <WorkspaceCombobox
+                  id="activity-belongs-to"
+                  workspaces={belongsToOptions.map((d) => ({ id: d.id, name: d.name, companyName: d.companyName ?? null }))}
+                  value={belongsToId}
+                  onChange={(id) => {
+                    setBelongsToId(id);
+                    if (id) setBelongsToError(null);
+                  }}
+                  placeholder="Select a department"
+                  searchPlaceholder="Search departments…"
+                  emptyText="No departments available."
+                  noMatchText="No departments match your search."
+                />
+                <p className={belongsToError ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
+                  {belongsToError ?? "The department to which this activity belongs."}
+                </p>
+              </div>
+            )}
+
+            <div className="space-y-2" data-testid="activity-implemented-by-field">
+              <Label htmlFor="activity-implemented-by">
+                Implemented by <span className="text-destructive">*</span>
+              </Label>
+              <WorkspaceMultiSelect
+                id="activity-implemented-by"
+                options={workspaceOptions}
+                value={implementedBy}
+                onChange={(ids) => {
+                  setImplementedBy(ids);
+                  if (ids.length) setImplementedByError(null);
+                }}
+                placeholder="Select departments"
+                invalid={!!implementedByError}
+                aria-describedby="activity-implemented-by-help"
+              />
+              <p id="activity-implemented-by-help" className={implementedByError ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
+                {implementedByError ?? "Select the department(s) responsible for implementing this activity."}
+              </p>
+            </div>
+
             <div className="space-y-2">
-              <Label>Project (optional)</Label>
+              <Label htmlFor="activity-project">Project (optional)</Label>
               <div className="flex gap-1.5">
                 <Select value={projectId} onValueChange={setProjectId}>
-                  <SelectTrigger>
+                  <SelectTrigger id="activity-project">
                     <SelectValue placeholder="No project (standalone)" />
                   </SelectTrigger>
                   <SelectContent>
@@ -609,9 +779,9 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
                     variant="outline"
                     size="sm"
                     className="shrink-0 gap-1"
-                    disabled={!departmentId || !canCreateProject}
+                    disabled={!effectiveDepartmentId || !canCreateProject}
                     title={
-                      !departmentId
+                      !effectiveDepartmentId
                         ? "Select a department first."
                         : !canCreateProject
                         ? "You don't have permission to create projects in this department."
@@ -624,30 +794,13 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
                   </Button>
                 )}
               </div>
-              {!inline && !departmentId && (
-                <p className="text-xs text-muted-foreground">
-                  Select a department first.
+              {!inline && (
+                <p className="text-xs text-muted-foreground" data-testid="activity-project-help">
+                  {effectiveDepartmentId
+                    ? "Only projects that belong to the selected department are listed. The activity inherits the project's department."
+                    : "Select the department this activity belongs to first."}
                 </p>
               )}
-            </div>
-
-            <div className="space-y-2" data-testid="activity-implemented-by-field">
-              <Label htmlFor="activity-implemented-by">Implemented by *</Label>
-              <WorkspaceMultiSelect
-                id="activity-implemented-by"
-                options={workspaceOptions}
-                value={implementedBy}
-                onChange={(ids) => {
-                  setImplementedBy(ids);
-                  if (ids.length) setImplementedByError(null);
-                }}
-                placeholder="Select departments"
-                invalid={!!implementedByError}
-                aria-describedby="activity-implemented-by-help"
-              />
-              <p id="activity-implemented-by-help" className={implementedByError ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
-                {implementedByError ?? (selectedProject ? "Select the department(s) responsible for implementing this activity — from the project's implementing departments." : "Select the department(s) responsible for implementing this activity.")}
-              </p>
             </div>
 
             <div className="space-y-2">
@@ -670,9 +823,9 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
 
             {subDepartments.length > 0 && (
               <div className="space-y-2">
-                <Label>Sub-Department (optional)</Label>
+                <Label htmlFor="activity-sub-department">Sub-Department (optional)</Label>
                 <Select value={subDepartmentId || "__none__"} onValueChange={(v) => setSubDepartmentId(v === "__none__" ? "" : v)}>
-                  <SelectTrigger>
+                  <SelectTrigger id="activity-sub-department">
                     <SelectValue placeholder="None" />
                   </SelectTrigger>
                   <SelectContent>
@@ -685,53 +838,57 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
               </div>
             )}
 
+            {/* Expected Dates — every Activity. Required (marked *) only
+                under a request-origin Project; optional otherwise. Expected
+                Days is a preview of the server's own working-day calculation. */}
+            <div className="space-y-4 rounded-lg border p-4 bg-muted/20" data-testid="activity-expected-dates">
+              <div>
+                <h3 className="text-sm font-semibold">Expected Dates</h3>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  {isRequestOrigin
+                    ? "Required for Activities created under a Project that originated from a Project Request."
+                    : "Optional planning baseline, shown in the Expected Gantt and Resource Planning views."}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <Label htmlFor="expected-start">
+                    Expected Start {isRequestOrigin && <span className="text-destructive">*</span>}
+                  </Label>
+                  <DateInput id="expected-start" value={expectedStartDate} onChange={(e) => setExpectedStartDate(e.target.value)} />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="expected-finish">
+                    Expected Finish {isRequestOrigin && <span className="text-destructive">*</span>}
+                  </Label>
+                  <DateInput id="expected-finish" value={expectedFinishDate} onChange={(e) => setExpectedFinishDate(e.target.value)} />
+                </div>
+              </div>
+
+              {/* Same shared duration field as the Project forms: shows the
+                  working-day calculation; typing switches to a manual value
+                  (kept across later date changes); "Reset" returns to it. */}
+              <ProjectDurationField
+                id="expected-days"
+                label="Expected Days"
+                calculatedValue={previewExpectedDays}
+                manualText={expectedDaysManualText}
+                onManualTextChange={setExpectedDaysManualText}
+                sourceLabel="Expected Start/Finish"
+                disabled={saving}
+              />
+            </div>
+
             {/* Request-origin-only — only ever shown when the SELECTED
                 Project itself originates from a Project Request (see
                 isRequestOrigin above). A normal/manual Project's Activity
-                creation never sees this block at all, never an empty
-                version of it. */}
+                creation never sees this block at all. */}
             {isRequestOrigin && (
               <div className="space-y-4 rounded-lg border p-4 bg-muted/20">
                 <div>
                   <h3 className="text-sm font-semibold">Project Request Setup</h3>
                   <p className="text-xs text-muted-foreground mt-0.5">Required for Activities created under a Project that originated from a Project Request.</p>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div className="space-y-2">
-                    <Label htmlFor="expected-start">
-                      Expected Start <span className="text-destructive">*</span>
-                    </Label>
-                    <DateInput id="expected-start" value={expectedStartDate} onChange={(e) => setExpectedStartDate(e.target.value)} />
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="expected-finish">
-                      Expected Finish <span className="text-destructive">*</span>
-                    </Label>
-                    <DateInput id="expected-finish" value={expectedFinishDate} onChange={(e) => setExpectedFinishDate(e.target.value)} />
-                  </div>
-                </div>
-
-                <div className="space-y-2">
-                  <Label htmlFor="expected-days">Expected Days</Label>
-                  {/* readOnly (never disabled) — same convention as
-                      Project.expectedTotalInitialDays's own create-time
-                      preview input (components/projects/project-form.tsx):
-                      full visual weight, never typable, never submitted —
-                      the server independently computes and persists its
-                      own authoritative value. */}
-                  <Input
-                    id="expected-days"
-                    type="text"
-                    inputMode="none"
-                    readOnly
-                    aria-readonly="true"
-                    tabIndex={-1}
-                    value={previewExpectedDays !== null ? `${previewExpectedDays} day${previewExpectedDays === 1 ? "" : "s"}` : ""}
-                    placeholder="Select both dates to calculate"
-                    className="cursor-default bg-muted/40"
-                  />
-                  <p className="text-xs text-muted-foreground">Working days (Mon–Fri) from Expected Start/Finish.</p>
                 </div>
 
                 <div className="space-y-2">
@@ -832,16 +989,16 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
             <div className="space-y-2">
               <Label>{isRequestOrigin ? "Related Users" : "Assigned Users"}</Label>
               <p className="text-xs text-muted-foreground">
-                {isRequestOrigin ? "Optional — Related Users can also be added or changed later. Only users eligible for this workspace are listed." : "Only users eligible for this workspace are listed."}
+                {isRequestOrigin ? "Optional — Related Users can also be added or changed later. Any active user in the organization can be selected." : "Any active user in the organization can be selected."}
               </p>
               <SearchableCheckList
                 id="activity-assigned-users"
                 testId="activity-assigned-users"
-                items={assignableUsers.map((u) => ({ id: u.id, label: u.name ?? u.email, searchText: u.email }))}
+                items={relatedUserOptions.map((u) => ({ id: u.id, label: u.name ?? u.email, searchText: u.email }))}
                 selected={selectedUserIds}
                 onToggle={toggleUser}
                 searchPlaceholder="Search users by name or email…"
-                emptyText="No eligible users for this workspace yet."
+                emptyText="No active users found."
                 noMatchText={(q) => `No users match "${q}".`}
               />
             </div>
@@ -870,11 +1027,20 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
               </div>
             </div>
 
+            <ActivityClassificationFields
+              isExtraRequirement={isExtraRequirement}
+              isDayToDayTask={isDayToDayTask}
+              onExtraRequirementChange={setIsExtraRequirement}
+              onDayToDayTaskChange={setIsDayToDayTask}
+              disabled={saving}
+            />
+
             <PendingAttachmentsField
               files={attachments.files}
               onFilesChange={attachments.setFiles}
               disabled={saving}
-              canUpload={canUploadAttachments}
+              canUpload={canUploadActivityAttachments}
+              neutralMessage={inline ? undefined : "Select a department to enable activity attachments."}
               unavailableMessage="You don't have permission to attach files to an Activity in this department."
             />
 
@@ -891,12 +1057,13 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
         </CardContent>
       </Card>
 
-      {!inline && departmentId && (
+      {!inline && effectiveDepartmentId && (
         <ProjectCreateDialog
           open={projectDialogOpen}
           onOpenChange={setProjectDialogOpen}
-          departmentId={departmentId}
-          canUploadAttachments={!!canUploadProjectAttachments}
+          departmentId={effectiveDepartmentId}
+          departmentName={belongsToOptions.find((d) => d.id === effectiveDepartmentId)?.name}
+          canUploadAttachments={canUploadProjectAttachments}
           onCreated={handleProjectCreated}
         />
       )}

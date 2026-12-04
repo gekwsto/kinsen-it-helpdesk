@@ -172,10 +172,10 @@ async function main() {
     // or POST /api/activities correctly rejects the department mismatch
     // between the active workspace and the selected request-origin Project.
     await page.goto(`${BASE_URL}/dashboard`, { waitUntil: "load" });
-    const workspaceTrigger = page.locator("header button", { has: page.locator("text=Workspace") }).first();
+    const workspaceTrigger = page.locator("header button", { has: page.locator("text=Department") }).first();
     await workspaceTrigger.click();
-    await page.waitForSelector('input[placeholder="Search workspaces..."]', { timeout: 5000 }).catch(() => {});
-    await page.fill('input[placeholder="Search workspaces..."]', `${TAG}-dept`);
+    await page.waitForSelector('input[placeholder="Search departments..."]', { timeout: 5000 }).catch(() => {});
+    await page.fill('input[placeholder="Search departments..."]', `${TAG}-dept`);
     await page.waitForTimeout(300);
     await Promise.all([
       page.waitForResponse((r) => r.url().includes("/api/workspace/active") && r.request().method() === "POST"),
@@ -188,7 +188,7 @@ async function main() {
     await page.goto(`${BASE_URL}/activities/new`, { waitUntil: "load" });
     await page.waitForTimeout(500);
 
-    check("(sanity) None of the request-origin fields show before a project is picked", (await page.locator("#expected-start").count()) === 0);
+    check("(sanity) None of the request-origin-only fields show before a project is picked (optional Expected dates are always shown)", (await page.locator("#task-sub-type").count()) === 0 && (await page.locator("#owner").count()) === 0 && (await page.locator("#expected-start").count()) === 1);
     check("Task Type field (NEW, universal) is present even before any Project is picked", (await page.locator("#task-type").count()) === 1);
 
     const projectSelect = page.getByRole("combobox").filter({ hasText: /no project/i });
@@ -198,8 +198,8 @@ async function main() {
 
     check("Expected Start field appears for a request-origin Project", (await page.locator("#expected-start").count()) === 1);
     check("Expected Finish field appears", (await page.locator("#expected-finish").count()) === 1);
-    check("Expected Days (readonly) field appears", (await page.locator("#expected-days").count()) === 1);
-    check("...and is readOnly", await page.locator("#expected-days").evaluate((el) => (el as HTMLInputElement).readOnly));
+    check("Expected Days field appears", (await page.locator("#expected-days").count()) === 1);
+    check("...and is editable (manual override allowed for every Activity)", await page.locator("#expected-days").isEditable());
     check("Task Sub Type field appears (request-origin-only, renamed from the old 'Task Type')", (await page.locator("#task-sub-type").count()) === 1);
     check("Owner field appears", (await page.locator("#owner").count()) === 1);
     check("Related Users (relabeled from Assigned Users) text appears", (await page.getByText("Related Users", { exact: false }).count()) > 0);
@@ -218,7 +218,7 @@ async function main() {
     // (the old expectation, 7, was the calendar-day count from before the
     // working-days rule).
     const canonicalPreviewDays = calculateWorkingDays("2026-06-02", "2026-06-09");
-    check(`Expected Days preview shows the canonical working-day value (${canonicalPreviewDays} days)`, expectedDaysValue === `${canonicalPreviewDays} days`, expectedDaysValue);
+    check(`Expected Days preview shows the canonical working-day value (${canonicalPreviewDays} days)`, expectedDaysValue === `${canonicalPreviewDays}`, expectedDaysValue);
 
     await page.locator("#task-sub-type").click();
     await page.getByRole("option", { name: `${TAG}-tasktype` }).click();
@@ -296,7 +296,7 @@ async function main() {
     await projectSelect2.click();
     await page.getByRole("option", { name: manualProject.title, exact: true }).click();
     await page.waitForTimeout(400);
-    check("A manual Project shows NONE of the request-origin-only fields (Task Sub Type included)", (await page.locator("#expected-start").count()) === 0 && (await page.locator("#task-sub-type").count()) === 0 && (await page.locator("#owner").count()) === 0);
+    check("A manual Project shows NONE of the request-origin-only fields (Task Sub Type, Owner); Expected dates are shown as OPTIONAL", (await page.locator("#task-sub-type").count()) === 0 && (await page.locator("#owner").count()) === 0 && (await page.locator("#expected-start").count()) === 1 && !(await page.locator('label[for="expected-start"]').innerText()).includes("*"));
     check("...but Task Type (NEW, universal) is STILL shown — it's required for every Activity, manual or not", (await page.locator("#task-type").count()) === 1);
     check("...and the users section is still labeled 'Assigned Users', not 'Related Users'", (await page.getByText("Assigned Users", { exact: true }).count()) === 1);
 

@@ -8,11 +8,12 @@
  *      (confirmed indirectly: the Sub-Department fetch, which is keyed off
  *      departmentId, fires for the selected Workspace).
  *
- * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-workspace-combobox-search.ts
+ * Usage: BASE_URL=http://localhost:3001 node --env-file=.env --import tsx scripts/browser-verify-workspace-combobox-search.ts
  */
 import { chromium, type Page, type ConsoleMessage } from "playwright";
 import { prisma } from "@/lib/prisma";
 import { createDepartment } from "@/lib/services/department-service";
+import { waitForAppShellReady, waitForHydrated } from "./browser-readiness";
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:3000";
 const ADMIN_EMAIL = process.env.VERIFY_EMAIL || "admin@kinsen.gr";
@@ -70,43 +71,55 @@ async function main() {
       page.click('button:has-text("Sign in as Admin")'),
     ]);
     check("Login redirected away from /login", !page.url().includes("/login"));
+    await context.addCookies([{ name: "active_department_id", value: "ALL", url: BASE_URL }]);
+    await waitForAppShellReady(page);
 
-    console.log("\n=== 1. Open /projects/new and open the Workspace combobox ===\n");
+    console.log("\n=== 1. Open /projects/new and open the Department Belongs to combobox ===\n");
     await page.goto(`${BASE_URL}/projects/new`);
-    await page.waitForTimeout(800);
-    const trigger = page.locator('button[role="combobox"]').first();
-    check("Workspace trigger renders with the placeholder (or a preselected Workspace)", (await trigger.count()) === 1);
+    // Field-specific: the "Department Belongs to" combobox (#project-belongs-to)
+    // and ITS OWN popover — never a page-wide search box (the form has other
+    // department pickers, e.g. Implemented by).
+    await waitForHydrated(page, "#project-belongs-to");
+    const trigger = page.locator("#project-belongs-to");
+    const field = trigger.locator("xpath=..");
+    check("Department Belongs to trigger renders as a combobox", (await page.locator('#project-belongs-to[role="combobox"]').count()) === 1);
     await trigger.click();
-    await page.waitForTimeout(300);
+    const searchInput = field.locator('input[placeholder="Search departments…"]');
+    await searchInput.waitFor({ timeout: 10000 });
+    check("Search input is present inside the opened combobox", (await searchInput.count()) === 1);
+    const optionTexts = async () => (await field.getByRole("option").allInnerTexts()).map((t) => t.trim());
 
-    const searchInput = page.locator('input[placeholder="Search workspaces…"]');
-    check("Search input is present inside the opened combobox", (await searchInput.count()) > 0);
-
-    let bodyText = await page.locator("body").innerText();
-    check("Both fixture Workspaces are listed before any search", bodyText.includes(deptAlpha.name) && bodyText.includes(deptBeta.name));
+    // The full list may be long — narrow to this run's fixtures by their shared, unique tag first.
+    await searchInput.fill(TAG);
+    let opts = await optionTexts();
+    check("Both fixture Departments are listed (search by this run's tag)", opts.includes(deptAlpha.name) && opts.includes(deptBeta.name), JSON.stringify(opts));
 
     console.log("\n=== 2. Partial, case-insensitive search ===\n");
-    await searchInput.fill("alpha-fin");
-    await page.waitForTimeout(200);
-    bodyText = await page.locator("body").innerText();
-    check("Lowercase partial match 'alpha-fin' finds the mixed-case 'Alpha-Finance' Workspace", bodyText.includes(deptAlpha.name));
-    check("...and hides the non-matching Beta Workspace", !bodyText.includes(deptBeta.name));
+    await searchInput.fill(`${TAG}-alpha-fin`.toLowerCase());
+    opts = await optionTexts();
+    check("Lowercase partial match '…alpha-fin' finds the mixed-case 'Alpha-Finance' Department", opts.includes(deptAlpha.name), JSON.stringify(opts));
+    check("...and hides the non-matching Beta Department", !opts.includes(deptBeta.name));
 
     console.log("\n=== 3. Clearing the search restores the full list ===\n");
     await searchInput.fill("");
-    await page.waitForTimeout(200);
-    bodyText = await page.locator("body").innerText();
-    check("Clearing search restores Alpha", bodyText.includes(deptAlpha.name));
-    check("...and Beta", bodyText.includes(deptBeta.name));
+    const fullCount = (await optionTexts()).length;
+    await searchInput.fill(`${TAG}-alpha-fin`);
+    const narrowedCount = (await optionTexts()).length;
+    await searchInput.fill("");
+    opts = await optionTexts();
+    check("Clearing search restores the full (unfiltered) list", opts.length === fullCount && fullCount > narrowedCount, `${fullCount} / ${narrowedCount} / ${opts.length}`);
+    await searchInput.fill(TAG);
+    opts = await optionTexts();
+    check("...including both Alpha and Beta", opts.includes(deptAlpha.name) && opts.includes(deptBeta.name));
 
-    console.log("\n=== 4. Selecting a Workspace updates departmentId (observed via the Sub-Department fetch it triggers) ===\n");
+    console.log("\n=== 4. Selecting a Department updates departmentId (observed via the Sub-Department fetch it triggers) ===\n");
     const subDeptResponse = page.waitForResponse((res) => res.url().includes(`/api/departments/${deptBeta.id}/sub-departments`), { timeout: 8000 }).catch(() => null);
-    await page.locator('[role="option"]', { hasText: deptBeta.name }).first().click();
-    await subDeptResponse;
-    await page.waitForTimeout(300);
+    await field.getByRole("option", { name: deptBeta.name }).click();
+    check("Sub-Department fetch fired for the selected Department", (await subDeptResponse) !== null);
+    await searchInput.waitFor({ state: "hidden", timeout: 5000 }).catch(() => {});
     check("Combobox closed after selection", !(await searchInput.isVisible().catch(() => false)));
     const triggerText = await trigger.innerText();
-    check("Trigger now shows the selected Workspace's name", triggerText.includes(deptBeta.name));
+    check("Trigger now shows the selected Department's name", triggerText.includes(deptBeta.name));
 
     console.log("\n=== No console errors throughout ===\n");
     check("Zero console/page errors observed", consoleErrors.length === 0, consoleErrors.join("\n"));

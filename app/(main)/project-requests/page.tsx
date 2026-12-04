@@ -53,9 +53,10 @@ export default async function ProjectRequestsPage({
   const skip = (requestedPage - 1) * pageSize;
 
   // Every visibility rule below is derived from real, server-verified facts
-  // (requesterId === me, or effective projectRequest.approve for the
-  // request's own department) — never the active workspace, never a
-  // broader "any admin" shortcut.
+  // (requesterId === me, effective projectRequest.approve for the request's
+  // own department, or the read-all scope of a view-all role — History only,
+  // see buildHistoryWhere) — never the active workspace. Approval queues and
+  // row actions come from the approve scope alone.
   const scope = await resolveApprovalScope(session.user.id, session.user.role, session.user.customRoleId);
   // Global ADMIN — re-checked fresh from the database (role + isActive),
   // never the session snapshot alone. Only ADMIN gets the all-requests

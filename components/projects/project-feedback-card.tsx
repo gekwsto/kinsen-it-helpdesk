@@ -84,7 +84,7 @@ function ProjectSummarySection({ summary }: { summary: ProjectFeedbackSummaryInf
         <span className="font-medium">{summary.title}</span>
       </p>
       <p>
-        <span className="text-muted-foreground">Workspace: </span>
+        <span className="text-muted-foreground">Department: </span>
         {summary.departmentName ?? "—"}
       </p>
       <p>

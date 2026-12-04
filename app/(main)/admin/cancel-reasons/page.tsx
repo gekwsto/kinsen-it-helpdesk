@@ -101,7 +101,7 @@ function PageShell({ children }: { children: React.ReactNode }) {
       <div>
         <h1 className="text-2xl font-bold">Cancel Reasons</h1>
         <p className="text-muted-foreground mt-1">
-          Manage reasons available when cancelling a ticket for the current workspace — switch workspace in the top nav to manage another department.
+          Manage reasons available when cancelling a ticket for the current department — switch department in the top nav to manage another department.
         </p>
       </div>
       {children}

@@ -19,7 +19,8 @@ import { withImplementedBy } from "./workspace-test-fixture";
 import { mock } from "node:test";
 import { chromium, type Page } from "playwright";
 import { prisma } from "@/lib/prisma";
-import { Role } from "@prisma/client";
+import { Role, AuthProvider, DepartmentRole, MembershipSource } from "@prisma/client";
+import { membershipFixture } from "./membership-test-fixture";
 import { createDepartment } from "@/lib/services/department-service";
 
 let fixtureSession: { user: { id: string; role: Role; customRoleId: string | null } } | null = null;
@@ -61,6 +62,9 @@ async function main() {
   });
 
   const deptIds: string[] = [];
+  // Intermediate approver fixture user — the requester (admin) can never
+  // approve their own request (application rule, enforced at submission).
+  let fixtureApproverId: string | null = null;
   const typeIds: string[] = [];
   const requestIds: string[] = [];
   const projectIds: string[] = [];
@@ -80,6 +84,9 @@ async function main() {
     taskSubTypeIds.push(nullSubType.id);
 
     const admin = await prisma.user.findFirstOrThrow({ where: { email: ADMIN_EMAIL }, select: { id: true } });
+    // Owner choices are limited to users assignable in the Activity's workspace —
+    // the admin needs a membership in this fixture department to be selectable.
+    await membershipFixture.create({ data: { userId: admin.id, departmentId: dept.id, role: DepartmentRole.DEPARTMENT_ADMIN, source: MembershipSource.MANUAL, isPrimary: false, isActive: true } });
 
     const requestsPOST = (await import("@/app/api/project-requests/route")).POST;
     const intermediateApprovalPOST = (await import("@/app/api/project-requests/[id]/intermediate-approval/route")).POST;
@@ -87,6 +94,8 @@ async function main() {
     const setupPOST = withImplementedBy("setup", (await import("@/app/api/project-requests/[id]/project/route")).POST);
     const { NextRequest } = await import("next/server");
     const jsonReq = (body: unknown) => new NextRequest("http://localhost/x", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const fixtureApprover = await prisma.user.create({ data: { email: `${TAG}-approver@kinsen.gr`, name: `${TAG} Approver`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true } });
+    fixtureApproverId = fixtureApprover.id;
 
     fixtureSession = { user: { id: admin.id, role: Role.ADMIN, customRoleId: null } };
     const submitRes = await requestsPOST(
@@ -98,14 +107,18 @@ async function main() {
         teamConcerned: "Engineering",
         expectedBenefits: "Benefits text long enough for validation.",
         replacesExisting: false,
-        intermediateApproverIds: [admin.id],
+        intermediateApproverIds: [fixtureApprover.id],
         departmentId: dept.id,
       })
     );
     if (submitRes.status !== 201) throw new Error(`Fixture submit failed: ${submitRes.status}: ${JSON.stringify(await submitRes.json())}`);
     const submitted = await submitRes.json();
     requestIds.push(submitted.id);
-    await intermediateApprovalPOST(jsonReq({ decision: "approve" }), { params: Promise.resolve({ id: submitted.id }) });
+    // The selected intermediate approver decides under their OWN session; final approval stays with the admin.
+    fixtureSession = { user: { id: fixtureApprover.id, role: Role.USER, customRoleId: null } };
+    const intermediateRes = await intermediateApprovalPOST(jsonReq({ decision: "approve" }), { params: Promise.resolve({ id: submitted.id }) });
+    if (intermediateRes.status !== 200) throw new Error(`Fixture intermediate approval failed: ${intermediateRes.status}: ${JSON.stringify(await intermediateRes.json())}`);
+    fixtureSession = { user: { id: admin.id, role: Role.ADMIN, customRoleId: null } };
     await approvalPOST(jsonReq({ decision: "approve", businessAssessment: "fixture" }), { params: Promise.resolve({ id: submitted.id }) });
     const setupRes = await setupPOST(
       jsonReq({
@@ -156,6 +169,11 @@ async function main() {
     await page.getByRole("option", { name: `${TAG}-reqtype` }).click();
     await page.fill("#expected-start", "2026-09-02");
     await page.fill("#expected-finish", "2026-09-06");
+    // Multi-Workspace: "Implemented by" is required; the Owner options are loaded for the chosen Workspace.
+    await page.locator('[data-testid="activity-implemented-by-multiselect"][data-hydrated="true"]').waitFor({ timeout: 30000 });
+    await page.locator("#activity-implemented-by").click();
+    await page.getByTestId("workspace-option").first().click();
+    await page.keyboard.press("Escape");
     await page.locator("#owner").click();
     await page.getByRole("option", { name: "System Administrator" }).first().click();
     await page.locator('input[type="checkbox"]').first().check();
@@ -174,8 +192,9 @@ async function main() {
     check("8. The persisted Activity's taskSubTypeCost snapshot is exactly 88.25 (the manual entry)", Number(createdRow.taskSubTypeCost) === 88.25);
     const nullSubTypeRowAfter = await prisma.taskSubType.findUniqueOrThrow({ where: { id: nullSubType.id } });
     check("9. TaskSubType.cost for the null-cost subtype itself is still null — never backfilled from the manual entry", nullSubTypeRowAfter.cost === null);
-    await page.getByText("Project Request Setup", { exact: true }).waitFor({ state: "visible", timeout: 10000 });
-    check("10. Project Request Setup card appears on the new Activity's own detail page", (await page.getByText("Project Request Setup", { exact: true }).count()) > 0);
+    // The detail page's former "Project Request Setup" card is now the request-origin-only "Financial Information" section.
+    await page.getByText("Financial Information", { exact: true }).waitFor({ state: "visible", timeout: 30000 });
+    check("10. The request-origin Financial Information section appears on the new Activity's own detail page", (await page.getByText("Financial Information", { exact: true }).count()) > 0);
 
     console.log("\n=== 11-12. Switching from null-cost -> fixed-cost clears the manual input (fresh form) ===\n");
     await page.goto(`${BASE_URL}/activities/new?projectId=${requestOriginProject.id}`, { waitUntil: "load" });
@@ -203,11 +222,16 @@ async function main() {
       await prisma.notification.deleteMany({ where: { link: { in: requestIds.map((id) => `/project-requests/${id}`) } } });
       await prisma.projectRequestIntermediateApprover.deleteMany({ where: { projectRequestId: { in: requestIds } } });
       await prisma.projectRequest.deleteMany({ where: { id: { in: requestIds } } });
+      if (fixtureApproverId) {
+        await prisma.notification.deleteMany({ where: { userId: fixtureApproverId } });
+        await prisma.user.deleteMany({ where: { id: fixtureApproverId } });
+      }
       await prisma.taskType.deleteMany({ where: { id: { in: typeIds } } });
       await prisma.projectExpenseType.deleteMany({ where: { name: `${TAG}-expensetype` } });
       await prisma.ticketCategory.deleteMany({ where: { departmentId: { in: deptIds } } });
       await prisma.ticketPriority.deleteMany({ where: { departmentId: { in: deptIds } } });
       await prisma.ticketStatus.deleteMany({ where: { departmentId: { in: deptIds } } });
+      await prisma.departmentMembership.deleteMany({ where: { departmentId: { in: deptIds } } }).catch(() => {});
       await prisma.department.deleteMany({ where: { id: { in: deptIds } } });
     } catch (err) {
       console.warn("Cleanup failed (non-fatal):", err instanceof Error ? err.message : err);

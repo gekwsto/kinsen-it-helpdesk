@@ -12,6 +12,7 @@
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-project-request-search.ts
  */
 import { chromium, type Page, type ConsoleMessage } from "playwright";
+import { waitForAppShellReady, waitForHydrated } from "./browser-readiness";
 import { prisma } from "@/lib/prisma";
 import { Role, AuthProvider } from "@prisma/client";
 import { createDepartment } from "@/lib/services/department-service";
@@ -57,9 +58,9 @@ async function main() {
 
   try {
     console.log("\n=== Fixtures ===\n");
-    const deptAlpha = await createDepartment({ name: `0000-${TAG}-Alpha-Dept`, slug: `0000-${TAG}-alpha-dept` });
+    const deptAlpha = await createDepartment({ name: `${TAG}-Alpha-Dept`, slug: `${TAG}-alpha-dept` });
     departmentIds.push(deptAlpha.id);
-    const deptBeta = await createDepartment({ name: `0001-${TAG}-Beta-Dept`, slug: `0001-${TAG}-beta-dept` });
+    const deptBeta = await createDepartment({ name: `${TAG}-Beta-Dept`, slug: `${TAG}-beta-dept` });
     departmentIds.push(deptBeta.id);
 
     // Two fresh, globally-eligible (Role.ADMIN bypasses hasPermission, so
@@ -92,72 +93,81 @@ async function main() {
       page.click('button:has-text("Sign in as Admin")'),
     ]);
     check("Login redirected away from /login", !page.url().includes("/login"));
+    await waitForAppShellReady(page);
 
     console.log("\n=== 1. Open /project-requests/new, search the Department combobox ===\n");
     await page.goto(`${BASE_URL}/project-requests/new`);
-    await page.waitForLoadState("load");
+    await waitForHydrated(page, "#departmentId");
+    // Field-specific locators: the Department combobox's OWN popover, and the
+    // Intermediate Approver picker's OWN search box / option rows.
     const deptTrigger = page.locator("#departmentId");
-    check("Department combobox is present (ADMIN's accessible set spans many departments)", (await deptTrigger.count()) > 0);
+    const deptField = deptTrigger.locator("xpath=..");
+    check("Department combobox is present", (await deptTrigger.count()) === 1);
     await deptTrigger.click();
-    await page.waitForTimeout(300);
-    let bodyText = await page.locator("body").innerText();
-    check("Both fixture Departments are listed before any search", bodyText.includes(deptAlpha.name) && bodyText.includes(deptBeta.name));
+    const deptSearchInput = deptField.locator('input[placeholder="Search departments..."]');
+    await deptSearchInput.waitFor({ timeout: 10000 });
+    const deptOptions = async () => (await deptField.getByRole("option").allInnerTexts()).map((t) => t.trim());
+    // Never rely on the initial (take-bounded, alphabetical) page: search by this run's unique tag.
+    const waitForDeptOptions = async (pred: (o: string[]) => boolean) => {
+      for (let i = 0; i < 40; i++) { const o = await deptOptions(); if (pred(o)) return o; await page.waitForTimeout(100); }
+      return deptOptions();
+    };
+    await deptSearchInput.fill(TAG);
+    let opts = await waitForDeptOptions((o) => o.includes(deptAlpha.name) && o.includes(deptBeta.name));
+    check("Both fixture Departments are found by this run's tag", opts.includes(deptAlpha.name) && opts.includes(deptBeta.name), JSON.stringify(opts));
 
-    const deptSearchInput = page.locator('input[placeholder="Search workspaces…"]');
-    await deptSearchInput.fill("alpha-dept");
-    await page.waitForTimeout(200);
-    bodyText = await page.locator("body").innerText();
-    check("Lowercase partial 'alpha-dept' finds the mixed-case Alpha Department", bodyText.includes(deptAlpha.name));
-    check("...and hides the non-matching Beta Department", !bodyText.includes(deptBeta.name));
+    await deptSearchInput.fill(`${TAG}-alpha-dept`.toLowerCase());
+    opts = await waitForDeptOptions((o) => o.includes(deptAlpha.name) && !o.includes(deptBeta.name));
+    check("Lowercase partial '…alpha-dept' finds the mixed-case Alpha Department", opts.includes(deptAlpha.name), JSON.stringify(opts));
+    check("...and hides the non-matching Beta Department", !opts.includes(deptBeta.name));
 
-    await deptSearchInput.fill("");
-    await page.waitForTimeout(200);
-    bodyText = await page.locator("body").innerText();
-    check("Clearing the search restores both Departments", bodyText.includes(deptAlpha.name) && bodyText.includes(deptBeta.name));
+    await deptSearchInput.fill(TAG);
+    opts = await waitForDeptOptions((o) => o.includes(deptAlpha.name) && o.includes(deptBeta.name));
+    check("Widening the search again restores both Departments", opts.includes(deptAlpha.name) && opts.includes(deptBeta.name), JSON.stringify(opts));
 
-    await page.locator('[role="option"]', { hasText: deptAlpha.name }).first().click();
-    await page.waitForTimeout(300);
+    await deptField.getByRole("option", { name: deptAlpha.name }).click();
+    await deptSearchInput.waitFor({ state: "hidden", timeout: 5000 }).catch(() => {});
     check("Selecting Alpha updates the Department field's displayed value", (await deptTrigger.innerText()).includes(deptAlpha.name));
 
     console.log("\n=== 2. Intermediate Approvers: search filters by name/email without losing selections ===\n");
-    const approverSearchInput = page.locator('input[placeholder="Search approvers by name or email..."]');
-    check("Approver search input is present", (await approverSearchInput.count()) > 0);
+    const picker = page.getByTestId("intermediate-approver-picker");
+    if ((await picker.count()) === 0) await page.locator("#skipIntermediateApproval").uncheck();
+    const approverSearchInput = picker.getByLabel("Search intermediate approvers");
+    check("Approver search input is present", (await approverSearchInput.count()) === 1);
+    const approverRow = (name: string) => picker.getByTestId("intermediate-approver-option").filter({ hasText: name });
+    const rowVisible = async (name: string) => (await approverRow(name).count()) > 0;
+    const box = (name: string) => approverRow(name).locator('input[type="checkbox"]');
 
-    bodyText = await page.locator("body").innerText();
-    check("Both fixture approvers are listed before any search", bodyText.includes(`${TAG} Approver Alpha`) && bodyText.includes(`${TAG} Approver Beta`));
+    // The full list is capped (limit 50) — narrow to this run's approvers by tag.
+    await approverSearchInput.fill(TAG);
+    check("Both fixture approvers are listed for this run's tag", (await rowVisible(`${TAG} Approver Alpha`)) && (await rowVisible(`${TAG} Approver Beta`)));
 
-    await approverSearchInput.fill("Approver Alpha");
-    await page.waitForTimeout(200);
-    bodyText = await page.locator("body").innerText();
-    check("Searching 'Approver Alpha' shows Alpha", bodyText.includes(`${TAG} Approver Alpha`));
-    check("...and hides Beta", !bodyText.includes(`${TAG} Approver Beta`));
+    await approverSearchInput.fill(`${TAG} Approver Alpha`);
+    check("Searching 'Approver Alpha' shows Alpha", await rowVisible(`${TAG} Approver Alpha`));
+    check("...and hides Beta", !(await rowVisible(`${TAG} Approver Beta`)));
 
     // Select Alpha while Beta is hidden by the search.
-    await page.locator("label", { hasText: `${TAG} Approver Alpha` }).locator('input[type="checkbox"]').check();
-    check("Alpha's checkbox is checked", await page.locator("label", { hasText: `${TAG} Approver Alpha` }).locator('input[type="checkbox"]').isChecked());
+    await box(`${TAG} Approver Alpha`).check();
+    check("Alpha's checkbox is checked", await box(`${TAG} Approver Alpha`).isChecked());
 
     console.log("\n=== 3. Searching for something else still doesn't lose the Alpha selection ===\n");
-    await approverSearchInput.fill("Approver Beta");
-    await page.waitForTimeout(200);
-    bodyText = await page.locator("body").innerText();
-    check("Searching 'Approver Beta' now shows Beta, hides Alpha from view", bodyText.includes(`${TAG} Approver Beta`) && !bodyText.includes(`${TAG} Approver Alpha`));
-    await page.locator("label", { hasText: `${TAG} Approver Beta` }).locator('input[type="checkbox"]').check();
-    check("Beta's checkbox is also checked", await page.locator("label", { hasText: `${TAG} Approver Beta` }).locator('input[type="checkbox"]').isChecked());
+    await approverSearchInput.fill(`${TAG} Approver Beta`);
+    check("Searching 'Approver Beta' now shows Beta, hides Alpha's row from view", (await rowVisible(`${TAG} Approver Beta`)) && !(await rowVisible(`${TAG} Approver Alpha`)));
+    check("...while Alpha stays selected (shown as a chip)", (await picker.getByTestId("intermediate-approver-chip").filter({ hasText: `${TAG} Approver Alpha` }).count()) === 1);
+    await box(`${TAG} Approver Beta`).check();
+    check("Beta's checkbox is also checked", await box(`${TAG} Approver Beta`).isChecked());
 
     console.log("\n=== 4. Clearing the search restores the full list with BOTH selections intact ===\n");
     await approverSearchInput.fill("");
-    await page.waitForTimeout(200);
-    bodyText = await page.locator("body").innerText();
-    check("Both approvers visible again after clearing", bodyText.includes(`${TAG} Approver Alpha`) && bodyText.includes(`${TAG} Approver Beta`));
-    check("Alpha is STILL checked (never lost while hidden by search)", await page.locator("label", { hasText: `${TAG} Approver Alpha` }).locator('input[type="checkbox"]').isChecked());
-    check("Beta is STILL checked", await page.locator("label", { hasText: `${TAG} Approver Beta` }).locator('input[type="checkbox"]').isChecked());
+    check("Both approvers visible again after clearing (selected rows are listed first)", (await rowVisible(`${TAG} Approver Alpha`)) && (await rowVisible(`${TAG} Approver Beta`)));
+    check("Alpha is STILL checked (never lost while hidden by search)", await box(`${TAG} Approver Alpha`).isChecked());
+    check("Beta is STILL checked", await box(`${TAG} Approver Beta`).isChecked());
 
     console.log("\n=== 5. Submission includes BOTH selected approvers, even ones hidden by search at any point ===\n");
     await page.fill("#title", `${TAG} request title`);
     await page.fill("#description", "A description that is definitely long enough for validation.");
-    // Project Type was removed from the Project Request Form entirely —
-    // see TaskType in prisma/schema.prisma. No field to interact with here
-    // any more (the `reqType` fixture above is simply unused now).
+    await page.locator("#importance").click();
+    await page.getByRole("option", { name: /medium/i }).click();
     await page.fill("#teamConcerned", "Engineering");
     await page.fill("#expectedBenefits", "Benefits text that is definitely long enough for validation.");
 

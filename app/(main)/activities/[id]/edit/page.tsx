@@ -1,6 +1,7 @@
 import { auth } from "@/lib/auth";
 import { redirect } from "next/navigation";
 import { ActivityEditClient } from "./activity-edit-client";
+import { listProjectRequestDestinationDepartments } from "@/lib/services/project-request-service";
 
 export default async function EditActivityPage({
   params,
@@ -11,5 +12,8 @@ export default async function EditActivityPage({
   const session = await auth();
   if (!session?.user) redirect("/login");
 
-  return <ActivityEditClient id={id} />;
+  // "Department Belongs to" options — every active Department across all
+  // Companies, same source as the Project forms. Listing grants nothing:
+  // PATCH /api/activities/[id] authorizes the chosen department.
+  return <ActivityEditClient id={id} belongsToDepartments={await listProjectRequestDestinationDepartments()} />;
 }

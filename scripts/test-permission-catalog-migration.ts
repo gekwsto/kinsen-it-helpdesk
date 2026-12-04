@@ -102,21 +102,34 @@ const CANONICAL_TICKET_KEYS = [
   "ticket.resolutionTime.edit",
 ].sort();
 
-/** Exact per-module counts from the current prisma/seed.ts PERMISSIONS catalogue (85 total, incl. ticket.resolutionTime.edit and projectStatus.manage) — verified module-by-module, not just a global count, so a drift confined to one module (e.g. department/subdepartment/organization) can't hide behind an otherwise-correct total. */
-const CANONICAL_MODULE_COUNTS: Record<string, number> = {
-  activities: 6,
-  projects: 8,
-  goals: 4,
-  tickets: 17,
-  admin: 7,
-  department: 9,
-  company: 3,
-  businessUnit: 3,
-  subdepartment: 6,
-  ticketConfig: 18,
-  organization: 2,
-  projectRequests: 2,
-};
+/**
+ * The canonical catalogue IS prisma/seed.ts's declarative PERMISSIONS list
+ * (the seed upserts exactly these rows; the backfill migration exists to
+ * bring a database that never re-ran the seed back to them). Read from that
+ * single source instead of a hand-maintained count — the previous frozen
+ * "85" went stale as soon as the seed legitimately grew (95 since d4962fc),
+ * failing the suite while the catalogue was actually complete. Compared as
+ * exact KEY SETS per module, which is stricter than a count: a drift
+ * confined to one module, or a swapped key with an unchanged total, fails.
+ * seed.ts itself can't be imported (it runs main() on load), so its
+ * PERMISSIONS literal is read as data; the parse is self-checked below.
+ */
+function loadSeedCatalogue(): { key: string; module: string }[] {
+  const src = fs.readFileSync(path.join(process.cwd(), "prisma", "seed.ts"), "utf8");
+  const start = src.indexOf("const PERMISSIONS = [");
+  const end = src.indexOf("\n];", start);
+  if (start < 0 || end < 0) throw new Error("prisma/seed.ts: PERMISSIONS array not found");
+  const block = src.slice(start, end);
+  const rows = [...block.matchAll(/\{\s*key:\s*"([^"]+)"[^}]*?module:\s*"([^"]+)"\s*\}/g)].map((m) => ({ key: m[1], module: m[2] }));
+  const declared = (block.match(/\bkey:\s*"/g) ?? []).length;
+  if (rows.length === 0 || rows.length !== declared) throw new Error(`prisma/seed.ts: parsed ${rows.length} of ${declared} PERMISSIONS entries`);
+  return rows;
+}
+const SEED_CATALOGUE = loadSeedCatalogue();
+const CANONICAL_TOTAL = SEED_CATALOGUE.length;
+const CANONICAL_KEYS_BY_MODULE: Record<string, string[]> = {};
+for (const { key, module } of SEED_CATALOGUE) (CANONICAL_KEYS_BY_MODULE[module] ??= []).push(key);
+for (const keys of Object.values(CANONICAL_KEYS_BY_MODULE)) keys.sort();
 
 async function main() {
   await prisma.$connect();
@@ -136,27 +149,23 @@ async function main() {
     // ══════════════════════ 1. Canonical catalogue baseline ══════════════════════
     console.log("\n=== 1. Canonical permission catalogue (baseline, before this test mutates anything) ===\n");
     const baselineCount = await prisma.permission.count();
-    // 83, not the 78 this file originally documented — gantt.view (module
-    // "projects"), ticket.linkProjectActivity (module "tickets"),
-    // category.create (module "ticketConfig"), and projectRequest.approve /
-    // projectRequest.intermediateApprove (module "projectRequests") were
-    // each added afterward, permanently,
-    // the same out-of-band-from-this-specific-migration way ticket.view.all/
-    // ticket.closed.view were (see the file-level comment above): real
-    // seed.ts-only PERMISSIONS/ROLE_PERMISSIONS/NEW_PERMISSION_DEFAULT_GRANTS/
-    // TICKET_CONFIG_PERMISSION_KEYS additions, never folded into this
-    // migration's replayed SQL.
-    check("1. Canonical catalogue currently has all 85 permissions", baselineCount === 85);
+    // The canonical set is read from prisma/seed.ts (see loadSeedCatalogue):
+    // keys added after 20260813113000 (gantt.view, ticket.linkProjectActivity,
+    // category.create, projectRequest.*, …) are seed-only additions, never
+    // folded into this migration's replayed SQL, but they ARE the catalogue.
+    const baselineKeys = (await prisma.permission.findMany({ select: { key: true } })).map((p) => p.key).sort();
+    check(`1. Canonical catalogue currently has all ${CANONICAL_TOTAL} seed permissions — exactly the seed's key set`, baselineCount === CANONICAL_TOTAL && JSON.stringify(baselineKeys) === JSON.stringify(SEED_CATALOGUE.map((r) => r.key).sort()));
+    check("1-pre. Seed catalogue keys are unique and include the 17 canonical ticket keys", new Set(SEED_CATALOGUE.map((r) => r.key)).size === CANONICAL_TOTAL && JSON.stringify(CANONICAL_KEYS_BY_MODULE.tickets) === JSON.stringify(CANONICAL_TICKET_KEYS));
     const baselineTicketKeys = (await prisma.permission.findMany({ where: { module: "tickets" }, select: { key: true } })).map((p) => p.key).sort();
     check("2. Tickets module currently has exactly the 17 canonical keys", JSON.stringify(baselineTicketKeys) === JSON.stringify(CANONICAL_TICKET_KEYS));
 
-    console.log("\n=== 1b. Every module's permission count matches the canonical catalogue exactly (not just tickets) ===\n");
-    for (const [module, expectedCount] of Object.entries(CANONICAL_MODULE_COUNTS)) {
-      const actual = await prisma.permission.count({ where: { module } });
-      check(`1b. Module "${module}" has exactly ${expectedCount} permissions`, actual === expectedCount);
+    console.log("\n=== 1b. Every module's permission keys match the canonical catalogue exactly (not just tickets) ===\n");
+    for (const [module, expectedKeys] of Object.entries(CANONICAL_KEYS_BY_MODULE)) {
+      const actual = (await prisma.permission.findMany({ where: { module }, select: { key: true } })).map((p) => p.key).sort();
+      check(`1b. Module "${module}" has exactly its ${expectedKeys.length} canonical keys`, JSON.stringify(actual) === JSON.stringify(expectedKeys));
     }
-    const sumOfModules = Object.values(CANONICAL_MODULE_COUNTS).reduce((a, b) => a + b, 0);
-    check("1b. Per-module counts sum to the full canonical catalogue size (85)", sumOfModules === 85);
+    const dbModules = (await prisma.permission.findMany({ select: { module: true }, distinct: ["module"] })).map((p) => p.module).sort();
+    check("1b. No module exists in the database outside the canonical catalogue", JSON.stringify(dbModules) === JSON.stringify(Object.keys(CANONICAL_KEYS_BY_MODULE).sort()));
 
     // ══════════════════════ Simulate stale production: delete 2 permissions entirely ══════════════════════
     console.log("\n=== Simulating a stale/partial catalogue (the production symptom) ===\n");
@@ -169,7 +178,7 @@ async function main() {
     // reproducing "this key never existed in this database".
     await prisma.permission.delete({ where: { key: "ticket.pending.reject" } });
     await prisma.permission.delete({ where: { key: "organization.tree.view" } });
-    check("Fixture: catalogue now genuinely missing 2 keys (83 remain)", (await prisma.permission.count()) === 83);
+    check(`Fixture: catalogue now genuinely missing 2 keys (${CANONICAL_TOTAL - 2} remain)`, (await prisma.permission.count()) === CANONICAL_TOTAL - 2);
 
     // Simulate "an admin manually removed one specific grant from an
     // EXISTING permission" — the permission itself is untouched, only its
@@ -196,7 +205,7 @@ async function main() {
     await runMigrationSql();
 
     const afterCount = await prisma.permission.count();
-    check("3. Only the missing records were inserted — catalogue is back to all 85", afterCount === 85);
+    check(`3. Only the missing records were inserted — catalogue is back to all ${CANONICAL_TOTAL}`, afterCount === CANONICAL_TOTAL);
     const afterTicketKeys = (await prisma.permission.findMany({ where: { module: "tickets" }, select: { key: true } })).map((p) => p.key).sort();
     check("2 (post-migration). Tickets module has exactly the 17 canonical keys again", JSON.stringify(afterTicketKeys) === JSON.stringify(CANONICAL_TICKET_KEYS));
 

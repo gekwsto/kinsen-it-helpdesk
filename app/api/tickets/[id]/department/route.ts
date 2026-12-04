@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { requireAuth, canViewAllDepartments, hasDepartmentPermission } from "@/lib/permissions";
-import { canActOnEntity, resolveDefaultStatusId, findEquivalentDepartmentConfig } from "@/lib/services/department-scope-service";
+import { requireAuth, hasDepartmentPermission } from "@/lib/permissions";
+import { canActOnEntity, resolveDefaultStatusId, findEquivalentDepartmentConfig, viewAllRoleCovers } from "@/lib/services/department-scope-service";
 import { getMembership } from "@/lib/services/department-membership-service";
 import { validateSubDepartmentInDepartment } from "@/lib/services/sub-department-service";
 import { changeTicketDepartmentSchema } from "@/lib/validations";
@@ -57,7 +57,10 @@ export async function PATCH(
 
     const departmentChanging = data.departmentId !== ticket.departmentId;
 
-    if (departmentChanging && !canViewAllDepartments(session.user.role)) {
+    // The target check is skipped only where the caller genuinely holds
+    // ticket.department.change in EVERY department (viewAllRoleCovers: a
+    // view-all role actually granted it) — never for visibility alone.
+    if (departmentChanging && !(await viewAllRoleCovers(session.user.id, session.user.role, "ticket.department.change", session.user.customRoleId))) {
       const targetMembership = await getMembership(session.user.id, data.departmentId);
       const allowedInTarget = targetMembership
         ? await hasDepartmentPermission(targetMembership.role, "ticket.department.change", targetMembership.customRoleId)

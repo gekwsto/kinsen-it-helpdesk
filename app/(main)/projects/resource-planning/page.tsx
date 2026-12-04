@@ -15,6 +15,7 @@ import { ResourcePlanningToolbar, type ResourcePlanningView } from "@/components
 import { ResourceTimeline, type ResourceRow } from "@/components/resource-planning/resource-timeline";
 import { UnscheduledPanel } from "@/components/resource-planning/unscheduled-panel";
 import { StatusLegend } from "@/components/gantt/status-legend";
+import { RESOURCE_PLANNING_CLASSIFICATIONS } from "@/lib/resource-planning-classification";
 import { getDepartmentActivityStatusRows } from "@/lib/services/activity-status-config";
 import { parseTimelineMode } from "@/lib/timeline-mode";
 
@@ -90,7 +91,8 @@ export default async function ResourcePlanningPage({
   }
 
   const subDepartmentId = params.subDepartmentId || undefined;
-  // Default OFF: rows are actual participants only (getResourcePlanningResources).
+  // Default OFF: rows are active department members who own / are assigned to an
+  // in-scope Activity; ON adds eligible active members (getResourcePlanningResources).
   const showEligible = params.eligible === "1";
   const projectId = params.projectId || undefined;
   const status =
@@ -148,24 +150,22 @@ export default async function ResourcePlanningPage({
   ]);
   const priorityOptions = buildPriorityFilterOptions(priorityConfigs, departmentId);
   // This department's own real Activity Status rows — the same table/
-  // resolver Activity List/Grid/Gantt/Resource Planning bars all read
-  // (lib/services/activity-status-config.ts). Only ENABLED rows are offered
+  // resolver Activity List/Grid/Gantt read (lib/services/activity-status-config.ts);
+  // here they feed the status FILTER only — Resource Planning bars are colored
+  // by classification (lib/resource-planning-classification.ts). Only ENABLED rows are offered
   // for filtering/selecting; a disabled status's historical activities are
   // still shown normally on the timeline itself, just not selectable here.
   const activityStatusRows = await getDepartmentActivityStatusRows(departmentId);
   const enabledStatusOptions = activityStatusRows.filter((r) => r.isEnabled).map((r) => ({ value: r.status, label: r.label }));
-  const statusLegendEntries = activityStatusRows.map((r) => ({ key: r.status, label: r.label, color: r.color }));
 
   if (result.denied) redirect("/dashboard");
 
   const { resources, events, unscheduled } = result;
   const resourceIds = resources.map((r) => r.id);
 
-  // Department-role label per resource — DepartmentMembership first (real
-  // per-department standing), falling back to the global Role label only
-  // for a participant with no membership row here (e.g. an Admin/Director
-  // who owns or is assigned to work in this department without being a
-  // department member).
+  // Department-role label per resource — from the DepartmentMembership every
+  // row now has (rows are department members only); the global Role label
+  // remains only as a defensive fallback.
   const [memberships, usersWithoutMembership] = await Promise.all([
     resourceIds.length > 0
       ? prisma.departmentMembership.findMany({
@@ -188,8 +188,6 @@ export default async function ResourcePlanningPage({
     const count = rangeEvents.filter((e) => e.assignedUserIds.includes(r.id)).length;
     return { ...r, roleLabel, utilization: utilizationFor(count) };
   });
-
-  const selectedDepartment = accessibleDepartments.find((d) => d.id === departmentId)!;
 
   return (
     <div className="space-y-6">
@@ -231,15 +229,22 @@ export default async function ResourcePlanningPage({
         <div className="flex-1 min-w-0 w-full space-y-3">
           <ResourcePlanningToolbar view={view} rangeStart={rangeStart.toISOString().slice(0, 10)} rangeLabel={rangeLabel} timelineMode={timelineMode} />
 
-          <StatusLegend entries={statusLegendEntries} />
+          {/* Bar colors on this board are by classification (both timeline modes), not status. */}
+          <div data-testid="rp-classification-legend" aria-label="Activity bar colors">
+            <StatusLegend entries={RESOURCE_PLANNING_CLASSIFICATIONS.map((c) => ({ key: c.key, label: c.label, color: c.color }))} />
+          </div>
 
           {resourceRows.length === 0 ? (
-            <div className="flex flex-col items-center justify-center gap-3 rounded-lg border py-16 text-center text-muted-foreground">
+            <div data-testid="resource-planning-empty" className="flex flex-col items-center justify-center gap-3 rounded-lg border py-16 text-center text-muted-foreground">
               <Building2 className="h-8 w-8" />
-              <p className="text-sm">
-                No one participates in projects or activities matching these filters in {selectedDepartment.name}
-                {subDepartmentId ? " (this sub-department)" : ""}.
-              </p>
+              <div className="space-y-1">
+                <p className="text-sm font-medium text-foreground">{showEligible ? "No eligible users found" : "No activity participants found"}</p>
+                <p className="text-sm">
+                  {showEligible
+                    ? "No eligible department members match the current filters."
+                    : "No active department members have activities matching the current filters."}
+                </p>
+              </div>
             </div>
           ) : (
             <ResourceTimeline

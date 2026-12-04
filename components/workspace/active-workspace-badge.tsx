@@ -18,7 +18,7 @@ export function ActiveWorkspaceBadge({ name, className }: ActiveWorkspaceBadgePr
     >
       <Building2 className="h-4 w-4 text-blue-600 dark:text-blue-400" />
       <span className="flex flex-col leading-none">
-        <span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">Workspace</span>
+        <span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">Department</span>
         <span className="text-sm font-semibold text-foreground">{name ?? "—"}</span>
       </span>
     </span>

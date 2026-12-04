@@ -191,7 +191,12 @@ async function main() {
     console.log("\n=== 1. Authorization ===\n");
     as(editor);
     const g = await getProject(project.id);
-    check("GET (editor): Workspace options = current (A) + destinations with project.create (B), not C; counts 3 Activities / 1 Ticket", g.workspaceTransfer && g.workspaceTransfer.options.some((o: any) => o.id === deptA.id) && g.workspaceTransfer.options.some((o: any) => o.id === deptB.id) && !g.workspaceTransfer.options.some((o: any) => o.id === deptC.id) && g.workspaceTransfer.activityCount === 3 && g.workspaceTransfer.linkedTicketCount === 1, JSON.stringify(g.workspaceTransfer));
+    // "Department Belongs to" options list EVERY active Department (memberships irrelevant); moving is authorized separately on PATCH.
+    const activeDeptIds = (await prisma.department.findMany({ where: { isActive: true }, select: { id: true } })).map((d) => d.id).sort();
+    const inactiveDeptIds = new Set((await prisma.department.findMany({ where: { isActive: false }, select: { id: true } })).map((d) => d.id));
+    const optionIds = (g.workspaceTransfer?.options ?? []).map((o: any) => o.id);
+    check("GET (editor): Workspace options = ALL active Departments, incl. A, B and C (C without project.create); counts 3 Activities / 1 Ticket", !!g.workspaceTransfer && [deptA.id, deptB.id, deptC.id].every((id) => optionIds.includes(id)) && JSON.stringify(optionIds.slice().sort()) === JSON.stringify(activeDeptIds) && g.workspaceTransfer.activityCount === 3 && g.workspaceTransfer.linkedTicketCount === 1, JSON.stringify({ n: optionIds.length, active: activeDeptIds.length }));
+    check("...no inactive Department is offered; each option carries a companyName key (disambiguation)", !optionIds.some((id: string) => inactiveDeptIds.has(id)) && g.workspaceTransfer.options.every((o: any) => "companyName" in o));
     as(viewerA);
     check("GET (view-only): no Workspace transfer data exposed", (await getProject(project.id)).workspaceTransfer === null);
     as(editorNoDest);
@@ -208,7 +213,7 @@ async function main() {
     as(director, Role.DIRECTOR);
     const gDir = await getProject(project.id);
     r = await patchProject(project.id, { departmentId: deptB.id });
-    check("DIRECTOR without a destination membership → 403 forbidden_destination (no view-all bypass), and B isn't offered", r.status === 403 && (await r.json()).code === "forbidden_destination" && !!gDir.workspaceTransfer && !gDir.workspaceTransfer.options.some((o: any) => o.id === deptB.id), JSON.stringify(gDir.workspaceTransfer?.options?.map((o: any) => o.id)));
+    check("DIRECTOR without a destination membership → 403 forbidden_destination (no view-all bypass) — although B IS offered (listing grants nothing)", r.status === 403 && (await r.json()).code === "forbidden_destination" && !!gDir.workspaceTransfer && gDir.workspaceTransfer.options.some((o: any) => o.id === deptB.id), JSON.stringify(gDir.workspaceTransfer?.options?.length));
     as(editor);
     check("...after all rejected attempts nothing moved (Project + Activities still in A)", (await prisma.project.findUniqueOrThrow({ where: { id: project.id } })).departmentId === deptA.id && (await activityState(project.id)).every((a) => a.departmentId === deptA.id || (a.id === act2.id && a.departmentId === null)));
 
@@ -266,8 +271,17 @@ async function main() {
     as(editor);
     const keepRes = await activityRoute.PATCH(req("PATCH", { title: `A3 dest subdept ${RUN_ID}`, assignedUserIds: [assigneeA.id] }), { params: Promise.resolve({ id: act3.id }) });
     check("Editing a moved Activity while KEEPING its existing (non-B-assignable) assignee → 200", keepRes.status === 200, String(keepRes.status));
+    // Related Users are organization-wide (any ACTIVE user): adding a user
+    // with no standing in A or B is allowed; an INACTIVE one is still
+    // rejected as a new selection. The existing assignee is kept either way.
     const addRes = await activityRoute.PATCH(req("PATCH", { assignedUserIds: [assigneeA.id, outsider.id] }), { params: Promise.resolve({ id: act3.id }) });
-    check("ADDING an assignee not assignable in B → 400 assignee_not_assignable", addRes.status === 400 && (await addRes.json()).code === "assignee_not_assignable");
+    check("ADDING an active Related User with no standing in A or B → 200 (organization-wide Related Users)", addRes.status === 200, String(addRes.status));
+    const inactiveOutsider = await user("inactive-outsider");
+    await prisma.user.update({ where: { id: inactiveOutsider.id }, data: { isActive: false } });
+    const addInactiveRes = await activityRoute.PATCH(req("PATCH", { assignedUserIds: [assigneeA.id, inactiveOutsider.id] }), { params: Promise.resolve({ id: act3.id }) });
+    check("ADDING an INACTIVE user → 400 assignee_not_assignable", addInactiveRes.status === 400 && (await addInactiveRes.json()).code === "assignee_not_assignable");
+    const restoreRes = await activityRoute.PATCH(req("PATCH", { assignedUserIds: [assigneeA.id] }), { params: Promise.resolve({ id: act3.id }) });
+    check("...restoring the original assignee set → 200", restoreRes.status === 200);
 
     console.log("\n=== 6b. Resource Planning keeps retained assignees without offering them as targets ===\n");
     as(admin, Role.ADMIN);

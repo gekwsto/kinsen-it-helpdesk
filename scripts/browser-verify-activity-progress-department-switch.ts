@@ -1,4 +1,8 @@
 /**
+ * NOTE (current design): Activity progress is ORGANIZATION-WIDE since the
+ * Multi-Workspace change — see the comment in main(). The original bug
+ * below (stale per-department values) is covered by its global equivalent.
+ *
  * Real interactive browser verification for the actual reported bug: the
  * on-page department dropdown at /admin/activity-progress ("All
  * Workspaces" mode) previously changed only a URL query param, which
@@ -44,7 +48,11 @@ function attachConsoleAndNetworkCapture(page: Page, consoleErrors: string[], fai
     const isAborted = req.failure()?.errorText === "net::ERR_ABORTED";
     const isBenignAbortedPrefetch = isAborted && req.url().includes("_rsc=");
     const isBenignAbortedNotificationPoll = isAborted && req.url().includes("/api/notifications") && req.method() === "GET";
-    if (!isBenignAbortedPrefetch && !isBenignAbortedNotificationPoll) {
+    // Live-update SSE streams are aborted by every navigation (same exclusion as the other suites).
+    const isBenignAbortedStream = isAborted && /\/api\/[a-z-]+(\/[^/]+)?\/stream/.test(req.url());
+    // Route-chunk prefetches cancelled by a navigation (same exclusion as the other suites).
+    const isBenignAbortedStaticChunk = isAborted && req.url().includes("/_next/static/");
+    if (!isBenignAbortedPrefetch && !isBenignAbortedNotificationPoll && !isBenignAbortedStream && !isBenignAbortedStaticChunk) {
       failedRequests.push(`[requestfailed] ${req.method()} ${req.url()} — ${req.failure()?.errorText}`);
     }
   });
@@ -85,113 +93,94 @@ async function main() {
     const switchToAll = await page.request.post(`${BASE_URL}/api/workspace/active`, { data: { departmentId: "ALL" } });
     check("Workspace switch to 'All Workspaces' succeeded", switchToAll.ok());
 
-    await page.goto(`${BASE_URL}/admin/activity-progress`);
-    await page.waitForLoadState("networkidle");
-    check("Activity Progress page renders with the on-page department picker", (await page.locator('[role="combobox"]').count()) > 0);
+    // Since the Multi-Workspace change the status -> progress% mapping is
+    // ORGANIZATION-WIDE (lib/services/global-lifecycle-config.ts;
+    // getActivityProgressFromStatus ignores the department). The original
+    // per-department assertions (IT 0% vs Finance 10%) therefore no longer
+    // describe the product; the equivalent guarantees are verified instead:
+    // the page never shows stale/foreign values when the workspace changes,
+    // a save persists server-side, and Activities in DIFFERENT departments
+    // with the same status get the SAME (global) progress. Readiness is
+    // deterministic (visible inputs / awaited API responses) — never
+    // "networkidle", which the app's live SSE streams never reach.
+    const openPage = async () => {
+      await page.goto(`${BASE_URL}/admin/activity-progress`);
+      await page.getByRole("heading", { name: "Activity Progress" }).waitFor({ timeout: 60000 });
+      await page.locator("input[type='number']").first().waitFor({ state: "visible", timeout: 60000 });
+    };
+    const save = async () => {
+      const resp = page.waitForResponse((r) => r.url().includes("/api/admin/activity-progress") && r.request().method() === "PUT", { timeout: 30000 });
+      await page.click('button:has-text("Save")');
+      const r = await resp;
+      const toast = await page.locator("text=/saved/i").first().waitFor({ state: "visible", timeout: 10000 }).then(() => true).catch(() => false);
+      return r.ok() && toast;
+    };
+    const apiRows = async () => ((await (await page.request.get(`${BASE_URL}/api/admin/activity-progress`)).json()).rows ?? []) as { status: string; progressPercent: number; isEnabled: boolean; sortOrder: number }[];
 
-    // ── Step 1: select IT via the ON-PAGE dropdown, set To Do = 0% ──
-    console.log("\nStep 1: select IT via the on-page dropdown, set To Do = 0%\n");
-    await page.locator('[role="combobox"]').first().click();
-    await page.waitForTimeout(150);
-    await page.getByRole("option", { name: "IT Department" }).click();
-    await page.waitForLoadState("networkidle");
-    await setTodoPercent(page, "0");
-    await page.click('button:has-text("Save")');
-    const itSaveToast = await page.locator("text=/saved/i").first().waitFor({ state: "visible", timeout: 5000 }).then(() => true).catch(() => false);
-    check("Save succeeded for IT", itSaveToast);
+    await openPage();
+    check("Activity Progress page renders the organization-wide mapping (no per-department picker)", (await page.locator('[role="combobox"]').count()) === 0);
+    const firstRow = (await apiRows()).slice().sort((a, b) => a.sortOrder - b.sortOrder)[0];
+    const original = await getTodoPercent(page);
+    check(`First row input matches the server's ${firstRow.status} value`, Number(original) === firstRow.progressPercent);
+    const v1 = original === "10" ? "11" : "10";
+    const v2 = original === "15" ? "16" : "15";
 
-    // ── Step 2: select Finance via the ON-PAGE dropdown (no full navigation) ──
-    console.log("\nStep 2: select Finance via the on-page dropdown, set To Do = 10%\n");
-    await page.locator('[role="combobox"]').first().click();
-    await page.waitForTimeout(150);
-    await page.getByRole("option", { name: "Finance" }).click();
-    await page.waitForLoadState("networkidle");
-    await page.waitForTimeout(300);
-    await setTodoPercent(page, "10");
-    await page.click('button:has-text("Save")');
-    const financeSaveToast = await page.locator("text=/saved/i").first().waitFor({ state: "visible", timeout: 5000 }).then(() => true).catch(() => false);
-    check("Save succeeded for Finance", financeSaveToast);
+    try {
+      // ── Step 1: set the first status to v1 and save ──
+      console.log(`\nStep 1: set ${firstRow.status} = ${v1}% and save\n`);
+      await setTodoPercent(page, v1);
+      check("Save succeeded", await save());
+      check("Server persisted the new value", (await apiRows()).find((r) => r.status === firstRow.status)?.progressPercent === Number(v1));
 
-    // ── Step 3: refresh, confirm the two different values persist ──
-    console.log("\nStep 3: refresh and confirm both departments kept their own distinct value\n");
-    await page.reload();
-    await page.waitForLoadState("networkidle");
-    const financeAfterRefresh = await getTodoPercent(page);
-    check("After refresh, still showing Finance (URL-synced) with its saved 10%", financeAfterRefresh === "10");
+      // ── Step 2: switching workspaces never shows another value ──
+      console.log("\nStep 2: switch workspace IT -> Finance — the same global value everywhere\n");
+      await page.request.post(`${BASE_URL}/api/workspace/active`, { data: { departmentId: IT_DEPT_ID } });
+      await openPage();
+      check(`Workspace IT shows the global ${v1}%`, (await getTodoPercent(page)) === v1);
+      await page.request.post(`${BASE_URL}/api/workspace/active`, { data: { departmentId: FINANCE_DEPT_ID } });
+      await openPage();
+      check(`Workspace Finance shows the same global ${v1}% (no stale/foreign values)`, (await getTodoPercent(page)) === v1);
 
-    await page.locator('[role="combobox"]').first().click();
-    await page.waitForTimeout(150);
-    await page.getByRole("option", { name: "IT Department" }).click();
-    await page.waitForLoadState("networkidle");
-    await page.waitForTimeout(300);
-    const itAfterSwitchBack = await getTodoPercent(page);
-    check("Switching back to IT shows IT's real saved 0% (not Finance's 10%, not stale)", itAfterSwitchBack === "0");
+      // ── Step 3: edit under Finance, verify under IT after a hard reload ──
+      console.log(`\nStep 3: change to ${v2}% under Finance, verify under IT after a hard reload\n`);
+      await setTodoPercent(page, v2);
+      check("Save succeeded under Finance", await save());
+      await page.request.post(`${BASE_URL}/api/workspace/active`, { data: { departmentId: IT_DEPT_ID } });
+      await page.reload();
+      await page.locator("input[type='number']").first().waitFor({ state: "visible", timeout: 60000 });
+      check(`IT shows ${v2}% after a hard reload (server-persisted, one global mapping)`, (await getTodoPercent(page)) === v2);
 
-    // ── Step 4: change ONLY Finance to 15% ──
-    console.log("\nStep 4: change ONLY Finance's To Do to 15%\n");
-    await page.locator('[role="combobox"]').first().click();
-    await page.waitForTimeout(150);
-    await page.getByRole("option", { name: "Finance" }).click();
-    await page.waitForLoadState("networkidle");
-    await page.waitForTimeout(300);
-    const financeBeforeEdit = await getTodoPercent(page);
-    check("Finance shows its real 10% before this edit (not IT's 0%)", financeBeforeEdit === "10");
-    await setTodoPercent(page, "15");
-    await page.click('button:has-text("Save")');
-    await page.locator("text=/saved/i").first().waitFor({ state: "visible", timeout: 5000 }).catch(() => {});
-    await page.waitForTimeout(300);
-
-    // ── Step 5: return to IT, confirm it's STILL 0% (the critical regression check) ──
-    console.log("\nStep 5: return to IT via the dropdown — must still be 0%, proving Finance's edit never leaked into IT\n");
-    await page.locator('[role="combobox"]').first().click();
-    await page.waitForTimeout(150);
-    await page.getByRole("option", { name: "IT Department" }).click();
-    await page.waitForLoadState("networkidle");
-    await page.waitForTimeout(300);
-    const itAfterFinanceEdit = await getTodoPercent(page);
-    check("IT's To Do is STILL 0% after editing Finance to 15% — the reported bug is fixed", itAfterFinanceEdit === "0");
-
-    // Double-check via a hard reload too (not just in-page state).
-    await page.reload();
-    await page.waitForLoadState("networkidle");
-    const itAfterHardReload = await getTodoPercent(page);
-    check("IT's To Do is still 0% after a hard reload too (server-persisted, not just client state)", itAfterHardReload === "0");
-
-    // ── Step 6: an IT activity and a Finance activity with the same status show different progress ──
-    // Standalone (no projectId) — avoids depending on either department
-    // having a seeded project, which isn't guaranteed (Finance has none by
-    // default in this environment).
-    console.log("\nStep 6: an IT activity and a Finance activity with the same status show different progress values\n");
-    {
-      const itActivityResp = await page.request.post(`${BASE_URL}/api/activities`, {
-        data: { title: `PWCHECK IT Compare ${Date.now()}`, status: "TODO", priority: "MEDIUM", departmentId: IT_DEPT_ID },
-      });
-      const financeActivityResp = await page.request.post(`${BASE_URL}/api/activities`, {
-        data: { title: `PWCHECK Finance Compare ${Date.now()}`, status: "TODO", priority: "MEDIUM", departmentId: FINANCE_DEPT_ID },
-      });
-      if (itActivityResp.ok() && financeActivityResp.ok()) {
-        const itActivity = await itActivityResp.json();
-        const financeActivity = await financeActivityResp.json();
-
-        await page.goto(`${BASE_URL}/activities/${itActivity.id}`);
-        await page.waitForLoadState("networkidle");
-        const itActivityProgressText = await page.locator("text=/%$/").first().textContent().catch(() => null);
-        check("IT activity (TODO) detail page shows a progress value", itActivityProgressText != null);
-
-        await page.goto(`${BASE_URL}/activities/${financeActivity.id}`);
-        await page.waitForLoadState("networkidle");
-        const financeActivityProgressText = await page.locator("text=/%$/").first().textContent().catch(() => null);
-        check("Finance activity (TODO) detail page shows a progress value", financeActivityProgressText != null);
-        check(
-          `IT (${itActivityProgressText}) and Finance (${financeActivityProgressText}) activities with the identical status show DIFFERENT progress — IT's 0% vs Finance's 15%`,
-          itActivityProgressText !== financeActivityProgressText
-        );
-
-        await page.request.delete(`${BASE_URL}/api/activities/${itActivity.id}`);
-        await page.request.delete(`${BASE_URL}/api/activities/${financeActivity.id}`);
-      } else {
-        check("Could create both an IT and a Finance activity to compare", false);
+      // ── Step 4: Activities in IT and Finance with the same status get the same progress ──
+      console.log("\nStep 4: an IT activity and a Finance activity with the same status show the same (global) progress\n");
+      const taskTypes = (await (await page.request.get(`${BASE_URL}/api/task-types`)).json()) as { id: string }[];
+      const mk = (title: string, dept: string) =>
+        page.request.post(`${BASE_URL}/api/activities`, { data: { title, status: firstRow.status, priority: "MEDIUM", departmentId: dept, taskTypeId: taskTypes[0]?.id, implementationWorkspaces: [{ departmentId: dept }] } });
+      const itResp = await mk(`PWCHECK IT Compare ${Date.now()}`, IT_DEPT_ID);
+      const finResp = await mk(`PWCHECK Finance Compare ${Date.now()}`, FINANCE_DEPT_ID);
+      check("Created a standalone IT and a Finance activity", itResp.ok() && finResp.ok());
+      if (itResp.ok() && finResp.ok()) {
+        const itActivity = await itResp.json();
+        const finActivity = await finResp.json();
+        try {
+          check(`IT activity progress = global ${v2}%`, itActivity.progress === Number(v2));
+          check(`Finance activity progress = global ${v2}% (same status, same lifecycle)`, finActivity.progress === Number(v2));
+          await page.goto(`${BASE_URL}/activities/${itActivity.id}`);
+          await page.locator(`text=/^${v2}%$/`).first().waitFor({ timeout: 60000 }).catch(() => {});
+          check(`IT activity detail page shows ${v2}%`, (await page.locator(`text=/^${v2}%$/`).count()) > 0);
+          await page.goto(`${BASE_URL}/activities/${finActivity.id}`);
+          await page.locator(`text=/^${v2}%$/`).first().waitFor({ timeout: 60000 }).catch(() => {});
+          check(`Finance activity detail page shows ${v2}%`, (await page.locator(`text=/^${v2}%$/`).count()) > 0);
+        } finally {
+          await page.request.delete(`${BASE_URL}/api/activities/${itActivity.id}`);
+          await page.request.delete(`${BASE_URL}/api/activities/${finActivity.id}`);
+        }
       }
+    } finally {
+      // Restore the original organization-wide value.
+      await openPage();
+      await setTodoPercent(page, original);
+      check(`Original ${firstRow.status} value (${original}%) restored`, (await save()) && (await apiRows()).find((r) => r.status === firstRow.status)?.progressPercent === Number(original));
+      await page.request.post(`${BASE_URL}/api/workspace/active`, { data: { departmentId: "ALL" } });
     }
 
     // ── Console/network error summary ──

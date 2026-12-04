@@ -1,17 +1,22 @@
 /**
  * Live browser verification that the Project Request form's Department
- * combobox can now reach a Department BEYOND the initial, take-bounded
- * list (WORKSPACE_LIST_TAKE=20 in lib/services/workspace-service.ts) via
- * the new remoteSearch wiring (components/project-requests/project-request-form.tsx),
- * which reuses the existing GET /api/workspace/search endpoint — the
- * concrete repro for "IT Department doesn't show up" on a dev DB with
- * 100+ departments (IT Department sorts well past position 20
- * alphabetically).
+ * combobox reaches a Department that sorts BEYOND position
+ * WORKSPACE_LIST_TAKE (20) — the concrete repro for "IT Department doesn't
+ * show up" on a DB with many departments. The field now loads every active
+ * destination department up front (no take-bound, no remote search), so
+ * this asserts the list is complete, searchable and selectable. Uses test-owned departments only: 21 fillers that sort
+ * before a target guarantee the target is past the initial 20.
  *
- * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-project-request-department-remote-search.ts
+ * Usage: BASE_URL=http://localhost:3001 node --env-file=.env --require ./scripts/test-support-server-only-stub.cjs --import tsx scripts/browser-verify-project-request-department-remote-search.ts
  */
 import { chromium, type Page, type ConsoleMessage } from "playwright";
 import { prisma } from "@/lib/prisma";
+import { createDepartment } from "@/lib/services/department-service";
+import { WORKSPACE_LIST_TAKE } from "@/lib/services/workspace-service";
+import { listProjectRequestDestinationDepartments } from "@/lib/services/project-request-service";
+import { waitForAppShellReady, waitForHydrated } from "./browser-readiness";
+
+const TAG = `bvprdrs-${Date.now()}`;
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:3000";
 const ADMIN_EMAIL = process.env.VERIFY_EMAIL || "admin@kinsen.gr";
@@ -45,16 +50,21 @@ async function main() {
 
   const browser = await chromium.launch();
   const consoleErrors: string[] = [];
+  const deptIds: string[] = [];
 
   try {
-    const itDept = await prisma.department.findFirst({ where: { name: "IT Department" }, select: { id: true, name: true } });
-    if (!itDept) {
-      console.log("No 'IT Department' row found — skipping (nothing to reproduce against).");
-      console.log(`0 passed, 0 failed`);
-      process.exit(0);
+    // Deterministic, test-owned fixtures (no dependency on existing rows or
+    // their alphabetical positions): WORKSPACE_LIST_TAKE + 1 filler
+    // departments that sort BEFORE the target guarantee the target is beyond
+    // the initial, take-bounded list — whatever else the database contains.
+    for (let i = 0; i <= WORKSPACE_LIST_TAKE; i++) {
+      const d = await createDepartment({ name: `${TAG} A Filler ${String(i).padStart(2, "0")}`, slug: `${TAG}-filler-${i}` });
+      deptIds.push(d.id);
     }
-    const rankBefore = await prisma.department.count({ where: { isActive: true, name: { lt: itDept.name } } });
-    console.log(`\n"IT Department" alphabetical rank (0-indexed) among active departments: ${rankBefore}\n`);
+    const target = await createDepartment({ name: `${TAG} Z Remote Target`, slug: `${TAG}-target` });
+    deptIds.push(target.id);
+    const rankBefore = await prisma.department.count({ where: { isActive: true, name: { lt: target.name } } });
+    check(`(fixture) the target sorts beyond the initial list (rank ${rankBefore} ≥ ${WORKSPACE_LIST_TAKE})`, rankBefore >= WORKSPACE_LIST_TAKE);
 
     const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
     const page = await context.newPage();
@@ -69,45 +79,61 @@ async function main() {
       page.click('button:has-text("Sign in as Admin")'),
     ]);
     check("Login redirected away from /login", !page.url().includes("/login"));
+    await waitForAppShellReady(page);
 
     console.log("\n=== 1. Open /project-requests/new, open the Department combobox ===\n");
     await page.goto(`${BASE_URL}/project-requests/new`);
-    await page.waitForLoadState("load");
+    await waitForHydrated(page, "#departmentId");
+    // Field-specific: the Department combobox and ITS OWN popover only.
     const deptTrigger = page.locator("#departmentId");
+    const field = deptTrigger.locator("xpath=..");
     await deptTrigger.click();
-    await page.waitForTimeout(300);
-    let bodyText = await page.locator("body").innerText();
-    check(
-      `"IT Department" is NOT in the initial (take-bounded) list before any search (rank ${rankBefore} > 20)`,
-      rankBefore < 20 || !bodyText.includes("IT Department")
-    );
+    const searchInput = field.locator('input[placeholder="Search departments..."]');
+    await searchInput.waitFor({ timeout: 10000 });
+    const options = async () => (await field.getByRole("option").allInnerTexts()).map((t) => t.trim());
+    // Current design (commit d4962fc): the Department field loads EVERY
+    // active destination department up front (listProjectRequestDestinationDepartments)
+    // — no take-bound, so no remote-search fallback is needed any more. The
+    // original bug ("a department past position 20 can't be reached") is
+    // covered by asserting the list is complete and the target is findable.
+    const expected = await listProjectRequestDestinationDepartments();
+    const initial = await options();
+    check("The initial list is populated immediately", initial.length > 0);
+    check(`The initial list is COMPLETE (every active destination department: ${expected.length}), not take-bounded to ${WORKSPACE_LIST_TAKE}`, initial.length === expected.length && initial.length > WORKSPACE_LIST_TAKE, `${initial.length} vs ${expected.length}`);
+    check("…and already contains the target that sorts past position 20", initial.includes(target.name));
 
-    console.log('\n=== 2. Searching "IT Department" reaches it via the remote search fallback ===\n');
-    const searchInput = page.locator('input[placeholder="Search workspaces…"]');
-    const searchResponse = page.waitForResponse((res) => res.url().includes("/api/workspace/search"), { timeout: 8000 }).catch(() => null);
-    await searchInput.fill("IT Department");
-    await searchResponse;
-    await page.waitForTimeout(500);
-    bodyText = await page.locator("body").innerText();
-    check('Searching "IT Department" now shows it, even though it was missing from the initial list', bodyText.includes("IT Department"));
+    console.log("\n=== 2. Searching the target's name finds it ===\n");
+    // The currently-selected value (the form may preselect the header's
+    // department) always stays pinned on top — exclude it from the match check.
+    const preselected = (await deptTrigger.innerText()).trim();
+    await searchInput.fill(target.name);
+    const searched = (await options()).filter((o) => o !== preselected);
+    check("Searching shows exactly the target (besides the pinned current selection)", searched.length === 1 && searched[0] === target.name, JSON.stringify(searched));
 
     console.log("\n=== 3. Selecting it updates the form value ===\n");
-    await page.locator('[role="option"]', { hasText: "IT Department" }).first().click();
-    await page.waitForTimeout(300);
-    check("Trigger now shows 'IT Department' as selected", (await deptTrigger.innerText()).includes("IT Department"));
+    await field.getByRole("option", { name: target.name }).click();
+    await searchInput.waitFor({ state: "hidden", timeout: 5000 }).catch(() => {});
+    check("Trigger now shows the target as selected", (await deptTrigger.innerText()).includes(target.name));
 
     console.log("\n=== 4. Reopening shows a populated list immediately, with no stale search query ===\n");
     await deptTrigger.click();
-    await page.waitForTimeout(300);
-    const reopenedSearchInput = page.locator('input[placeholder="Search workspaces…"]');
-    check("Search input is present and empty again (not a stale 'IT Department' query from before)", (await reopenedSearchInput.inputValue()) === "");
-    bodyText = await page.locator("body").innerText();
-    check("The original (take-bounded) list is shown immediately — no network wait for an empty query", bodyText.includes("No workspaces available.") === false);
+    await searchInput.waitFor({ timeout: 10000 });
+    check("Search input is present and empty again (not a stale query from before)", (await searchInput.inputValue()) === "");
+    const reopened = await options();
+    check("The list is shown immediately, with the selected target pinned first", reopened.length > 0 && reopened[0] === target.name, JSON.stringify(reopened.slice(0, 2)));
 
     console.log("\n=== No console errors throughout ===\n");
     check("Zero console/page errors observed", consoleErrors.length === 0, consoleErrors.join("\n"));
   } finally {
     await browser.close();
+    for (const [label, fn] of [
+      ["ticket categories", () => prisma.ticketCategory.deleteMany({ where: { departmentId: { in: deptIds } } })],
+      ["ticket priorities", () => prisma.ticketPriority.deleteMany({ where: { departmentId: { in: deptIds } } })],
+      ["ticket statuses", () => prisma.ticketStatus.deleteMany({ where: { departmentId: { in: deptIds } } })],
+      ["departments", () => prisma.department.deleteMany({ where: { id: { in: deptIds } } })],
+    ] as [string, () => Promise<unknown>][]) {
+      try { await fn(); } catch (err) { console.warn(`Cleanup step failed (non-fatal): ${label}`, err instanceof Error ? err.message : err); }
+    }
     await prisma.$disconnect();
   }
 

@@ -17,7 +17,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { formatDate } from "@/lib/utils";
-import { ChevronRight, Loader2, CheckCircle2, Circle, Pencil, Ticket, GitMerge, Trash2, Plus, Users, Calendar, Wallet } from "lucide-react";
+import { ChevronRight, Loader2, CheckCircle2, Circle, Pencil, Ticket, GitMerge, Trash2, Plus, Users, Calendar, Wallet, Tag } from "lucide-react";
+import { ActivityClassificationSummary } from "@/components/activities/activity-classification-fields";
 import { ActivityStatus, ActivityPriority } from "@prisma/client";
 import { formatTicketNumber } from "@/lib/utils";
 import { ActivityDeleteButton } from "@/components/activities/activity-delete-button";
@@ -65,6 +66,8 @@ interface Activity {
   // non-null). See app/api/activities/[id]/route.ts.
   expectedStartDate?: string | null;
   expectedFinishDate?: string | null;
+  isExtraRequirement?: boolean;
+  isDayToDayTask?: boolean;
   expectedDays?: number | null;
   actualDays?: number | null;
   owner?: { id: string; name: string | null; email: string; image?: string | null } | null;
@@ -635,7 +638,7 @@ export function ActivityDetailClient({ id, canManageDependencies }: Props) {
                   reasoning extends to the whole section itself staying
                   visible for an editor even on a bare Activity with no
                   dates/project request yet. */}
-              {(activity.startDate || activity.dueDate || activity.project?.projectRequestId || activity.canEditActivity) && (
+              {(activity.startDate || activity.dueDate || activity.expectedStartDate || activity.expectedFinishDate || activity.project?.projectRequestId || activity.canEditActivity) && (
                 <div className="space-y-2">
                   <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide flex items-center gap-1">
                     <Calendar className="h-3 w-3" /> Timeline
@@ -665,7 +668,10 @@ export function ActivityDetailClient({ id, canManageDependencies }: Props) {
                         />
                       </div>
                     )}
-                    {activity.project?.projectRequestId && (
+                    {/* Expected Start/Finish — every Activity (optional outside
+                        request-origin). Same visibility rule as Start/Due:
+                        a read-only viewer sees them only when set. */}
+                    {(activity.expectedStartDate || activity.expectedFinishDate || activity.project?.projectRequestId || activity.canEditActivity) && (
                       <>
                         <div>
                           <p className="text-xs text-muted-foreground mb-1">Expected Start</p>
@@ -691,15 +697,25 @@ export function ActivityDetailClient({ id, canManageDependencies }: Props) {
                           <p className="text-xs text-muted-foreground mb-1">Expected Days</p>
                           <p className="font-medium">{typeof activity.expectedDays === "number" ? `${activity.expectedDays} working day(s)` : "Not set"}</p>
                         </div>
-                        <div>
-                          <p className="text-xs text-muted-foreground mb-1">Actual Days</p>
-                          <p className="font-medium">{typeof activity.actualDays === "number" ? `${activity.actualDays} working day(s)` : "Not set until completion"}</p>
-                        </div>
                       </>
+                    )}
+                    {activity.project?.projectRequestId && (
+                      <div>
+                        <p className="text-xs text-muted-foreground mb-1">Actual Days</p>
+                        <p className="font-medium">{typeof activity.actualDays === "number" ? `${activity.actualDays} working day(s)` : "Not set until completion"}</p>
+                      </div>
                     )}
                   </div>
                 </div>
               )}
+
+              {/* Classification — every Activity. */}
+              <div className="space-y-2">
+                <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide flex items-center gap-1">
+                  <Tag className="h-3 w-3" /> Classification
+                </p>
+                <ActivityClassificationSummary isExtraRequirement={activity.isExtraRequirement ?? false} isDayToDayTask={activity.isDayToDayTask ?? false} />
+              </div>
 
               {/* Financial / Setup — request-origin-only, same gating as
                   the old "Project Request Setup" card. */}

@@ -257,6 +257,9 @@ async function main() {
         departmentId: dept.id,
         expectedStartDate: "2026-11-01",
         expectedFinishDate: "2026-11-06",
+        // Entered manually (= the 4 working days) — a MANUAL Expected Days,
+        // so the date-only change in step 13 keeps it.
+        expectedDaysOverride: 4,
         taskTypeId: reqType.id,
         taskSubTypeId: taskTypeB.id,
         ownerId: worker1.id,

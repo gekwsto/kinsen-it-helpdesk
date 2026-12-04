@@ -175,7 +175,8 @@ async function main() {
     console.log("\nLogging in as admin...\n");
     await login(page, ADMIN_EMAIL, ADMIN_PASSWORD);
 
-    const url = `${BASE_URL}/projects/resource-planning?departmentId=${dept.id}&view=week&from=${todayYmd}`;
+    // eligible=1: the idle "Pad Agent" members have no Activities, so they are rows only with "Show eligible users".
+    const url = `${BASE_URL}/projects/resource-planning?departmentId=${dept.id}&view=week&from=${todayYmd}&eligible=1`;
 
     // Deterministic application readiness (no "networkidle": the app keeps a
     // persistent realtime EventSource open, so the network never goes idle):

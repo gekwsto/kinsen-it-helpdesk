@@ -21,7 +21,7 @@ export default async function ProjectParentsAdminPage() {
       <div>
         <h1 className="text-2xl font-bold">Project Parent</h1>
         <p className="text-muted-foreground mt-1">
-          Group Projects from any Workspace under a common business initiative. A Parent is an organizational label only — it never changes a Project&apos;s Workspace, permissions, status or dates.
+          Group Projects from any Department under a common business initiative. A Parent is an organizational label only — it never changes a Project&apos;s Department, permissions, status or dates.
         </p>
       </div>
       <ProjectParentManager initialParents={parents.map(({ id, name, description, projectCount }) => ({ id, name, description, projectCount }))} />

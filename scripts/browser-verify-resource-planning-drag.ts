@@ -183,7 +183,9 @@ async function main() {
     console.log("\nLogging in as admin...\n");
     await login(page);
 
-    const boardUrl = `${BASE_URL}/projects/resource-planning?departmentId=${dept.id}`;
+    // "Show eligible users" ON: the drop target (Agent Two, an eligible member) has no Activity of its own,
+    // so under the strict membership + Activity rule its row appears through the toggle — the real drag flow.
+    const boardUrl = `${BASE_URL}/projects/resource-planning?departmentId=${dept.id}&eligible=1`;
     async function gotoBoard() {
       await page.goto(boardUrl);
       // Deterministic readiness (networkidle never settles: the header keeps

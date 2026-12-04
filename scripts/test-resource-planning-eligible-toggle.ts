@@ -3,20 +3,24 @@
  * getResourcePlanningResources(scope, { includeEligible }) and
  * getResourcePlanningData(viewer, { includeEligible }).
  *
- *  E1. Default (no option) and includeEligible:false: participants only — an
- *      eligible non-participant has no row.
+ *  E1. Default (no option) and includeEligible:false: department members who
+ *      own / are assigned to an in-scope Activity only — an eligible
+ *      non-participant has no row.
  *  E2. includeEligible:true adds that user once, isParticipant:false, with
  *      exactly the eligibility flags of assignment-eligibility-service.
  *  E3. Deduplication: a user who is BOTH participant and eligible appears
  *      once, isParticipant:true; ids are unique overall.
- *  E4. ON = participants ∪ activity-assignable ∪ project-assignable, exactly
- *      (nothing else); every added row has a non-empty assignableFor.
+ *  E4. ON = default rows ∪ (activity-/project-assignable users who are ACTIVE
+ *      MEMBERS of the department), exactly — assignable non-members (e.g. an
+ *      administrator's global fallback) never; every added row has a
+ *      non-empty assignableFor.
  *  E5. Inactive users never appear (eligible member or participant).
  *  E6. Department isolation: another department's eligible member never
  *      appears here with the toggle ON (but does in their own department).
  *  E7. Sub-department narrowing still applies to the added users.
- *  E8. A participant with no eligibility keeps its row (assignableFor []) in
- *      both modes.
+ *  E8. A department MEMBER taking part in an Activity without assignability
+ *      keeps its row (assignableFor []) in both modes; a NON-member assignee
+ *      never gets a row in either mode.
  *  E9. getResourcePlanningData forwards the flag; events / unscheduled are
  *      identical in both modes (the toggle never changes workload data).
  *  E10. A viewer without access to a department is denied with the toggle
@@ -66,10 +70,12 @@ async function main() {
     const eligibleInSub = await mk("EligibleInSub"); // eligible, no participation, in the sub-department
     const inactiveEligible = await mk("InactiveEligible", { isActive: false });
     const otherDeptEligible = await mk("OtherDeptEligible"); // eligible in B only
-    const orphanParticipant = await mk("OrphanParticipant"); // participant, no eligibility
+    const orphanParticipant = await mk("OrphanParticipant"); // member (VIEWER) + participant, no eligibility
+    const nonMemberAssignee = await mk("NonMemberAssignee"); // assigned to the activity, not a member
     const viewerAdmin = await mk("ViewerAdmin", { role: Role.ADMIN });
     for (const u of [partEligible, eligibleIdle, eligibleInSub, inactiveEligible]) await member(u.id, deptA.id);
     await member(otherDeptEligible.id, deptB.id);
+    await membershipFixture.create({ data: { userId: orphanParticipant.id, departmentId: deptA.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL } });
     for (const u of [partEligible, eligibleInSub]) {
       await prisma.subDepartmentMembership.create({ data: { userId: u.id, subDepartmentId: sub.id, departmentId: deptA.id, source: MembershipSource.MANUAL } });
     }
@@ -82,7 +88,7 @@ async function main() {
     const today = new Date(new Date().toISOString().slice(0, 10) + "T00:00:00.000Z");
     const rpetActivity = await fixtureCreateActivity(prisma, {
       data: { title: `RPET Activity ${RUN}`, projectId: project.id, departmentId: deptA.id, subDepartmentId: sub.id, status: ActivityStatus.IN_PROGRESS,
-        startDate: today, dueDate: today, assignedUsers: { connect: [{ id: partEligible.id }, { id: orphanParticipant.id }] } },
+        startDate: today, dueDate: today, assignedUsers: { connect: [{ id: partEligible.id }, { id: orphanParticipant.id }, { id: nonMemberAssignee.id }] } },
     });
     // Implemented by deptA, implementation sub-department = sub (the RP sub-department filter reads the association).
     await attachOwnDepartmentWorkspaces({ activityIds: [rpetActivity.id] });
@@ -108,8 +114,10 @@ async function main() {
     const pe = find(on, partEligible.id);
     check("E3a. participant + eligible user appears once, isParticipant:true", pe.length === 1 && pe[0].isParticipant === true && pe[0].assignableFor.includes("activity"));
     check("E3b. no duplicate ids in ON", new Set(ids(on)).size === on.length);
-    const expected = new Set([...off.map((r) => r.id), ...actElig.map((u) => u.id), ...projElig.map((u) => u.id)]);
-    check("E4a. ON = participants ∪ activity-assignable ∪ project-assignable, exactly", expected.size === on.length && ids(on).every((id) => expected.has(id)));
+    const membersA = new Set((await prisma.departmentMembership.findMany({ where: { departmentId: deptA.id, isActive: true, user: { isActive: true } }, select: { userId: true } })).map((m) => m.userId));
+    const expected = new Set([...off.map((r) => r.id), ...[...actElig, ...projElig].map((u) => u.id).filter((id) => membersA.has(id))]);
+    check("E4a. ON = default rows ∪ (assignable users who are active members), exactly", expected.size === on.length && ids(on).every((id) => expected.has(id)));
+    check("E4a'. assignable NON-members (e.g. the administrator viewer) never appear with the toggle ON", !ids(on).includes(viewerAdmin.id) && [...actElig, ...projElig].some((u) => !membersA.has(u.id)) && on.every((r) => membersA.has(r.id)));
     check("E4b. every added (non-participant) row is assignable for something", on.filter((r) => !r.isParticipant).every((r) => r.assignableFor.length > 0));
     check("E4c. OFF rows are unchanged in ON (same flags, still participants)", off.every((r) => JSON.stringify(find(on, r.id)[0]) === JSON.stringify(r)));
     check("E5. inactive eligible member never appears", !ids(on).includes(inactiveEligible.id) && !ids(off).includes(inactiveEligible.id));
@@ -119,7 +127,8 @@ async function main() {
     check("E6c. ...and none of department A's members leak into B", ![eligibleIdle.id, eligibleInSub.id, partEligible.id].some((id) => ids(onB).includes(id)));
     const orphanOn = find(on, orphanParticipant.id)[0];
     const orphanOff = find(off, orphanParticipant.id)[0];
-    check("E8. participant without eligibility keeps its row in both modes (assignableFor [])", !!orphanOn && !!orphanOff && orphanOn.isParticipant && JSON.stringify(orphanOn.assignableFor) === "[]");
+    check("E8. member taking part without eligibility keeps its row in both modes (assignableFor [])", !!orphanOn && !!orphanOff && orphanOn.isParticipant && JSON.stringify(orphanOn.assignableFor) === "[]");
+    check("E8b. a NON-member assignee never gets a row (OFF or ON)", !ids(off).includes(nonMemberAssignee.id) && !ids(on).includes(nonMemberAssignee.id));
 
     console.log("\n=== Sub-department ===\n");
     const subOn = await getResourcePlanningResources({ departmentId: deptA.id, subDepartmentId: sub.id }, { includeEligible: true });

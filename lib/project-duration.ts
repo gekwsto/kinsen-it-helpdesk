@@ -18,7 +18,7 @@ import { calculateWorkingDays } from "@/lib/date-only";
  *
  * Isomorphic (no server-only imports) so the create/edit forms preview the
  * automatic value with exactly the same calculation the server persists.
- * Activity durations are NOT handled here (see lib/date-only.ts).
+ * Activity Expected Days reuses the same resolution (resolveActivityExpectedDays).
  */
 
 /** Upper bound for a manual override — well beyond any real Project, guards against absurd input. */
@@ -66,42 +66,29 @@ export function resolveProjectDuration(params: {
 }
 
 /**
- * Activity Expected Days — the SAME manual-estimation semantics as the
+ * Activity Expected Days — the SAME manual/automatic semantics as the
  * Project-level Expected Total Initial Days (resolveProjectDuration above),
- * applied per Activity origin:
+ * for EVERY Activity (request-origin, regular Project or standalone),
+ * persisted as ProjectActivity.expectedDays + expectedDaysOverridden:
  *
- *  - Request-origin Activity (its Project has projectRequestId): Expected
- *    Days is a MANUAL estimate once the Activity exists. Its initial value
- *    is fixed at creation; afterwards only an explicit user edit changes it.
- *    Expected Start / Finish are independent scheduling fields — moving
- *    them (edit form, inline date edit, Project Gantt or Resource Planning
- *    drag) never recalculates or overwrites it.
- *      override number    → that value (explicit manual edit)
- *      override null      → explicit reset: recomputed once from the current
- *                           Expected dates (same as the Project-level reset)
- *      override undefined → unchanged, whatever happened to the dates
- *    Implemented by treating the stored value as MANUAL (`overridden: true`)
- *    in resolveProjectDuration — no separate flag/column needed.
+ *   override number    → MANUAL: that value; survives later date changes
+ *   override null      → reset to AUTOMATIC: recalculated from the dates
+ *   override undefined → keep the mode: a manual value stays as stored; an
+ *                        automatic one is recalculated only when an
+ *                        Expected date actually changed
  *
- *  - Any other Activity: unchanged behaviour — recomputed from the Expected
- *    dates whenever either date actually changes (working days,
- *    lib/date-only.ts); never manually editable (callers reject an override).
- *
+ * The single rule for every caller (create, edit form, inline date edit,
+ * Project Gantt / Resource Planning drag — all through the Activity API).
  * Returns null when Expected Days must be left exactly as stored.
  */
 export function resolveActivityExpectedDays(params: {
-  requestOrigin: boolean;
   override: number | null | undefined;
   expectedDatesChanged: boolean;
   start: DateInput;
   finish: DateInput;
-  currentValue: number | null;
-}): { value: number | null } | null {
-  const { requestOrigin, override, expectedDatesChanged, start, finish, currentValue } = params;
-  if (requestOrigin) {
-    if (override === undefined) return null;
-    return { value: resolveProjectDuration({ start, finish, override, current: { value: currentValue, overridden: true } }).value };
-  }
-  if (!expectedDatesChanged) return null;
-  return { value: calculateProjectDurationDays(start, finish) };
+  current: ResolvedProjectDuration | null;
+}): ResolvedProjectDuration | null {
+  const { override, expectedDatesChanged, start, finish, current } = params;
+  if (override === undefined && !expectedDatesChanged) return null;
+  return resolveProjectDuration({ start, finish, override, current });
 }

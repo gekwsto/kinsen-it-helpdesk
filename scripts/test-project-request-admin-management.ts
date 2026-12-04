@@ -146,7 +146,19 @@ async function main() {
     check("H2f. Approver filter — intermediate assignment", ids(byAppr).has(r1.id) && !ids(byAppr).has(r7.id));
     check("H2g. Approver filter — final approver", ids(byFinalAppr).has(r4.id) && byFinalAppr.length >= 1);
 
-    for (const [label, u] of [["Department Manager", manager], ["Director", director], ["requester", requester]] as const) {
+    // Director: read-all History (canReadAllProjectRequests — global Department
+    // visibility is read scope): EVERY request in every status, exactly like
+    // the Administrator's set — but still no admin filters (a status filter
+    // is ignored, so other statuses still appear), no Manage, and no row action.
+    {
+      as(director);
+      const got = await rows({ tab: "history", status: "PENDING_APPROVAL" });
+      const gotFixture = new Set(got.map((r) => r.id));
+      check("H3. Director: History reads every request (incl. pending intermediate and the import) — admin filters ignored, no Manage, no decide/setup action",
+        all.every((id) => gotFixture.has(id)) && got.some((r) => r.status !== "PENDING_APPROVAL") && got.every((r) => !r.canManage && !r.canDecideNow && !r.canCompleteSetup),
+        { missing: all.filter((id) => !gotFixture.has(id)) });
+    }
+    for (const [label, u] of [["Department Manager", manager], ["requester", requester]] as const) {
       as(u);
       const scope = await resolveApprovalScope(u.id, u.role, null);
       const expected = await prisma.projectRequest.findMany({ where: buildHistoryWhere(u.id, scope), select: { id: true } });

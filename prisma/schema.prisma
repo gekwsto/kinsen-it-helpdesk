@@ -2236,6 +2236,11 @@ model ProjectActivity {
   dueDate            DateTime?
   progress           Int                  @default(0)
   isMilestone        Boolean              @default(false)
+  // Activity classification — two INDEPENDENT optional flags for every
+  // Activity (request-origin or not); both may be set at the same time.
+  // Default false, so every pre-existing Activity is unclassified.
+  isExtraRequirement Boolean              @default(false) // additional requirement beyond the original scope
+  isDayToDayTask     Boolean              @default(false) // task arising from day-to-day operations
   completedAt        DateTime?
   isCompleted        Boolean              @default(false)
   // ─── Request-origin-only Activity metadata ──────────────────────────────
@@ -2268,6 +2273,15 @@ model ProjectActivity {
   // creation-time baseline. Null whenever either date is missing (e.g. a
   // legacy/grandfathered record with only one of the two set).
   expectedDays       Int?
+  // Whether expectedDays is a MANUAL value (true) or the automatic
+  // working-day count of the Expected dates (false) — the same contract as
+  // Project.expectedTotalInitialDaysOverridden (resolveProjectDuration in
+  // lib/project-duration.ts). A manual value survives Expected date changes;
+  // an automatic one is recalculated whenever either date changes.
+  // Backfilled true for request-origin Activities (whose stored value was
+  // already treated as manual) — see migration
+  // 20261213090000_activity_expected_days_override.
+  expectedDaysOverridden Boolean          @default(false)
   // Whole calendar days (completion date - expectedStartDate), computed
   // ONCE at the authoritative COMPLETED transition (see
   // app/api/activities/route.ts and app/api/activities/[id]/route.ts).

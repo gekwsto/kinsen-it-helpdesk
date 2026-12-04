@@ -223,7 +223,9 @@ async function main() {
     pageErrors.length = 0;
     await page.goto(`${BASE_URL}/projects/${manualProject.id}`, { waitUntil: "load" });
     const detailExportButton = page.getByTestId("export-project-button");
-    check("16. Export to Excel button is visible on the Project detail page", await detailExportButton.isVisible());
+    // Deterministic readiness: wait for the (client-rendered) button instead of sampling visibility right after "load".
+    await detailExportButton.waitFor({ state: "visible", timeout: 60000 }).catch(() => {});
+    check("16. Export to Excel button is visible and enabled on the Project detail page", (await detailExportButton.isVisible()) && (await detailExportButton.isEnabled()));
     const [detailDownload] = await Promise.all([page.waitForEvent("download"), detailExportButton.click()]);
     const detailPath = await detailDownload.path();
     check("17. Detail export downloaded a file", detailPath !== null);
@@ -239,7 +241,9 @@ async function main() {
       if (row.getCell(1).value === "Status") statusValue = row.getCell(2).value;
     });
     check("19. Project Details sheet's Title row matches the real Project title", titleValue === manualProject.title);
-    check("20. Project Details sheet's Status row is a readable label, not a raw enum", statusValue === "PLANNING");
+    // The export writes the Project's CONFIGURED status label (ProjectStatusDefinition.label) — the readable name users see.
+    const expectedStatus = await prisma.project.findUniqueOrThrow({ where: { id: manualProject.id }, select: { status: true, statusDefinition: { select: { label: true } } } });
+    check(`20. Project Details sheet's Status row is the readable configured label ("${expectedStatus.statusDefinition.label}"), not the raw enum ("${expectedStatus.status}")`, statusValue === expectedStatus.statusDefinition.label && statusValue !== expectedStatus.status, String(statusValue));
 
     const financialsSheet = detailWb.getWorksheet("Financials")!;
     let totalEstimated: unknown;

@@ -4,14 +4,18 @@
  *
  *  P. resolveParticipants: every participation relation counted, each user
  *     once with all roles; uninvolved users (administrators included) never.
- *  R. Resource Planning rows (getResourcePlanningData):
- *       - admin without participation hidden; admin with participation shown;
- *       - regular users follow the same rule; multi-relationship users once;
- *       - eligible-but-uninvolved user has no row but stays assignable;
- *       - unscheduled work keeps its assignee row; project-only participants
- *         get a row without bars (no artificial workload);
- *       - Actual and Expected identical; project / status filters narrow;
- *       - drag eligibility (assignableFor) unchanged; inactive -> no row.
+ *  R. Resource Planning rows (getResourcePlanningData) — STRICT rule: an
+ *     active DepartmentMembership in the selected department AND Owner /
+ *     Assigned User of an in-scope Activity of that department:
+ *       - members with Activity participation shown (once);
+ *       - project-level-only participants, non-member assignees, members
+ *         without Activities, administrators (member or not) without
+ *         Activities, participation in ANOTHER department -> hidden;
+ *       - eligible-but-uninvolved member has no row by default but stays
+ *         assignable; "Show eligible users" adds eligible MEMBERS only;
+ *       - unscheduled work keeps its assignee row; date range and
+ *         Actual/Expected mode never change rows; project / status filters
+ *         narrow; drag eligibility (assignableFor) unchanged; inactive -> no row.
  *  G. Project Gantt: participant options and hierarchy-preserving filter.
  *  A. Activity Gantt: participation-based ?userId= filter.
  *
@@ -60,6 +64,14 @@ async function main() {
   const inactivePart = await mk("inactive-part", Role.USER, false);
   await membershipFixture.create({ data: { userId: eligibleIdle.id, departmentId: dept.id, role: DepartmentRole.AGENT_ASSIGNEE, source: "MANUAL" } });
   await membershipFixture.create({ data: { userId: multi.id, departmentId: dept.id, role: DepartmentRole.AGENT_ASSIGNEE, source: "MANUAL" } });
+  // Strict Resource Planning rule fixtures (membership AND Activity participation).
+  await membershipFixture.create({ data: { userId: actOwner.id, departmentId: dept.id, role: DepartmentRole.AGENT_ASSIGNEE, source: "MANUAL" } }); // member + activity owner
+  await membershipFixture.create({ data: { userId: resp.id, departmentId: dept.id, role: DepartmentRole.VIEWER, source: "MANUAL" } }); // member, project-level only
+  await membershipFixture.create({ data: { userId: adminIdle.id, departmentId: dept.id, role: DepartmentRole.VIEWER, source: "MANUAL" } }); // admin member, no activities
+  const outsider = await mk("outsider-assignee"); // NOT a member, assigned to A1
+  // Active user whose membership is INACTIVE (e.g. left the department), still assigned to A1.
+  const formerMember = await mk("former-member");
+  await membershipFixture.create({ data: { userId: formerMember.id, departmentId: dept.id, role: DepartmentRole.AGENT_ASSIGNEE, source: "MANUAL", isActive: false } });
 
   const p1 = await fixtureCreateProject(prisma, {
     data: {
@@ -83,6 +95,17 @@ async function main() {
   });
   await attachOwnDepartmentWorkspaces({ activityIds: [a2.id] });
   activityIds.push(a1.id, a2.id);
+  await prisma.projectActivity.update({ where: { id: a1.id }, data: { assignedUsers: { connect: [{ id: outsider.id }, { id: formerMember.id }] } } });
+  // A second department: resp (member of dept only) and p2owner (member of dept2 only) take part in its Activity.
+  const dept2 = await createDepartment({ name: `PV Dept2 ${RUN}`, slug: `pv-dept2-${RUN}` });
+  deptIds.push(dept2.id);
+  await membershipFixture.create({ data: { userId: p2owner.id, departmentId: dept2.id, role: DepartmentRole.AGENT_ASSIGNEE, source: "MANUAL" } });
+  const p3 = await fixtureCreateProject(prisma, { data: { title: `PV P3 ${RUN}`, departmentId: dept2.id, ownerId: owner.id } });
+  await attachOwnDepartmentWorkspaces({ projectIds: [p3.id] });
+  projectIds.push(p3.id);
+  const a3 = await fixtureCreateActivity(prisma, { data: { title: `PV A3 ${RUN}`, projectId: p3.id, departmentId: dept2.id, status: ActivityStatus.TODO, startDate: day(3), dueDate: day(4), assignedUsers: { connect: [{ id: resp.id }, { id: p2owner.id }] } } });
+  await attachOwnDepartmentWorkspaces({ activityIds: [a3.id] });
+  activityIds.push(a3.id);
   const viewerCtx = { userId: viewer.id, role: Role.ADMIN, customRoleId: null };
 
   try {
@@ -103,27 +126,54 @@ async function main() {
     };
     const actual = await rp();
     const rowIds = actual.resources.map((r) => r.id);
-    check("R1. administrator WITHOUT participation is hidden", !rowIds.includes(adminIdle.id) && !rowIds.includes(viewer.id));
-    check("R2. administrator WITH participation (co-owner) is visible", rowIds.includes(adminPart.id));
-    check("R3. regular participants visible (owner, responsible, activity owner, assignee, P2 owner)", [owner, resp, actOwner, multi, p2owner].every((u) => rowIds.includes(u.id)));
+    check("R1. administrator without Activity participation hidden — non-member viewer AND admin who IS a member", !rowIds.includes(viewer.id) && !rowIds.includes(adminIdle.id));
+    check("R2. administrator who only co-owns a Project (no membership, no Activity) is hidden — no bypass", !rowIds.includes(adminPart.id));
+    check("R3. department members owning / assigned to an Activity are visible (activity owner, assignee)", rowIds.includes(actOwner.id) && rowIds.includes(multi.id));
+    check("R3b. project-level-only participants are hidden — member Responsible Person and non-member Project owners", !rowIds.includes(resp.id) && !rowIds.includes(owner.id) && !rowIds.includes(p2owner.id));
+    check("R3c. a NON-member assigned to an Activity is hidden", !rowIds.includes(outsider.id));
+    check("R3d. rows are exactly: active members ∩ Activity participants", JSON.stringify(rowIds.slice().sort()) === JSON.stringify([actOwner.id, multi.id].sort()), JSON.stringify(actual.resources.map((r) => r.name)));
     check("R4. multi-relationship user appears exactly once", rowIds.filter((id) => id === multi.id).length === 1);
-    check("R5. eligible-but-uninvolved user has no row...", !rowIds.includes(eligibleIdle.id));
+    check("R5. eligible-but-uninvolved member has no row by default...", !rowIds.includes(eligibleIdle.id));
     check("R6. ...but remains a valid assignment target (eligibility unchanged)", (await getAssignableUsersForActivity(dept.id)).some((u) => u.id === eligibleIdle.id) && (await userHasAssignablePermissionForEntity(eligibleIdle.id, "activity", dept.id)));
     check("R7. inactive participant gets no row", !rowIds.includes(inactivePart.id));
     check("R8. unscheduled work stays accessible (A2 in unscheduled, its assignee has a row)", actual.unscheduled.some((e) => e.id === a2.id) && rowIds.includes(multi.id));
     const eventsFor = (id: string) => actual.events.filter((e) => e.assignedUserIds.includes(id)).length;
-    check("R9. no artificial workload: project-only participants have zero events; assignee keeps its real event", eventsFor(owner.id) === 0 && eventsFor(p2owner.id) === 0 && eventsFor(adminPart.id) === 0 && eventsFor(multi.id) === 1);
+    check("R9. the assignee keeps its real event; workload unchanged", eventsFor(multi.id) === 1);
     const flags = new Map(actual.resources.map((r) => [r.id, r.assignableFor]));
-    check("R10. drag eligibility unchanged: eligible assignee is an activity drop target; non-assignable participants are not",
-      flags.get(multi.id)!.includes("activity") && flags.get(owner.id)!.length === 0 && flags.get(actOwner.id)!.length === 0);
+    const activityAssignableIds = new Set((await getAssignableUsersForActivity(dept.id)).map((u) => u.id));
+    check("R10. drag eligibility unchanged: each row's 'activity' flag equals its activity assignability", actual.resources.every((r) => flags.get(r.id)!.includes("activity") === activityAssignableIds.has(r.id)) && flags.get(multi.id)!.includes("activity"));
     const expected = await rp({ timelineMode: "expected" });
     check("R11. Expected mode shows exactly the same rows", JSON.stringify(expected.resources.map((r) => r.id).sort()) === JSON.stringify(rowIds.slice().sort()));
+    const farRange = await rp({ rangeStart: day(300), rangeEnd: day(340) });
+    check("R11b. a visible range containing none of their Activities does not remove qualifying participants", JSON.stringify(farRange.resources.map((r) => r.id).sort()) === JSON.stringify(rowIds.slice().sort()) && farRange.events.length === 0);
     const onlyP2 = await rp({ projectId: p2.id });
-    check("R12. project filter (P2) -> only P2's participant", onlyP2.resources.map((r) => r.id).join() === p2owner.id);
+    check("R12. project filter (P2, no Activities) -> no rows (project ownership never qualifies)", onlyP2.resources.length === 0);
     const inProgress = await rp({ status: ActivityStatus.IN_PROGRESS });
-    const ipIds = inProgress.resources.map((r) => r.id);
-    check("R13. activity status filter -> participants of matching activities + their project; P2 owner (no matching work) gone",
-      ipIds.includes(actOwner.id) && ipIds.includes(multi.id) && ipIds.includes(owner.id) && !ipIds.includes(p2owner.id));
+    const ipIds = inProgress.resources.map((r) => r.id).sort();
+    check("R13. activity status filter narrows to members taking part in matching Activities (IN_PROGRESS A1 -> owner + member assignee)", JSON.stringify(ipIds) === JSON.stringify([actOwner.id, multi.id].sort()));
+    const todo = await rp({ status: ActivityStatus.TODO });
+    check("R13b. TODO (A2) -> only its member assignee", todo.resources.map((r) => r.id).join() === multi.id);
+    const other = await rp({ departmentId: dept2.id });
+    const otherIds = other.resources.map((r) => r.id);
+    check("R14. participation in ANOTHER department never qualifies: dept2 shows its member p2owner, not resp (member of dept only)", otherIds.includes(p2owner.id) && !otherIds.includes(resp.id));
+    check("R14b. ...and resp's dept2 Activity does not make resp visible in dept", !rowIds.includes(resp.id));
+    const eligibleOn = await rp({ includeEligible: true });
+    const onIds = eligibleOn.resources.map((r) => r.id);
+    check("R15. Show eligible users ON adds eligible MEMBERS without Activities (eligibleIdle; adminIdle via admin assignability)", onIds.includes(eligibleIdle.id) && onIds.includes(adminIdle.id) && eligibleOn.resources.find((r) => r.id === eligibleIdle.id)!.isParticipant === false);
+    check("R15b. ...never non-members, even assignable administrators / non-member assignees", !onIds.includes(viewer.id) && !onIds.includes(adminPart.id) && !onIds.includes(outsider.id) && !onIds.includes(owner.id));
+    check("R15c. ...and every ON row is an active member of the department", (await prisma.departmentMembership.count({ where: { departmentId: dept.id, isActive: true, userId: { in: onIds } } })) === onIds.length);
+    const inactiveMembership = await prisma.departmentMembership.findFirst({ where: { userId: formerMember.id, departmentId: dept.id } });
+    const expectedOn = await rp({ timelineMode: "expected", includeEligible: true });
+    const farOn = await rp({ rangeStart: new Date(Date.UTC(2020, 0, 1)), rangeEnd: new Date(Date.UTC(2020, 0, 31)), includeEligible: true });
+    const farExpectedOn = await rp({ rangeStart: new Date(Date.UTC(2020, 0, 1)), rangeEnd: new Date(Date.UTC(2020, 0, 31)), timelineMode: "expected", includeEligible: true });
+    check("R16. fixture: the former member is an active user with an INACTIVE membership, assigned to A1",
+      formerMember.isActive && inactiveMembership?.isActive === false && (await prisma.projectActivity.findUniqueOrThrow({ where: { id: a1.id }, include: { assignedUsers: { select: { id: true } } } })).assignedUsers.some((u) => u.id === formerMember.id));
+    check("R16b. an inactive membership never qualifies — no row in Actual, Expected, or with Show eligible users ON (both modes)",
+      [actual, expected, eligibleOn, expectedOn, farOn, farExpectedOn].every((r) => !r.resources.some((x) => x.id === formerMember.id)));
+    check("R17. Show eligible users ON gives the SAME rows in Expected mode and for a range with none of their Activities",
+      [expectedOn, farOn, farExpectedOn].every((r) => JSON.stringify(r.resources.map((x) => x.id).sort()) === JSON.stringify(onIds.slice().sort())));
+    check("R17b. ...and in every mode/range ON never includes a non-member (outsider assignee, non-member admins / Project owners)",
+      [expectedOn, farOn, farExpectedOn].every((r) => { const ids = r.resources.map((x) => x.id); return ![viewer.id, adminPart.id, outsider.id, owner.id, p2owner.id].some((id) => ids.includes(id)); }));
 
     console.log("\n=== G. Project Gantt ===\n");
     const scopeWhere = { departmentId: dept.id };

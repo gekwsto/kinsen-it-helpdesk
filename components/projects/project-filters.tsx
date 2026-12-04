@@ -1,7 +1,7 @@
 "use client";
 
 import { DateInput } from "@/components/ui/date-input";
-import { useState, useCallback, useEffect, useTransition } from "react";
+import { useState, useCallback, useEffect, useMemo, useTransition } from "react";
 import { useRouter, usePathname, useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -23,11 +23,19 @@ import {
   ChevronUp,
 } from "lucide-react";
 import { PROJECT_PRIORITY_LABEL } from "@/lib/project-priority";
+import { WorkspaceCombobox } from "@/components/projects/workspace-combobox";
+
+const ANY_DEPARTMENT = "all";
 
 export interface ProjectFilterOptions {
-  departments: { id: string; name: string }[];
-  /** "Department" (Belongs to) options — business-department filter, independent of the Workspace filter. */
-  businessDepartments?: { id: string; name: string }[];
+  /**
+   * Options for BOTH department filters ("Department" = Belongs to, and
+   * "Implemented by"): the departments where the viewer holds project.view
+   * through an active membership (every active department for
+   * Administrator/Director). The Company name disambiguates same-named
+   * departments. The server re-validates any id it receives.
+   */
+  departments: { id: string; name: string; companyName?: string | null }[];
   /** Distinct Project.owner across the viewer's authorized (and Department-narrowed) scope — see lib/services/project-query-service.ts's getProjectOwnerOptions. Never the same list as `members`. */
   owners: { id: string; name: string | null }[];
   /** Distinct Project.members across the same scope — see getProjectMemberOptions. */
@@ -101,6 +109,10 @@ export function ProjectFilters({ options }: ProjectFiltersProps) {
     e.preventDefault();
     push({ search: search || null });
   };
+
+  // "Any department" = every authorized department (the server's unfiltered
+  // union), regardless of the header's active department.
+  const departmentFilterOptions = useMemo(() => [{ id: ANY_DEPARTMENT, name: "Any department" }, ...options.departments], [options.departments]);
 
   const handleSelect = (key: string, value: string) => {
     push({ [key]: value === "all" ? null : value });
@@ -320,36 +332,28 @@ export function ProjectFilters({ options }: ProjectFiltersProps) {
               </Select>
             </div>
 
-            {/* Department (Belongs to) — business ownership, independent of the Workspace filter below */}
-            <div className="space-y-1">
+            {/* Department (Belongs to) — business ownership, independent of the "Implemented by" filter below */}
+            <div className="space-y-1" data-testid="filter-belongs-to">
               <Label className="text-xs text-muted-foreground" htmlFor="project-filter-belongs-to">Department</Label>
-              <Select value={get("belongsToDepartmentId") || "all"} onValueChange={(v) => handleSelect("belongsToDepartmentId", v)}>
-                <SelectTrigger className="h-8 text-xs" id="project-filter-belongs-to" data-testid="filter-belongs-to">
-                  <SelectValue placeholder="Any department" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">Any department</SelectItem>
-                  {(options.businessDepartments ?? options.departments).map((d) => (
-                    <SelectItem key={d.id} value={d.id}>{d.name}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <WorkspaceCombobox
+                id="project-filter-belongs-to"
+                workspaces={departmentFilterOptions}
+                value={get("belongsToDepartmentId") || ANY_DEPARTMENT}
+                onChange={(v) => handleSelect("belongsToDepartmentId", v)}
+                placeholder="Any department"
+              />
             </div>
 
-            {/* Workspace — implementation Workspace (Implemented by) */}
-            <div className="space-y-1">
+            {/* Implemented by — implementation department */}
+            <div className="space-y-1" data-testid="filter-workspace">
               <Label className="text-xs text-muted-foreground" htmlFor="project-filter-workspace">Implemented by</Label>
-              <Select value={get("departmentId") || "all"} onValueChange={handleDepartmentSelect}>
-                <SelectTrigger className="h-8 text-xs" id="project-filter-workspace" data-testid="filter-workspace">
-                  <SelectValue placeholder="Any department" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">Any department</SelectItem>
-                  {options.departments.map((d) => (
-                    <SelectItem key={d.id} value={d.id}>{d.name}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <WorkspaceCombobox
+                id="project-filter-workspace"
+                workspaces={departmentFilterOptions}
+                value={get("departmentId") || ANY_DEPARTMENT}
+                onChange={handleDepartmentSelect}
+                placeholder="Any department"
+              />
             </div>
 
             {selectedDepartmentId && subDepartments.length > 0 && (

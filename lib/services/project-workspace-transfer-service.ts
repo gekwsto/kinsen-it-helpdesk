@@ -37,8 +37,7 @@
 import { Role, type Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { hasDepartmentPermission } from "@/lib/permissions";
-import { getMembership, getUserDepartmentMemberships } from "@/lib/services/department-membership-service";
-import { listDepartments } from "@/lib/services/department-service";
+import { getMembership } from "@/lib/services/department-membership-service";
 
 /** Destination eligibility — the previous Project department-move rule (ADMIN exception; otherwise target membership with project.create). */
 export async function canTransferProjectToDepartment(userId: string, role: Role, destinationDepartmentId: string): Promise<boolean> {
@@ -51,18 +50,24 @@ export async function canTransferProjectToDepartment(userId: string, role: Role,
   return targetMembership ? hasDepartmentPermission(targetMembership.role, "project.create", targetMembership.customRoleId) : false;
 }
 
-/** Workspace options for the Project Edit picker: the current Workspace + every destination canTransferProjectToDepartment allows. */
-export async function getProjectWorkspaceOptions(userId: string, role: Role, currentDepartment: { id: string; name: string } | null): Promise<{ id: string; name: string }[]> {
-  let options: { id: string; name: string }[];
-  if (role === Role.ADMIN) {
-    options = (await listDepartments()).map((d) => ({ id: d.id, name: d.name }));
-  } else {
-    options = [];
-    for (const m of await getUserDepartmentMemberships(userId)) {
-      if (await hasDepartmentPermission(m.role, "project.create", m.customRoleId)) options.push({ id: m.department.id, name: m.department.name });
-    }
+/**
+ * Options for the Project Edit "Department Belongs to" picker: EVERY active
+ * Department across all Companies (plus the Project's current one, even if
+ * inactive), each with its Company name for disambiguation. Independent of
+ * the editing user's memberships — listing a Department grants nothing:
+ * moving the Project there is still authorized server-side by
+ * canTransferProjectToDepartment (PATCH /api/projects/[id]), and no
+ * Department data is exposed beyond id / name / Company name.
+ */
+export async function getProjectWorkspaceOptions(currentDepartment: { id: string; name: string } | null): Promise<{ id: string; name: string; companyName: string | null }[]> {
+  const companySelect = { company: { select: { name: true } }, businessUnit: { select: { company: { select: { name: true } } } } } as const;
+  const companyOf = (d: { company: { name: string } | null; businessUnit: { company: { name: string } | null } | null }) => d.company?.name ?? d.businessUnit?.company?.name ?? null;
+  const active = await prisma.department.findMany({ where: { isActive: true }, orderBy: { name: "asc" }, select: { id: true, name: true, ...companySelect } });
+  const options = active.map((d) => ({ id: d.id, name: d.name, companyName: companyOf(d) }));
+  if (currentDepartment && !options.some((d) => d.id === currentDepartment.id)) {
+    const current = await prisma.department.findUnique({ where: { id: currentDepartment.id }, select: companySelect });
+    options.unshift({ id: currentDepartment.id, name: currentDepartment.name, companyName: current ? companyOf(current) : null });
   }
-  if (currentDepartment && !options.some((d) => d.id === currentDepartment.id)) options.unshift({ id: currentDepartment.id, name: currentDepartment.name });
   return options;
 }
 

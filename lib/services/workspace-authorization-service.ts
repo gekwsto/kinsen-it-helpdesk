@@ -46,8 +46,9 @@ export const permAt = (a: Actor, departmentId: string | null, key: string) => ha
 /**
  * perm@B for a PROJECT's own "Department Belongs to": identical to permAt when
  * B is set; when B is missing (historical import only) ONLY a global grant /
- * view-all role applies — never the legacy-department fallback, so a missing
- * assignment never broadens access. Workspace ids are never null.
+ * view-all role's READ access applies — never the legacy-department fallback,
+ * and never an implied write, so a missing assignment never broadens access.
+ * Workspace ids are never null.
  */
 export const projectPermAt = (a: Actor, departmentId: string | null, key: string) => hasEffectiveProjectPermission(a.userId, a.role, a.customRoleId ?? null, departmentId, key);
 
@@ -127,6 +128,29 @@ export async function canAssignActivityUser(a: Actor, workspaceIds: string[], ta
     if ((await permAt(a, d, "activity.edit")) && (await userHasAssignablePermissionForEntity(targetUserId, "activity", d))) return true;
   }
   return false;
+}
+
+/**
+ * Activity "Related Users" (the assignedUsers relation): any ACTIVE user
+ * across the whole organization — no Company, Department, Workspace or
+ * membership filter. True when every id is an existing, active user.
+ * (Owner eligibility is unchanged — isAssignableInAnyWorkspace /
+ * canAssignActivityUser below.)
+ */
+export async function areActiveRelatedUsers(userIds: string[]): Promise<boolean> {
+  const unique = Array.from(new Set(userIds));
+  if (unique.length === 0) return true;
+  return (await prisma.user.count({ where: { id: { in: unique }, isActive: true } })) === unique.length;
+}
+
+/**
+ * May the ACTOR add `targetUserId` as a Related User? The target only needs
+ * to be active (areActiveRelatedUsers); the actor's rights are unchanged —
+ * activity.edit in one of the Activity's implementing departments.
+ */
+export async function canAddActivityRelatedUser(a: Actor, workspaceIds: string[], targetUserId: string): Promise<boolean> {
+  if (!(await permAtAny(a, workspaceIds, "activity.edit"))) return false;
+  return areActiveRelatedUsers([targetUserId]);
 }
 
 /** Is `userId` eligible as an Activity assignee/owner in ANY of the Workspaces (no caller check)? */

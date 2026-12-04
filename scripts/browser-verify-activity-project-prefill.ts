@@ -167,7 +167,8 @@ async function main() {
     // fixed sleep that can race a cold first compile of this route.
     await projectSelectA.waitFor({ state: "visible", timeout: 10000 });
     check("A1. The Project selector already shows the manual Project — no manual reselection needed", (await projectSelectA.count()) === 1);
-    check("A2. No request-origin fields appear for a manual Project", (await page.locator("#expected-start").count()) === 0);
+    // Expected Start/Finish are available (optional) for EVERY Activity; only the request-origin-only fields stay hidden.
+    check("A2. No request-origin-only fields appear for a manual Project (Expected dates are shown, optional)", (await page.locator("#task-sub-type").count()) === 0 && (await page.locator("#owner").count()) === 0 && (await page.locator("#expected-start").count()) === 1);
 
     await page.fill("#title", `${TAG} Manual click-through Activity`);
     // Task Type (NEW, universal) — required for every Activity now, manual

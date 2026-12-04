@@ -51,10 +51,10 @@ async function login(page: Page) {
 }
 
 async function switchWorkspace(page: Page, departmentName: string) {
-  const trigger = page.locator("header button", { has: page.locator("text=Workspace") }).first();
+  const trigger = page.locator("header button", { has: page.locator("text=Department") }).first();
   await trigger.click();
-  await page.waitForSelector('input[placeholder="Search workspaces..."]', { timeout: 5000 });
-  await page.fill('input[placeholder="Search workspaces..."]', departmentName);
+  await page.waitForSelector('input[placeholder="Search departments..."]', { timeout: 5000 });
+  await page.fill('input[placeholder="Search departments..."]', departmentName);
   await page.waitForTimeout(300);
   await Promise.all([
     page.waitForResponse((r) => r.url().includes("/api/workspace/active") && r.request().method() === "POST"),
@@ -126,17 +126,17 @@ async function main() {
     check("Switching to Workspace B: Ticket A no longer visible, no stale row left over", (await page.getByText(`${TAG} Ticket A`, { exact: true }).count()) === 0);
 
     // ══════════════════════ PROJECTS ══════════════════════
-    console.log("\n=== PROJECTS: real workspace switch updates the list with no manual filter ===\n");
+    console.log("\n=== PROJECTS: the header department never scopes the list (union of authorized departments) ===\n");
     await switchWorkspace(page, `${TAG}-deptA`);
     await page.goto(`${BASE_URL}/projects`, { waitUntil: "load" });
     await page.waitForTimeout(600);
     check("Workspace A: Project A visible", (await page.getByText(`${TAG} Project A`, { exact: true }).count()) > 0);
-    check("Workspace A: Project B NOT visible", (await page.getByText(`${TAG} Project B`, { exact: true }).count()) === 0);
+    check("Header A: Project B ALSO visible (Projects list is not scoped by the header)", (await page.getByText(`${TAG} Project B`, { exact: true }).count()) > 0);
 
     await switchWorkspace(page, `${TAG}-deptB`);
     await page.waitForTimeout(600);
     check("Switching to Workspace B while ON /projects: Project B now visible", (await page.getByText(`${TAG} Project B`, { exact: true }).count()) > 0);
-    check("Switching to Workspace B: Project A no longer visible", (await page.getByText(`${TAG} Project A`, { exact: true }).count()) === 0);
+    check("Switching to header B: Project A still visible", (await page.getByText(`${TAG} Project A`, { exact: true }).count()) > 0);
 
     // ══════════════════════ ACTIVITIES ══════════════════════
     console.log("\n=== ACTIVITIES: real workspace switch updates the list with no manual filter ===\n");

@@ -142,7 +142,9 @@ export const getAccessibleDepartmentSummaries = cache(async (
   role: Role,
   permissionKey: string
 ): Promise<DepartmentSummary[]> => {
-  if (canViewAllDepartments(role)) {
+  // Every department only where the view-all role really holds the key
+  // (read keys, or an actual grant) — see viewAllRoleCovers.
+  if (await viewAllRoleCovers(userId, role, permissionKey)) {
     return (await listDepartments()).map(toDepartmentSummary);
   }
   const memberships = await getUserDepartmentMemberships(userId);
@@ -152,6 +154,31 @@ export const getAccessibleDepartmentSummaries = cache(async (
   }
   return result;
 });
+
+/**
+ * Picker options for the SAME set getAccessibleDepartmentSummaries returns
+ * (the departments a create would be authorized in — resolveDepartmentForCreate
+ * applies the identical canViewAllDepartments / membership-permission rule),
+ * each with its Company name so the shared WorkspaceCombobox /
+ * WorkspaceMultiSelect can disambiguate same-named Departments
+ * ("Name · Company"). Grants nothing by itself — every create/edit
+ * re-authorizes server-side. Used by GET /api/departments?permission=… and
+ * the New Activity page.
+ */
+export async function getCreatableDepartmentOptions(
+  userId: string,
+  role: Role,
+  permissionKey: string
+): Promise<{ id: string; name: string; companyName: string | null }[]> {
+  const summaries = await getAccessibleDepartmentSummaries(userId, role, permissionKey);
+  if (summaries.length === 0) return [];
+  const rows = await prisma.department.findMany({
+    where: { id: { in: summaries.map((d) => d.id) } },
+    select: { id: true, company: { select: { name: true } }, businessUnit: { select: { company: { select: { name: true } } } } },
+  });
+  const companyById = new Map(rows.map((r) => [r.id, r.company?.name ?? r.businessUnit?.company?.name ?? null]));
+  return summaries.map((d) => ({ id: d.id, name: d.name, companyName: companyById.get(d.id) ?? null }));
+}
 
 /**
  * SubDepartment ids where `userId` has an active SubDepartmentMembership AND
@@ -589,8 +616,9 @@ export const getNavVisibilityFlags = cache(async (
     // gantt.view is a real, independently-revocable permission (see its
     // own doc comment above) — computed via the genuine hasPermission
     // check even here, unlike every other flag in this branch, which is
-    // safely hardcoded true because the canViewAllDepartments bypass
-    // itself already grants those unconditionally at the code level.
+    // safely hardcoded true because they are VIEW flags the
+    // canViewAllDepartments visibility already covers (create flags below
+    // are real permission checks).
     const canViewGantt = await hasPermission(role, "gantt.view", customRoleId);
     const canViewFeedback = await hasPermission(role, "projectFeedback.view", customRoleId);
     const canManageProjectRequestTypes = await hasPermission(role, "projectRequestType.manage", customRoleId);
@@ -598,6 +626,17 @@ export const getNavVisibilityFlags = cache(async (
     const canManageTaskTypes = await hasPermission(role, "taskType.manage", customRoleId);
     const canManageProjectParents = await hasPermission(role, "projectParent.manage", customRoleId);
     const canManageProjectStatuses = await hasPermission(role, "projectStatus.manage", customRoleId);
+    // Create actions are permissions, not visibility: resolved exactly like
+    // the non-view-all branch below (and like the servers that enforce
+    // them — resolveDepartmentForCreate / POST /api/goals). Ticket
+    // submission stays true: the intentional ADMIN/DIRECTOR requester-side
+    // business-rule exception documented on resolveTicketDestinationDepartment
+    // (submission only — never ticket management).
+    const [canCreateProjects, canCreateActivities, canCreateGoals] = await Promise.all([
+      hasEffectiveModulePermission(userId, role, customRoleId, "project.create"),
+      hasEffectiveModulePermission(userId, role, customRoleId, "activity.create"),
+      hasEffectiveModulePermission(userId, role, customRoleId, "goal.create"),
+    ]);
     return {
       canViewAdminSubDepartments: true,
       canViewMyDepartments: true,
@@ -611,9 +650,9 @@ export const getNavVisibilityFlags = cache(async (
       canViewProjectGantt: canViewGantt,
       canViewActivityGantt: canViewGantt,
       canCreateTickets: true,
-      canCreateProjects: true,
-      canCreateActivities: true,
-      canCreateGoals: true,
+      canCreateProjects,
+      canCreateActivities,
+      canCreateGoals,
       canViewAllTickets: true,
       canViewClosedTickets: true,
       canViewProjectFeedback: canViewFeedback,
@@ -896,7 +935,11 @@ export async function canActOnEntity(
   isOwner: boolean = false
 ): Promise<boolean> {
   if (isOwner) return true;
-  if (canViewAllDepartments(role)) return true;
+  // Global Department visibility is SCOPE, not action permission: the
+  // view-all shortcut covers read keys, and any other key only when the
+  // role is actually granted it (viewAllRoleCovers). Otherwise a view-all
+  // user falls through to their real membership in the entity's department.
+  if (await viewAllRoleCovers(userId, role, permissionKey)) return true;
 
   const effectiveDeptId = entityDepartmentId ?? (await getDefaultLegacyDepartmentId());
   if (!effectiveDeptId) return false;
@@ -950,6 +993,15 @@ export async function hasEffectiveEntityPermission(
  * department on these records only ever means "historical import, Department
  * Belongs to unknown" — and a missing assignment must never grant the
  * legacy department's members access.
+ *
+ * Without a department, the canViewAllDepartments (ADMIN/DIRECTOR) shortcut
+ * covers READ keys only (isViewPermissionKey): cross-department visibility
+ * never implies edit/delete/approve or any other mutation. Every other key
+ * resolves through the canonical global RBAC check (hasPermission — which
+ * still grants Role.ADMIN everything, and any role/CustomRole exactly what
+ * it was actually granted). A DIRECTOR therefore keeps project.view on such
+ * a Project but never gains project.edit/project.delete from the missing
+ * department.
  */
 export async function hasEffectiveProjectPermission(
   userId: string,
@@ -959,8 +1011,40 @@ export async function hasEffectiveProjectPermission(
   permissionKey: string
 ): Promise<boolean> {
   if (recordDepartmentId) return hasEffectiveEntityPermission(userId, role, customRoleId, recordDepartmentId, permissionKey);
-  if (canViewAllDepartments(role)) return true;
+  if (await viewAllRoleCovers(userId, role, permissionKey, customRoleId)) return true;
   return hasPermission(role, permissionKey, customRoleId);
+}
+
+/** A read-only permission key (`project.view`, `ticket.view.all`, `organization.tree.view`, …) — the only kind global department visibility may imply. */
+export function isViewPermissionKey(permissionKey: string): boolean {
+  return permissionKey.split(".").includes("view");
+}
+
+/**
+ * Whether a canViewAllDepartments role (ADMIN/DIRECTOR) holds
+ * `permissionKey` in EVERY department without any DepartmentMembership.
+ * Global Department visibility defines scope, not action permissions:
+ *  - read keys (isViewPermissionKey): yes — that is what the visibility is;
+ *  - any other key: only when the user's own role / global CustomRole is
+ *    actually granted it (hasPermission — the canonical RBAC check, which
+ *    also keeps Role.ADMIN's full authority). A DIRECTOR granted e.g.
+ *    project.edit exercises it everywhere; one without it does not.
+ * Never true for any other role (they act through memberships/grants).
+ * `customRoleId` is read from the user row when the caller doesn't have it.
+ */
+export async function viewAllRoleCovers(
+  userId: string,
+  role: Role,
+  permissionKey: string,
+  customRoleId?: string | null
+): Promise<boolean> {
+  if (!canViewAllDepartments(role)) return false;
+  if (isViewPermissionKey(permissionKey)) return true;
+  const resolvedCustomRoleId =
+    customRoleId !== undefined
+      ? customRoleId
+      : ((await prisma.user.findUnique({ where: { id: userId }, select: { customRoleId: true } }))?.customRoleId ?? null);
+  return hasPermission(role, permissionKey, resolvedCustomRoleId);
 }
 
 /**
@@ -980,7 +1064,7 @@ export async function resolveDepartmentForCreate(
   let resolvedDepartmentId: string;
 
   if (requestedDepartmentId) {
-    if (!canViewAllDepartments(role)) {
+    if (!(await viewAllRoleCovers(userId, role, permissionKey))) {
       const membership = await getMembership(userId, requestedDepartmentId);
       if (!membership) return { denied: "invalid_department" };
       const allowed = await hasDepartmentPermission(membership.role, permissionKey, membership.customRoleId);
@@ -1073,6 +1157,18 @@ async function canCreateTicketsAnywhere(userId: string, role: Role, customRoleId
  * doesn't explicitly submit one (e.g. a legacy/external caller of this same
  * route) — the New Ticket page's Department field is always rendered and
  * required, so the web form itself always submits an explicit choice.
+ *
+ * REQUESTER-SIDE BUSINESS-RULE EXCEPTION (intentional, confirmed): a
+ * canViewAllDepartments role (ADMIN/DIRECTOR) may SUBMIT a ticket even
+ * without ticket.create — the one place global Department visibility
+ * stands in for an action permission (everywhere else it is scope only;
+ * see viewAllRoleCovers). It covers submission as a requester and nothing
+ * else: assignment, status changes, department moves, resolution time,
+ * linking and every other ticket-management action still require their
+ * own configured permission (canActOnEntity / hasEffectiveEntityPermission),
+ * and the submitter gains only the ordinary requester rights on their own
+ * ticket. getNavVisibilityFlags' canCreateTickets mirrors this exception.
+ * Verified by scripts/test-view-all-action-permission-separation.ts.
  */
 export async function resolveTicketDestinationDepartment(
   userId: string,
@@ -1080,6 +1176,7 @@ export async function resolveTicketDestinationDepartment(
   customRoleId: string | null | undefined,
   requestedDepartmentId: string | null | undefined
 ): Promise<{ departmentId: string } | CreateDenial> {
+  // canViewAllDepartments(role): the documented requester-side exception above.
   const canSubmitTickets = canViewAllDepartments(role) || (await canCreateTicketsAnywhere(userId, role, customRoleId));
   if (!canSubmitTickets) return { denied: "invalid_department" };
 

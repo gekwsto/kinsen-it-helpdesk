@@ -29,7 +29,7 @@ import {
   resolveActivityTerminal,
 } from "@/lib/status-terminal";
 import { startOfTodayUtc } from "@/lib/overdue";
-import { buildProjectListWhere } from "@/lib/services/department-scope-service";
+import { buildProjectListWhere, resolveWorkspaceScopeDepartments } from "@/lib/services/department-scope-service";
 import { resolveListSort, type SortKeyDef } from "@/lib/list-sort";
 import { ProjectStatus, type Role } from "@prisma/client";
 
@@ -264,14 +264,17 @@ export type ProjectListQueryResult =
  * (department-authorization, via buildProjectListWhere) + every flat filter
  * + the terminal-status-dependent ones, in the SAME order/combination
  * app/(main)/projects/page.tsx already applied inline before this was
- * extracted. `effectiveDepartmentId` is resolved by the CALLER (the page
- * picks it from `?departmentId=` or the caller's active workspace; the
- * export route does the identical one-liner against its own request) —
- * kept as a parameter here rather than re-resolved internally, since "which
- * workspace a request is scoped to" is a caller concern (e.g. the page's
- * own "choose a workspace" gate has no equivalent in a headless API route),
- * while "how a department + filters become a Prisma where" is the one true
- * shared concern this function exists for.
+ * extracted. `effectiveDepartmentId` is resolved by the CALLER — for the
+ * All Projects list and its export it is ONLY an explicit `?departmentId=`
+ * ("Implemented by" filter), never the header's active department, so the
+ * unfiltered list is the union of every Project the user may view.
+ *
+ * Both department filters only ever NARROW the authorized set: an
+ * "Implemented by" id outside the user's project.view departments is denied
+ * by buildProjectListWhere, and a "Department" (Belongs to) id outside them
+ * is denied here — the same rule, so a crafted URL/API request can never
+ * probe a department the filter options don't offer. View-all roles
+ * (Administrator/Director) keep their full scope.
  */
 export async function buildProjectListQuery(
   userId: string,
@@ -289,7 +292,11 @@ export async function buildProjectListQuery(
       implementationWorkspaces: { some: { ...(effectiveDepartmentId ? { departmentId: effectiveDepartmentId } : {}), subDepartmentId: params.subDepartmentId } },
     });
   }
-  if (params.belongsToDepartmentId) andConditions.push({ departmentId: params.belongsToDepartmentId });
+  if (params.belongsToDepartmentId) {
+    const allowed = await resolveWorkspaceScopeDepartments(userId, role, "project.view");
+    if (!("all" in allowed) && ("denied" in allowed || !allowed.ids.includes(params.belongsToDepartmentId))) return { denied: true };
+    andConditions.push({ departmentId: params.belongsToDepartmentId });
+  }
   if (params.search) andConditions.push(buildProjectSearchCondition(params.search));
 
   // `status` = CANONICAL lifecycle state (unchanged; legacy links/drill-

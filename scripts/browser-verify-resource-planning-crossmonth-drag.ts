@@ -263,7 +263,9 @@ async function main() {
     // same activity is clipped on the LEFT only (ends the 20th, well
     // before July's end), giving real room to drag right.
     await gotoBoard(page, `${BASE_URL}/projects/resource-planning?departmentId=${dept.id}&view=month&from=2026-07-15`, "XMonth Agent"); // the agent row (same server render as its bars) — the bar's own presence is asserted just below
-    const foundBefore = await page.getByText("XMBefore", { exact: false }).first().isVisible().catch(() => false);
+    // gotoBoard only waits for the row to be *attached* (streamed RSC content can sit in a hidden
+    // Suspense template before it is swapped in) — wait for the bar to actually become visible.
+    const foundBefore = await page.getByText("XMBefore", { exact: false }).first().waitFor({ state: "visible", timeout: 15000 }).then(() => true).catch(() => false);
     check("Activity starting before the visible range is still shown (clipped)", foundBefore);
     if (foundBefore) {
       before = patchLog.length;

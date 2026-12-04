@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { canEditActivity, canEditActivityCostDrivers, canAssignActivityUser, canAddActivityWorkspace, canRemoveActivityWorkspace, canEditActivityWorkspaceSubDepartment, canViewActivity, canDeleteActivity, getActivityWorkspaceIds } from "@/lib/services/workspace-authorization-service";
+import { canEditActivity, canEditActivityCostDrivers, canAssignActivityUser, canAddActivityRelatedUser, canAddActivityWorkspace, canRemoveActivityWorkspace, canEditActivityWorkspaceSubDepartment, canViewActivity, canDeleteActivity, getActivityWorkspaceIds } from "@/lib/services/workspace-authorization-service";
 import { diffActivityWorkspaces, setActivityWorkspaces, linkActivityToProject, auditActorFor, WorkspaceRuleError, lockProject, lockActivity } from "@/lib/services/workspace-assignment-service";
 
 /** Thrown inside the PATCH transaction when a Workspace change isn't authorized (rolls everything back). */
@@ -52,6 +52,9 @@ const ACTIVITY_LIST_RELEVANT_FIELDS = [
   "expectedStartDate",
   "expectedFinishDate",
   "isCompleted",
+  // Classification flags — the Activities list filters on both.
+  "isExtraRequirement",
+  "isDayToDayTask",
 ] as const;
 
 export async function GET(
@@ -172,6 +175,7 @@ export async function PATCH(
         expectedStartDate: true,
         expectedFinishDate: true,
         expectedDays: true,
+        expectedDaysOverridden: true,
         ownerId: true,
         taskSubTypeId: true,
       },
@@ -242,6 +246,14 @@ export async function PATCH(
       if (stayingInProject) {
         return NextResponse.json({ error: "A project activity belongs to its project's department.", code: "invalid_business_department" }, { status: 400 });
       }
+      // An inactive (or unknown) department is never a new destination —
+      // for any role, ADMIN included.
+      const target = await prisma.department.findUnique({ where: { id: data.departmentId }, select: { isActive: true } });
+      if (!target?.isActive) {
+        return NextResponse.json({ error: "Select an active department this activity belongs to.", code: "department_inactive", field: "departmentId" }, { status: 409 });
+      }
+      // Transfer authorization (unchanged): ADMIN, or an active membership
+      // with activity.create in the target department.
       if (session.user.role !== Role.ADMIN) {
         const targetMembership = await getMembership(session.user.id, data.departmentId);
         const allowed = targetMembership
@@ -330,20 +342,20 @@ export async function PATCH(
     }
 
     if (assignedUserIds && assignedUserIds.length > 0) {
-      // Assignability is enforced for NEWLY added assignees only (against the
-      // Activity's effective department). Existing assignees are preserved
-      // as-is — e.g. after a Project Workspace transfer moved this Activity,
-      // or a user's role changed — never silently removed and never granted
-      // anything new; Resource Planning already keeps rows for such
-      // assignees without offering them as new targets.
+      // Related Users: enforced for NEWLY added users only — any ACTIVE user
+      // across the organization, added by an actor with activity.edit in one
+      // of the implementing departments (canAddActivityRelatedUser). Existing
+      // Related Users are preserved as-is (including since-deactivated ones)
+      // — never silently removed and never granted anything new; Resource
+      // Planning keeps its own membership rules for its rows.
       const currentAssigneeIds = new Set(
         (await prisma.projectActivity.findUnique({ where: { id }, select: { assignedUsers: { select: { id: true } } } }))?.assignedUsers.map((u) => u.id) ?? []
       );
       for (const userId of Array.from(new Set(assignedUserIds)).filter((u) => !currentAssigneeIds.has(u))) {
-        const assignable = await canAssignActivityUser(actorRef, effectiveWorkspaceIds, userId);
+        const assignable = await canAddActivityRelatedUser(actorRef, effectiveWorkspaceIds, userId);
         if (!assignable) {
           return NextResponse.json(
-            { error: "One or more selected users can't be assigned by you: they must be assignable in an implementing department where you can edit activities.", code: "assignee_not_assignable" },
+            { error: "One or more selected Related Users can't be added: they must be active users, added by someone who can edit activities in an implementing department.", code: "assignee_not_assignable" },
             { status: 400 }
           );
         }
@@ -443,30 +455,24 @@ export async function PATCH(
     const expectedDatesChanging =
       (expectedStartDate !== undefined && !isSameDateOnly(effectiveExpectedStart, existing.expectedStartDate)) ||
       (expectedFinishDate !== undefined && !isSameDateOnly(effectiveExpectedFinish, existing.expectedFinishDate));
-    // Expected Days — THE single backend rule for every caller (edit form,
-    // inline date edit, Project Gantt / Resource Planning drag, API):
-    // request-origin Activities keep their manual Expected Days across any
-    // Expected date change, changing only on an explicit expectedDaysOverride;
-    // other Activities keep the previous recalc-on-date-change behaviour.
     // Origin is the Activity's EFFECTIVE Project after this request (a
-    // project move in the same PATCH is honoured), resolved server-side.
+    // project move in the same PATCH is honoured), resolved server-side —
+    // used for the Actual Days reference below.
     const effectiveProjectId = data.projectId !== undefined ? data.projectId : existing.projectId;
     const effectiveProjectIsRequestOrigin = effectiveProjectId
       ? !!(await prisma.project.findUnique({ where: { id: effectiveProjectId }, select: { projectRequestId: true } }))?.projectRequestId
       : false;
-    if (expectedDaysOverride !== undefined && !effectiveProjectIsRequestOrigin) {
-      return NextResponse.json(
-        { error: "Expected Days can only be edited for Activities of a Project created from a Project Request.", code: "expected_days_not_editable" },
-        { status: 400 }
-      );
-    }
+    // Expected Days — THE single backend rule for every caller and every
+    // Activity origin (edit form, inline date edit, Project Gantt / Resource
+    // Planning drag, API): a manual value (expectedDaysOverridden) survives
+    // Expected date changes; an automatic one is recalculated when a date
+    // changes; expectedDaysOverride sets (number) or resets (null) it.
     const expectedDaysResolution = resolveActivityExpectedDays({
-      requestOrigin: effectiveProjectIsRequestOrigin,
       override: expectedDaysOverride,
       expectedDatesChanged: expectedDatesChanging,
       start: effectiveExpectedStart,
       finish: effectiveExpectedFinish,
-      currentValue: existing.expectedDays,
+      current: { value: existing.expectedDays, overridden: existing.expectedDaysOverridden },
     });
 
     if (rest.subDepartmentId) {
@@ -536,14 +542,14 @@ export async function PATCH(
     const justCompleted = existing.status !== ActivityStatus.COMPLETED && effectiveStatus === ActivityStatus.COMPLETED;
     const justReopened = existing.status === ActivityStatus.COMPLETED && effectiveStatus !== ActivityStatus.COMPLETED;
     const completionDate = justCompleted ? new Date() : null;
-    // Expected Start (the request-origin planning baseline) wins when
-    // present — preserves existing request-origin behavior byte-for-byte.
-    // Falls back to the (already-resolved, see effectiveStart above) Actual
-    // Start only when Expected Start is absent — true for every manual-
-    // Project Activity by design — so completing one no longer silently
-    // persists actualDays: null merely because it was never a request-
-    // origin Activity in the first place.
-    const actualDaysStartReference = effectiveExpectedStart ?? effectiveStart;
+    // Actual Days start reference — origin is the Activity's EFFECTIVE
+    // Project after this request (resolved server-side above):
+    //  - request-origin: Expected Start (the planning baseline) wins when
+    //    present, else Actual Start — unchanged existing behaviour;
+    //  - any other Activity: the (already-resolved, see effectiveStart above)
+    //    Actual Start ONLY; Expected Start never substitutes for it, so no
+    //    Actual Start → Actual Days stays null. Same rule as POST.
+    const actualDaysStartReference = effectiveProjectIsRequestOrigin ? (effectiveExpectedStart ?? effectiveStart) : effectiveStart;
     const newActualDays = justCompleted && actualDaysStartReference ? actualDaysFromCompletion(actualDaysStartReference, completionDate!) : null;
 
     // Sequence — ONLY touched when the PROJECT itself is changing (a plain
@@ -573,7 +579,7 @@ export async function PATCH(
         const assignWs = requestedWorkspaces ? requestedWorkspaces.map((w) => w.departmentId) : curWs;
         const curAssignees = new Set(cur.assignedUsers.map((u) => u.id));
         for (const uid of Array.from(new Set(assignedUserIds ?? [])).filter((u) => !curAssignees.has(u))) {
-          if (!(await canAssignActivityUser(actorRef, assignWs, uid))) throw new WorkspaceAuthorizationError("One or more selected users can't be assigned by you: they must be assignable in an implementing department where you can edit activities.");
+          if (!(await canAddActivityRelatedUser(actorRef, assignWs, uid))) throw new WorkspaceAuthorizationError("One or more selected Related Users can't be added: they must be active users, added by someone who can edit activities in an implementing department.");
         }
         if (ownerId && ownerId !== cur.ownerId && !(await canAssignActivityUser(actorRef, assignWs, ownerId))) throw new WorkspaceAuthorizationError("The selected Owner is not a valid user for Activities in this department.");
       }
@@ -622,6 +628,7 @@ export async function PATCH(
           expectedStartDate: expectedStartDate !== undefined ? effectiveExpectedStart : undefined,
           expectedFinishDate: expectedFinishDate !== undefined ? effectiveExpectedFinish : undefined,
           expectedDays: expectedDaysResolution ? expectedDaysResolution.value : undefined,
+          expectedDaysOverridden: expectedDaysResolution ? expectedDaysResolution.overridden : undefined,
           sequence: appendSequence ?? newSequence,
           ...(assignedUserIds !== undefined && {
             assignedUsers: { set: Array.from(new Set(assignedUserIds)).map((uid) => ({ id: uid })) },

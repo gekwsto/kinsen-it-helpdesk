@@ -25,7 +25,7 @@ import {
   getAccessibleDepartmentSummaries,
   resolveDepartmentForCreate,
 } from "@/lib/services/department-scope-service";
-import { resolveActiveWorkspace } from "@/lib/services/workspace-service";
+import { listAccessibleWorkspaces, resolveActiveWorkspace, WORKSPACE_LIST_TAKE } from "@/lib/services/workspace-service";
 
 let passed = 0;
 let failed = 0;
@@ -171,7 +171,20 @@ async function main() {
 
     console.log("\nTesting resolveActiveWorkspace for Director...\n");
     const workspace = await resolveActiveWorkspace(directorUser.id, Role.DIRECTOR);
-    check("Director's workspace lists every active department", workspace.departments.some((d) => d.id === deptA.id) && workspace.departments.some((d) => d.id === deptB.id));
+    // The selector list is TAKE-BOUNDED (WORKSPACE_LIST_TAKE, first N active
+    // departments by name — everything else is reached through search), so
+    // "every active department" is asserted as: no membership filter on the
+    // initial page, every department reachable via search, and a selected
+    // department outside the first page still resolves and is listed.
+    const firstPage = await prisma.department.findMany({ where: { isActive: true }, orderBy: { name: "asc" }, take: WORKSPACE_LIST_TAKE, select: { id: true } });
+    check(
+      "Director's initial department list = the first WORKSPACE_LIST_TAKE active departments by name (no membership filter)",
+      JSON.stringify(workspace.departments.map((d) => d.id)) === JSON.stringify(firstPage.map((d) => d.id))
+    );
+    const searched = await listAccessibleWorkspaces(directorUser.id, Role.DIRECTOR, { search: String(RUN_ID) });
+    check("Every active department is reachable via search — both test departments (no membership) are found", searched.some((d) => d.id === deptA.id) && searched.some((d) => d.id === deptB.id));
+    const selectedB = await resolveActiveWorkspace(directorUser.id, Role.DIRECTOR, deptB.id);
+    check("Selecting a department outside the first page resolves to it and keeps it in the list", selectedB.departmentId === deptB.id && selectedB.departments.some((d) => d.id === deptB.id));
     check("Director's canViewAllDepartments flag is true", workspace.canViewAllDepartments === true);
     check("Director defaults to a specific department, not isAllSelected, with no cookie", workspace.isAllSelected === false && workspace.departmentId !== null);
 

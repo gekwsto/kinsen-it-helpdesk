@@ -25,7 +25,7 @@ export default async function ActivityStatusesAdminPage() {
         <h1 className="text-2xl font-bold">Activity Statuses</h1>
         <p className="text-muted-foreground mt-1">
           Organization-wide label, colour, order, enabled state and terminal state of each Activity status — one lifecycle for every
-          Department and Workspace. Ticket statuses are configured separately per Department.
+          Department. Ticket statuses are configured separately per Department.
         </p>
       </div>
       <ActivityStatusConfigForm departmentId="global" initialRows={rows} canCreate={false} canEdit={canEdit} canDelete={false} />

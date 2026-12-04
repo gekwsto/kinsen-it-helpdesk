@@ -172,7 +172,7 @@ export async function GET(
     const canEditProject = await hasEffectiveProjectPermission(session.user.id, session.user.role, session.user.customRoleId, project.departmentId, "project.edit");
     const workspaceTransfer = canEditProject
       ? {
-          options: await getProjectWorkspaceOptions(session.user.id, session.user.role, project.department ? { id: project.department.id, name: project.department.name } : null),
+          options: await getProjectWorkspaceOptions(project.department ? { id: project.department.id, name: project.department.name } : null),
           ...(await getProjectWorkspaceTransferPreview(project.id)),
           businessDepartmentChange: await previewProjectBusinessDepartmentChange(project.id),
         }
@@ -459,7 +459,7 @@ export async function PATCH(
     const isFacilitiesWorkspace = !!facilitiesServicesDepartmentId && effectiveWorkspaceIds.includes(facilitiesServicesDepartmentId);
     if (!isFacilitiesWorkspace && hasFacilitiesFieldsPresent(body)) {
       return NextResponse.json(
-        { error: "Facilities-specific fields can only be set for a Project in the Facilities Services workspace.", code: "facilities_fields_not_allowed" },
+        { error: "Facilities-specific fields can only be set for a Project in the Facilities Services department.", code: "facilities_fields_not_allowed" },
         { status: 400 }
       );
     }

@@ -151,6 +151,10 @@ async function main() {
     const hash = await bcrypt.hash(PASSWORD, 10);
     const admin = await prisma.user.create({ data: { email: `tl-bv-admin-${RUN_ID}@kinsen.gr`, name: "TL BV Admin", role: Role.ADMIN, authProvider: AuthProvider.CREDENTIALS, isActive: true, passwordHash: hash } });
     const agent = await prisma.user.create({ data: { email: `tl-bv-agent-${RUN_ID}@kinsen.gr`, name: "TL BV Agent", role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true } });
+    // Resource Planning rows require an active membership in the department (plus Activity participation).
+    await membershipFixture.create({ data: { userId: agent.id, departmentId: dept.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL, isPrimary: false, isActive: true } });
+    // The admin owns/is assigned E1 (dragged on Resource Planning) — a global role alone gives no row.
+    await membershipFixture.create({ data: { userId: admin.id, departmentId: dept.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL, isPrimary: false, isActive: true } });
     const viewer = await prisma.user.create({ data: { email: `tl-bv-viewer-${RUN_ID}@kinsen.gr`, name: "TL BV Viewer", role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true, passwordHash: hash } });
     ids.users.push(admin.id, agent.id, viewer.id);
     // View-only: can see both timelines, holds no project.edit / activity.edit.
@@ -190,7 +194,9 @@ async function main() {
     // A realistic request-origin Activity: a real Task Sub Type (€250/day, snapshotted) and an assignable assignee — the edit form resends both on save.
     const subType = await prisma.taskSubType.create({ data: { name: `TLBV SubType ${RUN_ID}`, cost: "250.00" } });
     subTypeIds.push(subType.id);
-    const e1 = await mk("TLBV-E1", { expectedStartDate: D("2027-02-15"), expectedFinishDate: D("2027-02-19"), expectedDays: 11, taskSubTypeId: subType.id, taskSubTypeCost: "250.00", ownerId: admin.id, assignedUsers: { connect: [{ id: admin.id }] } });
+    // A request-origin Activity with a MANUAL Expected Days (as migrated:
+    // expectedDaysOverridden = true) — date moves must never change it.
+    const e1 = await mk("TLBV-E1", { expectedStartDate: D("2027-02-15"), expectedFinishDate: D("2027-02-19"), expectedDays: 11, expectedDaysOverridden: true, taskSubTypeId: subType.id, taskSubTypeCost: "250.00", ownerId: admin.id, assignedUsers: { connect: [{ id: admin.id }] } });
     // Time-zone matrix fixtures: Expected ranges ending just before each zone's
     // 2027 spring-forward (Athens 2027-03-28, New York 2027-03-14) so the
     // drags cross DST; Actual dates Mon–Tue of the current UTC week.
@@ -204,7 +210,7 @@ async function main() {
     ];
     const tzActivities = new Map<string, string>();
     for (const c of TZ_CASES) {
-      const a = await mk(`TLBV-TZ-${c.tz.replace(/\W/g, "")}`, { startDate: mondayUtc, dueDate: plusDays(mondayUtc, 1), expectedStartDate: D(c.expStart), expectedFinishDate: D(c.expEnd), expectedDays: 9 });
+      const a = await mk(`TLBV-TZ-${c.tz.replace(/\W/g, "")}`, { startDate: mondayUtc, dueDate: plusDays(mondayUtc, 1), expectedStartDate: D(c.expStart), expectedFinishDate: D(c.expEnd), expectedDays: 9, expectedDaysOverridden: true });
       tzActivities.set(c.tz, a.id);
     }
 
@@ -506,7 +512,7 @@ async function main() {
       r = await dragSaved(tp, rBar, col, `/api/activities/${id}`);
       row = await prisma.projectActivity.findUniqueOrThrow({ where: { id } });
       check(`[${c.tz}] Resource Planning Expected +1d → ${c.afterRp.join(" – ")} at exact UTC midnight (same convention as the Gantt)`, r.ok() && row.expectedStartDate!.toISOString() === `${c.afterRp[0]}T00:00:00.000Z` && row.expectedFinishDate!.toISOString() === `${c.afterRp[1]}T00:00:00.000Z`, `${row.expectedStartDate?.toISOString()}`);
-      check(`[${c.tz}] ...manual Expected Days kept (9 — request-origin, never recalculated from dates), Actual dates untouched`, row.expectedDays === 9 && same(row.startDate, mondayUtc) && same(row.dueDate, plusDays(mondayUtc, 1)));
+      check(`[${c.tz}] ...manual Expected Days kept (9 — manual override, never recalculated from dates), Actual dates untouched`, row.expectedDays === 9 && same(row.startDate, mondayUtc) && same(row.dueDate, plusDays(mondayUtc, 1)));
       // Resource Planning, Actual, +1 day in the current UTC week.
       await tp.goto(`${BASE_URL}/projects/resource-planning?departmentId=${dept.id}&from=${ymd(mondayUtc)}`);
       await tToggle.waitFor({ timeout: 60000 });

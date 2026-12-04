@@ -207,7 +207,7 @@ export async function POST(req: NextRequest) {
     const isFacilitiesWorkspace = !!facilitiesServicesDepartmentId && workspaceIds.includes(facilitiesServicesDepartmentId);
     if (!isFacilitiesWorkspace && hasFacilitiesFieldsPresent(body)) {
       return NextResponse.json(
-        { error: "Facilities-specific fields can only be set for a Project in the Facilities Services workspace.", code: "facilities_fields_not_allowed" },
+        { error: "Facilities-specific fields can only be set for a Project in the Facilities Services department.", code: "facilities_fields_not_allowed" },
         { status: 400 }
       );
     }
@@ -262,7 +262,7 @@ export async function POST(req: NextRequest) {
         if (remaining.size === 0) validatedMemberIds = memberIds;
         if (validatedMemberIds === null) {
           return NextResponse.json(
-            { error: "One or more selected members are not active members of this workspace.", code: "assignee_not_assignable" },
+            { error: "One or more selected members are not active members of this department.", code: "assignee_not_assignable" },
             { status: 400 }
           );
         }

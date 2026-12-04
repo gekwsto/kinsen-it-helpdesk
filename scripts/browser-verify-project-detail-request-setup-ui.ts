@@ -131,6 +131,7 @@ async function main() {
         teamConcerned: "Engineering",
         expectedBenefits: "Benefits text long enough for validation.",
         replacesExisting: false,
+        departmentId: dept.id, // REQUIRED destination Department (who the request is for)
         intermediateApproverIds: [manager.id],
       })
     );
@@ -198,6 +199,7 @@ async function main() {
         teamConcerned: "Engineering",
         expectedBenefits: "Benefits text long enough for validation.",
         replacesExisting: false,
+        departmentId: dept.id, // REQUIRED destination Department (who the request is for)
         intermediateApproverIds: [manager.id],
       })
     );

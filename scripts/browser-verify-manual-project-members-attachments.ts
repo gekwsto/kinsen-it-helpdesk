@@ -45,14 +45,14 @@ function attachCapture(page: Page, consoleErrors: string[]) {
 }
 
 async function switchHeaderWorkspace(page: Page, name: string) {
-  const trigger = page.locator("header button", { has: page.locator("text=Workspace") }).first();
+  const trigger = page.locator("header button", { has: page.locator("text=Department") }).first();
   await trigger.click();
-  await page.waitForSelector('input[placeholder="Search workspaces..."]', { timeout: 5000 });
+  await page.waitForSelector('input[placeholder="Search departments..."]', { timeout: 5000 });
   // "All Workspaces" is a static item only ever shown while the search box
   // is EMPTY (see components/workspace/workspace-selector.tsx's own
   // `!isSearchMode &&` guard) — searching for its own label would hide it.
-  if (name !== "All Workspaces") {
-    await page.locator('input[placeholder="Search workspaces..."]').fill(name);
+  if (name !== "All Departments") {
+    await page.locator('input[placeholder="Search departments..."]').fill(name);
   }
   // `.catch()` attached at creation, not after the click below — if `name`
   // is already the active selection, the click may be a no-op that never
@@ -66,13 +66,34 @@ async function switchHeaderWorkspace(page: Page, name: string) {
   await page.waitForTimeout(500);
 }
 
+/**
+ * Selects Workspace `name` on the create form the way a user does, targeting
+ * each selector explicitly (never "the first combobox"):
+ *  - "Department Belongs to" (#project-belongs-to) — the business Department;
+ *    gates the Members helper and the attachment permission;
+ *  - "Implemented by" (#project-implemented-by) — the IMPLEMENTATION
+ *    Workspaces the Members list is loaded from. Multi-select, so any
+ *    previous chip is removed first: selecting B after A really is a switch.
+ */
 async function selectFormWorkspace(page: Page, name: string) {
-  // The Workspace Select is the first (and, on /projects/new, only)
-  // combobox on this standalone-mode form.
-  const workspaceTrigger = page.locator('button[role="combobox"]').first();
-  await workspaceTrigger.click();
+  // Department Belongs to (single-select combobox).
+  await page.locator("#project-belongs-to").click();
   await page.locator('[role="option"]', { hasText: name }).first().click();
-  await page.waitForTimeout(600);
+  await page.locator("#project-belongs-to").filter({ hasText: name }).waitFor({ timeout: 10000 });
+
+  // Implemented by (multi-select) — exactly this one Workspace.
+  const field = page.getByTestId("project-implemented-by-multiselect");
+  await field.and(page.locator('[data-hydrated="true"]')).waitFor({ timeout: 30000 });
+  const removeButtons = field.locator("[data-chip-remove]");
+  while ((await removeButtons.count()) > 0) {
+    const before = await removeButtons.count();
+    await removeButtons.first().click();
+    await page.waitForFunction(([n]) => document.querySelectorAll('[data-testid="project-implemented-by-multiselect"] [data-chip-remove]').length < n, [before] as const);
+  }
+  await page.locator("#project-implemented-by").click();
+  await field.locator('[data-testid="workspace-option"]', { hasText: name }).first().click();
+  await field.getByTestId("workspace-chip").filter({ hasText: name }).waitFor({ timeout: 10000 });
+  await page.keyboard.press("Escape");
 }
 
 async function main() {
@@ -146,7 +167,7 @@ async function main() {
     await page.waitForTimeout(500);
 
     console.log("\nEnsuring the active header Workspace is \"All Workspaces\" (so /projects/new starts with no Workspace preselected)...\n");
-    await switchHeaderWorkspace(page, "All Workspaces");
+    await switchHeaderWorkspace(page, "All Departments");
 
     console.log("\n=== 1. Open /projects/new with no Workspace selected ===\n");
     await page.goto(`${BASE_URL}/projects/new`);
@@ -158,11 +179,11 @@ async function main() {
     const membersText = async () => (await membersSection.count()) > 0 ? await membersSection.innerText() : "";
     let bodyText = await page.locator("body").innerText();
     let memberText = await membersText();
-    check("No Workspace selected yet (admin is not this Workspace's member) -> Members shows the 'select a workspace' helper, not a list", bodyText.includes("Select a workspace to see its members."));
+    check("No Workspace selected yet (admin is not this Workspace's member) -> Members shows the 'select a workspace' helper, not a list", bodyText.includes("Select a department to see its members."));
     check("Members picker exists (scoping sanity)", (await membersSection.count()) === 1);
     check("Neither fixture member's name is rendered in Members (no system-wide dump)", !memberText.includes(`${TAG} Viewer A`) && !memberText.includes(`${TAG} Manager A`) && !memberText.includes(`${TAG} Viewer B`));
-    check("No false attachment-permission-denied message before a Workspace is selected", !bodyText.includes("You don't have permission to attach files to a Project in the selected workspace."));
-    check("Neutral attachment message shown instead", bodyText.includes("Select a workspace to enable project attachments."));
+    check("No false attachment-permission-denied message before a Workspace is selected", !bodyText.includes("You don't have permission to attach files to a Project in the selected department."));
+    check("Neutral attachment message shown instead", bodyText.includes("Select a department to enable project attachments."));
 
     console.log(`\n=== 2. Select Workspace A ("${deptA.name}") ===\n`);
     await selectFormWorkspace(page, deptA.name);
@@ -172,8 +193,8 @@ async function main() {
     check("Viewer A (plain VIEWER, membership-only) now appears in Members", memberText.includes(`${TAG} Viewer A`));
     check("Manager A (DEPARTMENT_MANAGER, already project.assignable) still appears in Members", memberText.includes(`${TAG} Manager A`));
     check("Viewer B (member of Workspace B only) does NOT appear in Members", !memberText.includes(`${TAG} Viewer B`));
-    check("The 'select a workspace' helper is gone now that one is selected", !bodyText.includes("Select a workspace to see its members."));
-    check("Neutral attachment message is gone now that a Workspace is selected", !bodyText.includes("Select a workspace to enable project attachments."));
+    check("The 'select a workspace' helper is gone now that one is selected", !bodyText.includes("Select a department to see its members."));
+    check("Neutral attachment message is gone now that a Workspace is selected", !bodyText.includes("Select a department to enable project attachments."));
     check("Admin has project.edit everywhere (global bypass) -> Attachments picker is enabled, not a denial message", (await page.locator("text=Attachments").count()) > 0 && !bodyText.includes("You don't have permission to attach files"));
 
     console.log("\n=== 3. Search filters the visible Workspace A member list without widening it ===\n");

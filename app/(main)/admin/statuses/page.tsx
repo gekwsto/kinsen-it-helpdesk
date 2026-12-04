@@ -117,7 +117,7 @@ function PageShell({ children }: { children: React.ReactNode }) {
       <div>
         <h1 className="text-2xl font-bold">Ticket Statuses</h1>
         <p className="text-muted-foreground mt-1">
-          Manage the ticket workflow statuses for the current workspace — switch workspace in the top nav to manage another department.
+          Manage the ticket workflow statuses for the current department — switch department in the top nav to manage another department.
         </p>
       </div>
       {children}

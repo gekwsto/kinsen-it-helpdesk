@@ -69,13 +69,13 @@ export function ActiveWorkspaceProvider({
         });
         if (!res.ok) {
           const body = await res.json().catch(() => ({}));
-          throw new Error(body.error ?? "Failed to switch workspace");
+          throw new Error(body.error ?? "Failed to switch department");
         }
         router.refresh();
       } catch (error: any) {
         setDepartmentId(previousDepartmentId);
         setIsAllSelected(previousIsAllSelected);
-        toast.error(error.message ?? "Failed to switch workspace");
+        toast.error(error.message ?? "Failed to switch department");
       } finally {
         setSwitching(false);
       }

@@ -17,6 +17,7 @@
  * Requires a reachable DATABASE_URL and a running PRODUCTION server.
  */
 import { chromium, type Page, type Request } from "playwright";
+import { waitForAppShellReady, waitForHeaderDepartment, waitForTicketListReady } from "./browser-readiness";
 import { prisma } from "@/lib/prisma";
 import { createDepartment } from "@/lib/services/department-service";
 import { Role, AuthProvider } from "@prisma/client";
@@ -38,15 +39,15 @@ function check(label: string, condition: boolean, detail?: string) {
 }
 
 async function switchWorkspace(page: Page, departmentName: string) {
-  const trigger = page.locator("header button", { has: page.locator("text=Workspace") }).first();
+  const trigger = page.locator("header button", { has: page.locator("text=Department") }).first();
   for (let attempt = 0; attempt < 3; attempt++) {
     await trigger.click();
-    const found = await page.waitForSelector('input[placeholder="Search workspaces..."]', { timeout: 2000 }).catch(() => null);
+    const found = await page.waitForSelector('input[placeholder="Search departments..."]', { timeout: 2000 }).catch(() => null);
     if (found) break;
     if (attempt === 2) throw new Error(`switchWorkspace: dropdown never opened for "${departmentName}"`);
     await page.waitForTimeout(300);
   }
-  const searchInput = page.locator('input[placeholder="Search workspaces..."]');
+  const searchInput = page.locator('input[placeholder="Search departments..."]');
   await searchInput.fill(departmentName);
   await page.waitForFunction((name) => document.body.innerText.includes(name), departmentName, { timeout: 5000 }).catch(() => {});
   const activeWorkspaceResponse = page
@@ -55,7 +56,7 @@ async function switchWorkspace(page: Page, departmentName: string) {
   await page.locator(`[role="menuitem"]:has-text("${departmentName}")`).first().click();
   await activeWorkspaceResponse;
   await page.waitForFunction((name) => document.body.innerText.includes(name), departmentName, { timeout: 8000 }).catch(() => {});
-  await page.waitForLoadState("networkidle");
+  await waitForHeaderDepartment(page, departmentName);
 }
 
 async function main() {
@@ -125,14 +126,14 @@ async function main() {
 
     console.log("\n3. Click All Tickets — must show Workspace B's ticket, never Workspace A's ===\n");
     await page.goto(`${BASE_URL}/tickets`);
-    await page.waitForLoadState("networkidle");
+    await waitForTicketListReady(page);
     check("Workspace B's own ticket is visible", (await page.locator(`text=${ticketB.title}`).count()) > 0);
     check("Workspace A's ticket did NOT leak into Workspace B's view (no stale/cross-workspace prefetch data)", (await page.locator(`text=${ticketA.title}`).count()) === 0);
 
     console.log("\n4. Switch BACK to Workspace A — must show A's ticket again, not B's ===\n");
     await switchWorkspace(page, deptA.name);
     await page.goto(`${BASE_URL}/tickets`);
-    await page.waitForLoadState("networkidle");
+    await waitForTicketListReady(page);
     check("Workspace A's own ticket is visible again after switching back", (await page.locator(`text=${ticketA.title}`).count()) > 0);
     check("Workspace B's ticket is NOT visible on Workspace A", (await page.locator(`text=${ticketB.title}`).count()) === 0);
 

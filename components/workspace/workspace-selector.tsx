@@ -39,7 +39,7 @@ export function WorkspaceSelector() {
     useActiveWorkspace();
 
   const active = departments.find((d) => d.id === departmentId);
-  const activeName = isAllSelected ? "All Workspaces" : (active?.name ?? null);
+  const activeName = isAllSelected ? "All Departments" : (active?.name ?? null);
 
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -136,7 +136,7 @@ export function WorkspaceSelector() {
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-72 p-0">
         <DropdownMenuLabel className="px-3 pt-2.5 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-          Switch workspace
+          Switch department
         </DropdownMenuLabel>
         <div className="px-2 pb-2 pt-1">
           <div className="relative">
@@ -151,7 +151,7 @@ export function WorkspaceSelector() {
               // single-character "jump to item" typeahead) — this is a
               // search-first control, not a plain menu.
               onKeyDown={(e) => e.stopPropagation()}
-              placeholder="Search workspaces..."
+              placeholder="Search departments..."
               className="w-full rounded-md border border-border bg-background py-1.5 pl-8 pr-2 text-sm text-foreground outline-none placeholder:text-muted-foreground focus:border-blue-300 dark:focus:border-blue-700 focus:ring-1 focus:ring-blue-300 dark:focus:ring-blue-700"
             />
           </div>
@@ -168,7 +168,7 @@ export function WorkspaceSelector() {
               }}
               className="flex items-center justify-between gap-2"
             >
-              <span className="truncate font-medium">All Workspaces</span>
+              <span className="truncate font-medium">All Departments</span>
               {isAllSelected && <Check className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />}
             </DropdownMenuItem>
           )}
@@ -181,7 +181,7 @@ export function WorkspaceSelector() {
           )}
 
           {showNoResults && (
-            <div className="py-4 text-center text-sm text-muted-foreground">No workspaces found</div>
+            <div className="py-4 text-center text-sm text-muted-foreground">No departments found</div>
           )}
 
           {showList &&

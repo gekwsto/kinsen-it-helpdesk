@@ -44,10 +44,10 @@ function attachCapture(page: Page, consoleErrors: string[]) {
 }
 
 async function switchWorkspace(page: Page, departmentName: string) {
-  const trigger = page.locator("header button", { has: page.locator("text=Workspace") }).first();
+  const trigger = page.locator("header button", { has: page.locator("text=Department") }).first();
   await trigger.click();
-  await page.waitForSelector('input[placeholder="Search workspaces..."]', { timeout: 5000 });
-  const searchInput = page.locator('input[placeholder="Search workspaces..."]');
+  await page.waitForSelector('input[placeholder="Search departments..."]', { timeout: 5000 });
+  const searchInput = page.locator('input[placeholder="Search departments..."]');
   await searchInput.fill(departmentName);
   await page.waitForFunction((name) => document.body.innerText.includes(name), departmentName, { timeout: 5000 }).catch(() => {});
   const activeWorkspaceResponse = page.waitForResponse(

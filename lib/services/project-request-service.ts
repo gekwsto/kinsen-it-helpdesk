@@ -1,7 +1,7 @@
 import { resolveProjectStatusWrite, type ProjectStatusWriteError } from "@/lib/services/project-status-service";
 import { prisma } from "@/lib/prisma";
 import { getUserDepartmentMemberships } from "@/lib/services/department-membership-service";
-import { hasPermission, hasDepartmentPermission } from "@/lib/permissions";
+import { hasPermission, hasDepartmentPermission, canViewAllDepartments } from "@/lib/permissions";
 import { hasEffectiveEntityPermission, hasEffectiveProjectPermission, getAccessibleDepartmentSummaries } from "@/lib/services/department-scope-service";
 import { userHasAssignablePermissionForEntity } from "@/lib/services/assignment-eligibility-service";
 import { validateSubDepartmentInDepartment } from "@/lib/services/sub-department-service";
@@ -413,6 +413,22 @@ async function getDepartmentIdsWithApprovePermission(userId: string): Promise<st
 export interface RequesterApprovalScope {
   hasGlobalApprove: boolean;
   approveDepartmentIds: string[];
+  /** READ scope only (canReadAllProjectRequests) — widens what History lists, never what may be decided. Absent = false. */
+  readsAllRequests?: boolean;
+}
+
+/**
+ * Whether `role` may READ every Project Request (all departments, every
+ * status, department-less historical imports included). Global Department
+ * visibility is read scope, not action permission (see viewAllRoleCovers in
+ * department-scope-service.ts): the canViewAllDepartments roles read every
+ * request without holding projectRequest.approve, exactly as they read
+ * every Project/Activity/Ticket. Approval, rejection, editing, deletion and
+ * Project creation are NEVER derived from this — they keep requiring
+ * projectRequest.approve (and the audited ADMIN override where applicable).
+ */
+export function canReadAllProjectRequests(role: Role): boolean {
+  return canViewAllDepartments(role);
 }
 
 export async function resolveApprovalScope(userId: string, role: Role, customRoleId: string | null | undefined): Promise<RequesterApprovalScope> {
@@ -420,7 +436,7 @@ export async function resolveApprovalScope(userId: string, role: Role, customRol
     hasPermission(role, APPROVE_PERMISSION_KEY, customRoleId),
     getDepartmentIdsWithApprovePermission(userId),
   ]);
-  return { hasGlobalApprove, approveDepartmentIds };
+  return { hasGlobalApprove, approveDepartmentIds, readsAllRequests: canReadAllProjectRequests(role) };
 }
 
 /**
@@ -465,6 +481,13 @@ export function buildAwaitingMyIntermediateApprovalWhere(userId: string): Prisma
  * "went through the standard approval workflow."
  */
 export function buildHistoryWhere(userId: string, scope: RequesterApprovalScope): Prisma.ProjectRequestWhereInput {
+  // Read-all viewers (canReadAllProjectRequests): every request in every
+  // status — the same set the Administrator's History lists — so pending
+  // requests are listable too (they appear in no approval queue for a
+  // reader without projectRequest.approve). Read only: row actions
+  // (canDecideNow / canCompleteSetup) are still computed from the approve
+  // scope alone.
+  if (scope.readsAllRequests) return {};
   if (scope.hasGlobalApprove) {
     // Global approve -> every decided request is "their own involvement",
     // not just ones they personally submitted — an unconditional status
@@ -503,11 +526,18 @@ export async function canViewProjectRequest(
   // so this naturally, correctly denies the "I am the requester" path for
   // such a row without any special-casing.
   // departmentId is null only for a HISTORICAL_IMPORT request whose target
-  // department is unknown — then ONLY a global approve grant (or a view-all
-  // role) applies, never the legacy-department fallback.
+  // department is unknown — then ONLY a global approve grant applies (the
+  // same grant the request lists use), never the legacy-department fallback
+  // and never a view-all role's visibility (approve is not a read key).
   request: { id: string; requesterId: string | null; departmentId: string | null }
 ): Promise<boolean> {
   if (request.requesterId === userId) return true;
+  // READ visibility only: global Department visibility (canViewAllDepartments —
+  // ADMIN/DIRECTOR) is read scope over every request, including
+  // department-less historical imports (canReadAllProjectRequests). It is
+  // never an approval right — decideApproval / createProjectFromApprovedRequest
+  // / the detail page's actions still require projectRequest.approve.
+  if (canReadAllProjectRequests(role)) return true;
   const isFinalApprover = await hasEffectiveProjectPermission(userId, role, customRoleId, request.departmentId, APPROVE_PERMISSION_KEY);
   if (isFinalApprover) return true;
   const intermediateRow = await prisma.projectRequestIntermediateApprover.findUnique({

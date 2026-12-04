@@ -44,10 +44,11 @@ export default async function ProjectRequestDetailPage({
   });
   if (!request) notFound();
 
-  // Visibility: requester, within effective FINAL approval scope for THIS
-  // request's own department, or one of THIS request's own selected
-  // intermediate approvers — never a broader shortcut. A user outside all
-  // three sees a plain 404, never a distinguishable "exists but forbidden"
+  // Visibility: requester, a read-all viewer (canReadAllProjectRequests —
+  // ADMIN/DIRECTOR read scope, never an approval right), within effective
+  // FINAL approval scope for THIS request's own department, or one of THIS
+  // request's own selected intermediate approvers. A user outside all of
+  // these sees a plain 404, never a distinguishable "exists but forbidden"
   // response, so a forged URL can't be used to probe for a request's
   // existence.
   const canView = await canViewProjectRequest(session.user.id, session.user.role, session.user.customRoleId, request);

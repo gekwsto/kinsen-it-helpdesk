@@ -3,8 +3,9 @@ import { projectViewByDepartment } from "@/lib/services/workspace-authorization-
 import { redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { getActiveWorkspace } from "@/lib/services/workspace-service";
-import { canActOnEntity, getNavVisibilityFlags, hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
+import { canActOnEntity, getCreatableDepartmentOptions, getNavVisibilityFlags, hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
 import { ActivityNewForm } from "@/components/activities/activity-new-form";
+import { listProjectRequestDestinationDepartments } from "@/lib/services/project-request-service";
 
 export default async function NewActivityPage({
   searchParams,
@@ -53,57 +54,71 @@ export default async function NewActivityPage({
   }
 
   const activeWorkspace = await getActiveWorkspace(session.user.id, session.user.role);
-  // The validated Project's own department takes priority over the active
-  // workspace — same precedence ActivityNewForm's existing inline mode
-  // already uses (a Ticket's own department overrides the caller's active
-  // workspace there too), so the Project dropdown/eligible-users/sub-
-  // departments/statuses all resolve against the Project's REAL department
-  // from the very first render, not a possibly-different active workspace.
-  const departmentId = preselectedProject ? preselectedProject.departmentId : activeWorkspace.isAllSelected ? null : activeWorkspace.departmentId;
 
-  // Same canActOnEntity gate POST /api/projects itself enforces (via
-  // resolveDepartmentForCreate) — computed here only to decide whether the
-  // form offers "+ New Project" at all; the backend remains authoritative.
-  const canCreateProject = departmentId
-    ? await canActOnEntity(session.user.id, session.user.role, departmentId, "project.create")
-    : false;
+  // "Implemented by" options — the departments where the user may create
+  // Activities (canCreateActivityInWorkspaces), with Company names for
+  // disambiguation — same pattern as New Project's project.create list.
+  const creatableDepartments = await getCreatableDepartmentOptions(session.user.id, session.user.role, "activity.create");
+  // "Department Belongs to" options — every ACTIVE Department across all
+  // Companies, the SAME source as the Project forms
+  // (listProjectRequestDestinationDepartments: same-named departments carry
+  // "Name · Company"). Listing grants nothing: POST /api/activities still
+  // authorizes the chosen department (resolveDepartmentForCreate).
+  const belongsToOptions: { id: string; name: string }[] = await listProjectRequestDestinationDepartments();
 
-  // activity.create never implies activity.edit — independently grantable,
-  // same as project.create/project.edit (see app/(main)/projects/new/page.tsx's
-  // identical comment). This department is fixed for the whole page (no
-  // department Select in standalone ActivityNewForm), so a single
-  // hasEffectiveEntityPermission call — the same global-or-department union
-  // every other entity-edit gate in this app uses — is enough; the
-  // Attachments section's visibility is gated on this, never decided
-  // client-side.
-  // null (not false) when no department is resolved at all yet — distinct
-  // from a real "resolved, but denied" false, so the form can stay silent
-  // instead of showing a misleading permission message for an unrelated
-  // "no workspace" state.
-  const canUploadAttachments = departmentId
-    ? await hasEffectiveEntityPermission(session.user.id, session.user.role, session.user.customRoleId, departmentId, "activity.edit")
-    : null;
+  // Preselection mirrors New Project (app/(main)/projects/new/page.tsx): the
+  // validated Project's own department when arriving from a Project (an
+  // Activity under a Project INHERITS it — fixed in the form); otherwise
+  // the active Workspace when it's an allowed choice, or the only allowed
+  // department; under "All Workspaces" with several choices, nothing — the
+  // form requires an explicit pick.
+  const activeIsAllowed = activeWorkspace.departmentId != null && creatableDepartments.some((d) => d.id === activeWorkspace.departmentId);
+  const defaultDepartmentId = preselectedProject
+    ? preselectedProject.departmentId ?? undefined
+    : activeIsAllowed
+    ? (activeWorkspace.departmentId as string)
+    : creatableDepartments.length === 1
+    ? creatableDepartments[0].id
+    : undefined;
+  // Kept as the form's `departmentId` for a preselected Project (scopes the
+  // Project list so the preselection is guaranteed present) — null otherwise.
+  const departmentId = preselectedProject ? preselectedProject.departmentId : null;
+  // A preselected Project's department stays displayable even if it is not
+  // in the active list (e.g. deactivated since) — the server decides.
+  if (preselectedProject?.departmentId && !belongsToOptions.some((d) => d.id === preselectedProject!.departmentId)) {
+    const dept = await prisma.department.findUnique({ where: { id: preselectedProject.departmentId }, select: { id: true, name: true } });
+    if (dept) belongsToOptions.push(dept);
+  }
 
-  // Same rule, checked against project.edit instead, for the NESTED "+ New
-  // Project" dialog's own Attachments section — that dialog always creates
-  // its Project into this SAME departmentId (see ProjectCreateDialog's
-  // fixedDepartmentId={departmentId} wiring inside ActivityNewForm), so the
-  // real target department for this check is this exact value, never the
-  // active workspace and never inferred from project.create. A create-only
-  // user (project.create without project.edit) can still create/select the
-  // Project via this dialog — they just won't be offered attachment
-  // selection, exactly like every other create-only case in this app.
-  const canUploadProjectAttachments = departmentId
-    ? await hasEffectiveEntityPermission(session.user.id, session.user.role, session.user.customRoleId, departmentId, "project.edit")
-    : null;
+  // Server-computed capabilities per candidate department (the form only
+  // checks membership in these sets, same pattern as New Project's
+  // editableDepartmentIds — never decides a permission itself):
+  //  - activity.edit  -> Attachments section (an upload is authorized by
+  //    activity.edit in the business Department OR any implementation
+  //    Workspace — canEditActivity — re-checked by the attachments route);
+  //  - project.create -> "+ New Project" (the nested dialog creates into the
+  //    Activity's business Department; POST /api/projects re-checks);
+  //  - project.edit   -> that nested dialog's own Attachments section.
+  // activity.create never implies activity.edit; project.create never implies project.edit.
+  const candidateIds = [...new Set([...creatableDepartments.map((d) => d.id), ...(preselectedProject?.departmentId ? [preselectedProject.departmentId] : [])])];
+  const idsWhere = async (check: (deptId: string) => Promise<boolean>) =>
+    (await Promise.all(candidateIds.map(async (id) => ((await check(id)) ? id : null)))).filter((id): id is string => id !== null);
+  const [editableDepartmentIds, projectCreateDepartmentIds, projectEditDepartmentIds] = await Promise.all([
+    idsWhere((id) => hasEffectiveEntityPermission(session.user.id, session.user.role, session.user.customRoleId, id, "activity.edit")),
+    idsWhere((id) => canActOnEntity(session.user.id, session.user.role, id, "project.create")),
+    idsWhere((id) => hasEffectiveEntityPermission(session.user.id, session.user.role, session.user.customRoleId, id, "project.edit")),
+  ]);
 
   return (
     <ActivityNewForm
       departmentId={departmentId}
       preselectedProjectId={preselectedProject?.id ?? null}
-      canCreateProject={canCreateProject}
-      canUploadAttachments={canUploadAttachments}
-      canUploadProjectAttachments={canUploadProjectAttachments}
+      belongsToOptions={belongsToOptions}
+      defaultDepartmentId={defaultDepartmentId}
+      implementationOptions={creatableDepartments}
+      editableDepartmentIds={editableDepartmentIds}
+      projectCreateDepartmentIds={projectCreateDepartmentIds}
+      projectEditDepartmentIds={projectEditDepartmentIds}
     />
   );
 }

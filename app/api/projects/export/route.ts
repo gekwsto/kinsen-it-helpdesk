@@ -15,8 +15,8 @@ import { formatScorePercent, getImportanceScoreFraction } from "@/lib/project-sc
  * "Export to Excel" for the All Projects list — intentionally re-reads the
  * SAME `?search=/?status=/?sortBy=/...` query params the list page
  * (app/(main)/projects/page.tsx) reads, resolves the SAME effectiveDepartmentId
- * (active workspace or an explicit `?departmentId=`, validated the exact
- * same way), and calls the SAME buildProjectListQuery — so this can never
+ * (only an explicit `?departmentId=` — never the header's active department —
+ * validated the exact same way), and calls the SAME buildProjectListQuery — so this can never
  * show a different set of Projects than what the triggering page's current
  * filters show on screen. No `skip`/`take`: every authorized, matching row
  * is exported, never just the current page.
@@ -59,11 +59,13 @@ export async function GET(request: NextRequest) {
     departmentId: searchParams.get("departmentId") ?? undefined,
   };
 
+  // Same gate and scope as the page: the header's active department only
+  // matters for "no department access at all", never for scoping.
   const activeWorkspace = await getActiveWorkspace(session.user.id, session.user.role);
-  if (!activeWorkspace.departmentId && !activeWorkspace.isAllSelected) {
-    return NextResponse.json({ error: "No accessible workspace" }, { status: 403 });
+  if (!activeWorkspace.departmentId && !activeWorkspace.isAllSelected && activeWorkspace.departments.length === 0) {
+    return NextResponse.json({ error: "No accessible department" }, { status: 403 });
   }
-  const effectiveDepartmentId = params.departmentId ?? (activeWorkspace.isAllSelected ? undefined : activeWorkspace.departmentId);
+  const effectiveDepartmentId = params.departmentId || undefined;
 
   const query = await buildProjectListQuery(session.user.id, session.user.role, effectiveDepartmentId, params);
   if (query.denied) {

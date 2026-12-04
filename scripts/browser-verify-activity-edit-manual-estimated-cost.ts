@@ -18,7 +18,7 @@ import { withImplementedBy } from "./workspace-test-fixture";
 import { mock } from "node:test";
 import { chromium, type Page } from "playwright";
 import { prisma } from "@/lib/prisma";
-import { Role } from "@prisma/client";
+import { Role, AuthProvider } from "@prisma/client";
 import { createDepartment } from "@/lib/services/department-service";
 
 let fixtureSession: { user: { id: string; role: Role; customRoleId: string | null } } | null = null;
@@ -72,6 +72,10 @@ async function main() {
   const projectIds: string[] = [];
   const activityIds: string[] = [];
   const taskSubTypeIds: string[] = [];
+  // Separate intermediate approver — a requester can never approve their own
+  // request (invalid_intermediate_approvers); same fixture pattern as
+  // browser-verify-activity-manual-estimated-cost.ts.
+  let fixtureApproverId: string | null = null;
   const browser = await chromium.launch();
 
   try {
@@ -95,6 +99,9 @@ async function main() {
     const { NextRequest } = await import("next/server");
     const jsonReq = (body: unknown) => new NextRequest("http://localhost/x", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 
+    const fixtureApprover = await prisma.user.create({ data: { email: `${TAG}-approver@kinsen.gr`, name: `${TAG} Approver`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true } });
+    fixtureApproverId = fixtureApprover.id;
+
     fixtureSession = { user: { id: admin.id, role: Role.ADMIN, customRoleId: null } };
     const submitRes = await requestsPOST(
       jsonReq({
@@ -105,14 +112,18 @@ async function main() {
         teamConcerned: "Engineering",
         expectedBenefits: "Benefits text long enough for validation.",
         replacesExisting: false,
-        intermediateApproverIds: [admin.id],
+        intermediateApproverIds: [fixtureApprover.id],
         departmentId: dept.id,
       })
     );
     if (submitRes.status !== 201) throw new Error(`Fixture submit failed: ${submitRes.status}: ${JSON.stringify(await submitRes.json())}`);
     const submitted = await submitRes.json();
     requestIds.push(submitted.id);
-    await intermediateApprovalPOST(jsonReq({ decision: "approve" }), { params: Promise.resolve({ id: submitted.id }) });
+    // The selected intermediate approver decides under their OWN session; final approval stays with the admin.
+    fixtureSession = { user: { id: fixtureApprover.id, role: Role.USER, customRoleId: null } };
+    const intermediateRes = await intermediateApprovalPOST(jsonReq({ decision: "approve" }), { params: Promise.resolve({ id: submitted.id }) });
+    if (!intermediateRes.ok) throw new Error(`Fixture intermediate approval failed: ${intermediateRes.status}: ${JSON.stringify(await intermediateRes.json())}`);
+    fixtureSession = { user: { id: admin.id, role: Role.ADMIN, customRoleId: null } };
     await approvalPOST(jsonReq({ decision: "approve", businessAssessment: "fixture" }), { params: Promise.resolve({ id: submitted.id }) });
     const setupRes = await setupPOST(
       jsonReq({
@@ -205,6 +216,10 @@ async function main() {
       await prisma.notification.deleteMany({ where: { link: { in: requestIds.map((id) => `/project-requests/${id}`) } } });
       await prisma.projectRequestIntermediateApprover.deleteMany({ where: { projectRequestId: { in: requestIds } } });
       await prisma.projectRequest.deleteMany({ where: { id: { in: requestIds } } });
+      if (fixtureApproverId) {
+        await prisma.notification.deleteMany({ where: { userId: fixtureApproverId } });
+        await prisma.user.deleteMany({ where: { id: fixtureApproverId } });
+      }
       await prisma.taskType.deleteMany({ where: { id: { in: typeIds } } });
       await prisma.projectExpenseType.deleteMany({ where: { name: `${TAG}-expensetype` } });
       await prisma.ticketCategory.deleteMany({ where: { departmentId: { in: deptIds } } });

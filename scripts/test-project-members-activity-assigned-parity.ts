@@ -60,6 +60,13 @@ function findElementsByType(node: any, type: any, results: any[] = []): any[] {
 
 const RUN_ID = Date.now();
 
+/** The Project grid (card) branch of ProjectList — from its grid container up to the component's final `return (` (which only adds the preview Dialog). */
+const projectGridBranch = (src: string) => {
+  const start = src.indexOf('<div className="grid gap-4 md:grid-cols-2');
+  const end = start > -1 ? src.indexOf("\n  return (", start) : -1;
+  return start > -1 && end > start ? src.slice(start, end) : null;
+};
+
 async function main() {
   // ══════════════════════ SECTION A — source-text parity guard ══════════════════════
   console.log("\n=== SECTION A — Project Members trigger markup is byte-identical to Activity Assigned's ===\n");
@@ -106,8 +113,8 @@ async function main() {
   check("The Project List (table) row itself is not wrapped in a navigating <Link> or an onClick handler (only the Title cell and the trailing View button navigate) — so the new avatar trigger has nothing stray to swallow, same as before", !/<TableRow key=\{project\.id\}[^>]*onClick/.test(projectListSrc));
 
   console.log("\n=== Project grid/cards and the Activity list's own grid/cards remain byte-for-byte untouched by this task ===\n");
-  const projectGridStart = projectListSrc.indexOf('return (\n    <div className="grid gap-4 md:grid-cols-2');
-  check("Project grid branch never references MemberPreview or the new avatar-stack markup (Users icon + count untouched there)", projectGridStart > -1 && !/MemberPreview/.test(projectListSrc.slice(projectGridStart)) && /<Users className="h-3\.5 w-3\.5" \/>/.test(projectListSrc.slice(projectGridStart)));
+  const projectGrid = projectGridBranch(projectListSrc);
+  check("Project grid branch never references MemberPreview or the new avatar-stack markup (Users icon + count untouched there)", projectGrid !== null && /<Card/.test(projectGrid) && !/MemberPreview/.test(projectGrid) && /<Users className="h-3\.5 w-3\.5" \/>/.test(projectGrid));
   const activityGridStart = activityListSrc.indexOf("// Grid view");
   check("Activity grid branch is untouched (still renders ActivityCard, no diff from this task)", activityGridStart > -1 && /<ActivityCard/.test(activityListSrc.slice(activityGridStart)));
   check("Activity Assigned cell's own markup is IDENTICAL to before this task (this task only ever read it as a reference, never edited activity-list.tsx)", /activity\.assignedUsers\.length > 0/.test(activityListSrc));

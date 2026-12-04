@@ -44,6 +44,9 @@ export interface ResourceEvent {
   statusColor: string;
   /** Always one of ActivityPriority's values — ProjectActivity.priority is non-nullable (@default(MEDIUM)) — typed as a plain string here since it crosses the same server/client boundary status already does. */
   priority: string;
+  /** Classification flags (independent) — the bar background is resolved from them by lib/resource-planning-classification.ts. */
+  isDayToDayTask: boolean;
+  isExtraRequirement: boolean;
   start: string | null;
   end: string | null;
   isFallbackDate: boolean;
@@ -56,37 +59,33 @@ export interface ResourceEvent {
 }
 
 /**
- * Rows for the timeline = the PARTICIPANTS of the scoped dataset
- * (lib/services/participation-service.ts): project owners / co-owners /
- * responsible people of the in-scope projects, and owners / assigned users
- * of the in-scope activities — each user once. A user with no participation
- * gets no row, whatever their role (an administrator included); a
- * participant always does, administrators included, even with only
- * unscheduled work or project-level participation (their row simply has no
- * bars — no artificial workload).
+ * Resource Planning rows — STRICT department rule (both conditions, evaluated
+ * for the ONE selected department; Resource Planning never combines
+ * departments):
+ *   1. an ACTIVE DepartmentMembership in the selected department (active
+ *      user, active membership — the canonical membership table), AND
+ *   2. Owner or Assigned User of at least one in-scope Activity of that
+ *      department (participation-service, activity level only).
+ * Project ownership / co-ownership / responsibility, Project audience,
+ * global roles (Administrator, Director, System Administrator included —
+ * no bypass) and participation in OTHER departments never qualify a user on
+ * their own. Participation is evaluated against the board's Activity scope
+ * (buildResourcePlanningActivityWhere: implemented by this department, plus
+ * the board's own project / status / priority / sub-department filters) and
+ * is independent of the visible date range and the Expected/Actual mode.
  *
- * The scope is exactly the one the events use (buildResourcePlanningActivityWhere:
- * department incl. the legacy-department fallback, sub-department, project,
- * status, priority). Project-level participants come from the parent
- * projects of the in-scope activities, plus — when no activity-level filter
- * (status / priority / sub-department) is active — every in-scope project of
- * the department (so a project with no activities still shows its owners).
+ * `includeEligible` ("Show eligible users", default off) additionally adds
+ * the department's ACTIVE MEMBERS that the unchanged assignability checks
+ * consider eligible — even without Activities. Non-members are never added
+ * in either mode (assignability alone, e.g. an Administrator's global-role
+ * fallback, is not membership). Rows are deduplicated; each is flagged
+ * `isParticipant`.
  *
  * Row VISIBILITY is separate from assignment ELIGIBILITY: `assignableFor`
  * still comes from the unchanged assignability checks and only decides
- * whether a row is a valid drag-and-drop reassignment target (the PATCH route
- * re-validates either way). An eligible user with no participation simply
- * has no row here — they remain assignable everywhere else (activity forms,
- * pickers, the API). Inactive users get no row (as before). A selected
- * sub-department keeps narrowing rows to its active members (as before).
- *
- * `includeEligible` ("Show eligible users", default off) additionally adds
- * every active user the unchanged assignability checks already consider
- * eligible in this department — participants or not — so an idle eligible
- * user can be a drag-and-drop reassignment target. Rows are deduplicated by
- * user; each is flagged `isParticipant`. Same department / sub-department
- * scope, same `assignableFor` drop rules; workload is unaffected (an added
- * user's row simply has no bars).
+ * whether a row is a valid drag-and-drop target (the PATCH route
+ * re-validates either way). A selected sub-department still narrows rows to
+ * its active members.
  */
 export interface ResourcePlanningResourceScope {
   departmentId: string;
@@ -124,23 +123,18 @@ export async function getResourcePlanningResources(
   scope: ResourcePlanningResourceScope,
   options: { includeEligible?: boolean } = {}
 ): Promise<ResourcePlanningResource[]> {
-  const { departmentId, subDepartmentId, projectId, status, priority } = scope;
+  const { departmentId, subDepartmentId } = scope;
   const activityWhere = await buildResourcePlanningActivityWhere(scope);
-  const activityLevelFilter = !!(status || priority || subDepartmentId);
-  let projectWhere: Prisma.ProjectWhereInput | null = null;
-  if (!activityLevelFilter) {
-    // Projects implemented by this Workspace (project-level participants).
-    projectWhere = {
-      implementationWorkspaces: { some: { departmentId } },
-      ...(projectId ? { id: projectId } : {}),
-    };
-  }
 
-  const [participants, activityAssignable, projectAssignable] = await Promise.all([
-    resolveParticipants({ projectWhere, activityWhere, includeActivityParentProjects: true }),
+  const [activityParticipants, members, activityAssignable, projectAssignable] = await Promise.all([
+    // Activity level ONLY (owner / assigned user) — no project-level roles, no parent projects.
+    resolveParticipants({ projectWhere: null, activityWhere, includeActivityParentProjects: false }),
+    // Active members of THIS department (active membership, active user).
+    prisma.departmentMembership.findMany({ where: { departmentId, isActive: true, user: { isActive: true } }, select: { userId: true } }),
     getAssignableUsersForActivity(departmentId),
     getAssignableUsersForProject(departmentId),
   ]);
+  const memberIds = new Set(members.map((m) => m.userId));
   const activityEligible = new Set(activityAssignable.map((u) => u.id));
   const projectEligible = new Set(projectAssignable.map((u) => u.id));
 
@@ -149,14 +143,16 @@ export async function getResourcePlanningResources(
     ...(projectEligible.has(id) ? (["project"] as const) : []),
   ];
   const byId = new Map<string, ResourcePlanningResource>();
-  for (const p of participants) {
-    if (!p.isActive) continue;
+  // Default rows: department membership AND Activity participation.
+  for (const p of activityParticipants) {
+    if (!p.isActive || !memberIds.has(p.id)) continue;
     byId.set(p.id, { id: p.id, name: p.name, email: p.email, image: p.image, assignableFor: flagsFor(p.id), isParticipant: true });
   }
   if (options.includeEligible) {
-    // The eligibility lists only ever contain active users (assignment-eligibility-service).
+    // Eligible ACTIVE MEMBERS only (the eligibility lists contain only active users).
     for (const u of [...activityAssignable, ...projectAssignable]) {
-      if (!byId.has(u.id)) byId.set(u.id, { id: u.id, name: u.name, email: u.email, image: u.image, assignableFor: flagsFor(u.id), isParticipant: false });
+      if (!memberIds.has(u.id) || byId.has(u.id)) continue;
+      byId.set(u.id, { id: u.id, name: u.name, email: u.email, image: u.image, assignableFor: flagsFor(u.id), isParticipant: false });
     }
   }
   let resources: ResourcePlanningResource[] = [...byId.values()];
@@ -188,7 +184,7 @@ export interface ResourcePlanningEventFilters {
 export interface ResourcePlanningEventsResult {
   events: ResourceEvent[];
   unscheduled: ResourceEvent[];
-  /** Every distinct user id assigned to at least one in-scope activity (scheduled or unscheduled) — fed back into getResourcePlanningResources so a row always exists for real assigned work, even for a user who no longer holds activity.assignable/project.assignable. See getResourcePlanningData. */
+  /** Every distinct user id assigned to at least one in-scope activity (scheduled or unscheduled). Informational only — rows come solely from getResourcePlanningResources (active Department members who participate in an in-scope Activity), so work assigned only to non-members has no row. */
   assignedUserIds: string[];
 }
 
@@ -279,6 +275,8 @@ export async function getResourcePlanningEvents(
       statusLabel: statusDisplay.label,
       statusColor: statusDisplay.color,
       priority: a.priority,
+      isDayToDayTask: a.isDayToDayTask,
+      isExtraRequirement: a.isExtraRequirement,
       assignedUserIds: activityAssignedUserIds,
       updatedAt: a.updatedAt.toISOString(),
     };
@@ -347,12 +345,11 @@ export type ResourcePlanningDataResult =
 /**
  * The single entry point the page (and tests) call — resolves the
  * resourcePlanning.view scope check for the requested department, then
- * events and resources for it, IN THAT ORDER: events must resolve first so
- * their real assignedUserIds (regardless of current assignable-permission
- * standing) can be threaded into getResourcePlanningResources, guaranteeing
- * a row exists for every actual assignee, not just the "currently
- * assignable" ones. Returns `{ denied: true }` rather than throwing so
- * callers can render a clean access-denied state.
+ * events and resources for it. Rows are only active Department members who
+ * own/are assigned to an in-scope Activity (plus eligible members with the
+ * toggle on) — an assignee who is not a member has no row. Returns
+ * `{ denied: true }` rather than throwing so callers can render a clean
+ * access-denied state.
  */
 export async function getResourcePlanningData(
   viewer: { userId: string; role: Role; customRoleId?: string | null },
@@ -372,8 +369,9 @@ export async function getResourcePlanningData(
     timelineMode: filters.timelineMode,
   });
 
-  // Rows = participants of the same scoped dataset (every in-scope assignee
-  // is a participant, so no assigned work is ever without a row).
+  // Rows = active members of the Department who own/are assigned to an
+  // Activity of the same scoped dataset (plus eligible members when the toggle
+  // is on). Work assigned only to non-members has no row.
   const resources = await getResourcePlanningResources({
     departmentId: filters.departmentId,
     subDepartmentId: filters.subDepartmentId,

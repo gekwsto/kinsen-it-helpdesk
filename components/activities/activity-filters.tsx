@@ -139,6 +139,8 @@ export function ActivityFilters({ options }: ActivityFiltersProps) {
     get("priority"),
     get("projectId"),
     get("origin"),
+    get("extraRequirement"),
+    get("dayToDayTask"),
     get("assignedUserId"),
     get("unassigned") === "true" ? "1" : "",
     get("departmentId"),
@@ -219,6 +221,29 @@ export function ActivityFilters({ options }: ActivityFiltersProps) {
             <SelectItem value="all">All</SelectItem>
             <SelectItem value="request">From Request</SelectItem>
             <SelectItem value="manual">Manual</SelectItem>
+          </SelectContent>
+        </Select>
+
+        {/* Classification — two independent filters (Activity.isExtraRequirement / isDayToDayTask). */}
+        <Select value={get("extraRequirement") || "all"} onValueChange={(v) => handleSelect("extraRequirement", v)}>
+          <SelectTrigger className="h-8 w-[170px] text-xs" aria-label="Extra Requirement filter" data-testid="filter-extra-requirement">
+            <SelectValue placeholder="Extra Requirement" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">Extra Requirement: Any</SelectItem>
+            <SelectItem value="yes">Extra Requirement: Yes</SelectItem>
+            <SelectItem value="no">Extra Requirement: No</SelectItem>
+          </SelectContent>
+        </Select>
+
+        <Select value={get("dayToDayTask") || "all"} onValueChange={(v) => handleSelect("dayToDayTask", v)}>
+          <SelectTrigger className="h-8 w-[170px] text-xs" aria-label="Day-to-Day Task filter" data-testid="filter-day-to-day-task">
+            <SelectValue placeholder="Day-to-Day Task" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">Day-to-Day Task: Any</SelectItem>
+            <SelectItem value="yes">Day-to-Day Task: Yes</SelectItem>
+            <SelectItem value="no">Day-to-Day Task: No</SelectItem>
           </SelectContent>
         </Select>
 

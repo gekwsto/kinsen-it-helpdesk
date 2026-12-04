@@ -66,6 +66,8 @@ async function main() {
   try {
     const dept = await createDepartment({ name: `${TAG}-dept`, slug: `${TAG}-dept` });
     departmentIds.push(dept.id);
+    // Task Type is required for every Activity (createActivitySchema).
+    const taskType = await prisma.taskType.create({ data: { name: `${TAG} type` } });
     const status = await prisma.ticketStatus.findFirstOrThrow({ where: { departmentId: dept.id, isDefault: true }, select: { id: true } });
 
     const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
@@ -96,25 +98,33 @@ async function main() {
     // Multi-Workspace: "Implemented by" is required in the inline dialog too (options = project.create Departments).
     await projectDialog.locator('[data-testid="project-implemented-by-multiselect"][data-hydrated="true"]').waitFor({ timeout: 30000 });
     await projectDialog.locator("#project-implemented-by").click();
-    await page.getByTestId("workspace-option").first().waitFor({ timeout: 30000 });
-    await page.getByTestId("workspace-option").first().click();
+    await page.getByTestId("workspace-option").filter({ hasText: dept.name }).first().waitFor({ timeout: 30000 });
+    await page.getByTestId("workspace-option").filter({ hasText: dept.name }).first().click();
     await projectDialog.locator("#title").click();
     await projectDialog.getByRole("button", { name: "Create Project" }).click();
     await projectDialog.waitFor({ state: "hidden", timeout: 10000 });
     check("Project dialog closes automatically after creation", true);
 
     // Auto-selected: the Project Select's visible trigger text now shows
-    // the new project's title instead of the placeholder. Field order in
-    // ActivityNewForm is Status, Priority, THEN Project — index 2, not 0.
-    const projectSelectTrigger = page.locator('button[role="combobox"]').nth(2);
+    // the new project's title instead of the placeholder (stable id — the
+    // Department Belongs to selector now precedes it).
+    const projectSelectTrigger = page.locator("#activity-project");
     await page.waitForFunction(
-      (expected) => document.querySelectorAll('button[role="combobox"]')[2]?.textContent?.includes(expected),
+      (expected) => document.querySelector("#activity-project")?.textContent?.includes(expected),
       `${TAG} Flow1 Project`,
       { timeout: 10000 }
     );
     check("Newly created Project is automatically selected in the Activity form", (await projectSelectTrigger.textContent())?.includes(`${TAG} Flow1 Project`) ?? false);
     check("Activity title entered before opening the dialog is still intact", (await page.locator("#title").inputValue()) === `${TAG} Flow1 Activity`);
     check("Activity description entered before opening the dialog is still intact", (await page.locator("#description").inputValue()) === `${TAG} description text`);
+
+    // Required fields (Task Type; Implemented by — from the new Project's own Workspaces).
+    await page.locator("#task-type").click();
+    await page.getByRole("option", { name: `${TAG} type` }).click();
+    await page.locator("#activity-implemented-by").click();
+    await page.getByTestId("workspace-option").filter({ hasText: dept.name }).first().waitFor({ timeout: 30000 });
+    await page.getByTestId("workspace-option").filter({ hasText: dept.name }).first().click();
+    await page.keyboard.press("Escape");
 
     await Promise.all([
       page.waitForURL((url) => /^\/activities\/[a-z0-9]+$/.test(url.pathname) && url.pathname !== "/activities/new", { timeout: 15000 }),
@@ -146,15 +156,20 @@ async function main() {
     const editProjectDialog = page.getByRole("dialog", { name: "New Project" });
     await editProjectDialog.waitFor({ state: "visible" });
     await editProjectDialog.locator("#title").fill(`${TAG} Flow2 Project`);
+    await editProjectDialog.locator('[data-testid="project-implemented-by-multiselect"][data-hydrated="true"]').waitFor({ timeout: 30000 });
+    await editProjectDialog.locator("#project-implemented-by").click();
+    await page.getByTestId("workspace-option").filter({ hasText: dept.name }).first().waitFor({ timeout: 30000 });
+    await page.getByTestId("workspace-option").filter({ hasText: dept.name }).first().click();
+    await editProjectDialog.locator("#title").click();
     await editProjectDialog.getByRole("button", { name: "Create Project" }).click();
     await editProjectDialog.waitFor({ state: "hidden", timeout: 10000 });
 
     await page.waitForFunction(
-      (expected) => document.querySelectorAll('button[role="combobox"]')[2]?.textContent?.includes(expected),
+      (expected) => document.querySelector("#activity-project")?.textContent?.includes(expected),
       `${TAG} Flow2 Project`,
       { timeout: 10000 }
     );
-    check("Newly created Project is auto-selected in the Edit Activity form", (await page.locator('button[role="combobox"]').nth(2).textContent())?.includes(`${TAG} Flow2 Project`) ?? false);
+    check("Newly created Project is auto-selected in the Edit Activity form", (await page.locator("#activity-project").textContent())?.includes(`${TAG} Flow2 Project`) ?? false);
 
     const activityUnchangedYet = await prisma.projectActivity.findUnique({ where: { id: flow2Activity.id }, select: { projectId: true } });
     check("The Activity is NOT auto-saved just from creating the Project (still Standalone in the DB)", activityUnchangedYet?.projectId === null);
@@ -215,8 +230,19 @@ async function main() {
     check("No 'Internal Note' toggle exists anywhere on the Activity page", (await page.locator("text=Internal Note").count()) === 0);
 
     await page.fill("textarea[placeholder='Write a note…']", `${TAG} activity note body`);
+    // Deterministic: wait for the server to persist the note (and the
+    // composer to clear) before asserting/reloading — the body text also
+    // matches the still-filled composer, so a text match alone could reload
+    // while the POST is in flight and abort it (same readiness as Flow 3).
+    const activityNotePost = page.waitForResponse((r) => r.url().includes(`/api/activities/${notesActivity.id}/notes`) && r.request().method() === "POST", { timeout: 15000 });
     await page.getByRole("button", { name: "Add Note" }).click();
-    await page.waitForSelector(`text=${TAG} activity note body`, { timeout: 10000 });
+    check("The activity note is saved server-side (201)", (await activityNotePost).status() === 201);
+    await page.waitForFunction(
+      () => (document.querySelector("textarea[placeholder='Write a note…']") as HTMLTextAreaElement | null)?.value === "",
+      undefined,
+      { timeout: 5000 }
+    );
+    await page.waitForSelector("text=Notes (1)", { timeout: 10000 });
     check("The activity note appears instantly", (await page.locator(`text=${TAG} activity note body`).count()) > 0);
 
     await page.reload();
@@ -334,6 +360,7 @@ async function main() {
       await prisma.ticketPriority.deleteMany({ where: { departmentId: { in: departmentIds } } });
       await prisma.ticketStatus.deleteMany({ where: { departmentId: { in: departmentIds } } });
       await prisma.department.deleteMany({ where: { id: { in: departmentIds } } });
+      await prisma.taskType.deleteMany({ where: { name: `${TAG} type` } });
     } catch (err) {
       console.warn("Cleanup failed (non-fatal):", err instanceof Error ? err.message : err);
     }

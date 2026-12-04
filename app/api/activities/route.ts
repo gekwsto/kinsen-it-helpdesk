@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { canCreateActivityInWorkspaces, isAssignableInAnyWorkspace } from "@/lib/services/workspace-authorization-service";
+import { areActiveRelatedUsers, canCreateActivityInWorkspaces, isAssignableInAnyWorkspace } from "@/lib/services/workspace-authorization-service";
 import { initializeActivityWorkspaces, auditActorFor, WorkspaceRuleError } from "@/lib/services/workspace-assignment-service";
 import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/permissions";
@@ -17,7 +17,8 @@ import { getActivityProgressFromStatus, ActivityProgressConfigurationError } fro
 import { recalculateProjectRollup } from "@/lib/projects/progress-rollup";
 import { publishActivityListInvalidation } from "@/lib/realtime/activity-list-invalidation";
 import { publishProjectListInvalidation } from "@/lib/realtime/project-list-invalidation";
-import { workingDaysBetween, actualDaysFromCompletion } from "@/lib/date-only";
+import { actualDaysFromCompletion } from "@/lib/date-only";
+import { resolveActivityExpectedDays } from "@/lib/project-duration";
 import { computeActivityFinancials } from "@/lib/services/project-financials-service";
 import { getAppendSequenceLocked } from "@/lib/services/activity-sequence-service";
 import { ActivityStatus } from "@prisma/client";
@@ -44,6 +45,11 @@ export async function GET(req: NextRequest) {
     const validStatuses = Object.values(ActivityStatus) as string[];
     if (status && validStatuses.includes(status)) andConditions.push({ status: status as ActivityStatus });
     if (assignedUserId) andConditions.push({ assignedUsers: { some: { id: assignedUserId } } });
+    // Classification filters — same "yes" / "no" contract as the /activities page.
+    const extraRequirement = searchParams.get("extraRequirement");
+    const dayToDayTask = searchParams.get("dayToDayTask");
+    if (extraRequirement === "yes" || extraRequirement === "no") andConditions.push({ isExtraRequirement: extraRequirement === "yes" });
+    if (dayToDayTask === "yes" || dayToDayTask === "no") andConditions.push({ isDayToDayTask: dayToDayTask === "yes" });
 
     const where: any = { AND: andConditions };
 
@@ -159,6 +165,15 @@ export async function POST(req: NextRequest) {
       ? { departmentId: inheritedBusinessDepartmentId }
       : await resolveDepartmentForCreate(session.user.id, session.user.role, effectiveRequestedDepartmentId, "activity.create");
     if ("denied" in deptResolution) {
+      // No explicit "Department Belongs to" and no single resolvable one
+      // (e.g. "All Workspaces" with several departments) — ask for the
+      // field, same shape as POST /api/projects' department_required.
+      if (deptResolution.denied === "workspace_required" && !data.departmentId) {
+        return NextResponse.json(
+          { error: "Select the department this activity belongs to.", code: "department_required", field: "departmentId" },
+          { status: 400 }
+        );
+      }
       return NextResponse.json(
         { error: departmentDenialMessage(deptResolution.denied) },
         { status: departmentDenialStatus(deptResolution.denied) }
@@ -178,6 +193,7 @@ export async function POST(req: NextRequest) {
       taskTypeId,
       taskSubTypeId,
       manualEstimatedCost,
+      expectedDaysOverride,
       ...rest
     } = data;
 
@@ -197,16 +213,15 @@ export async function POST(req: NextRequest) {
       // to send e.g. the same id 3 times and have it connect() 3 times (a
       // no-op for a many-to-many relation, but validated here regardless so
       // the eligibility loop below never does redundant work).
-      const uniqueAssignedUserIds = Array.from(new Set(assignedUserIds));
-      for (const userId of uniqueAssignedUserIds) {
-        // Eligible in one of the Activity's implementation Workspaces.
-        const assignable = await isAssignableInAnyWorkspace(userId, workspaceIds);
-        if (!assignable) {
-          return NextResponse.json(
-            { error: "One or more selected users cannot be assigned to activities in the selected implementing departments.", code: "assignee_not_assignable" },
-            { status: 400 }
-          );
-        }
+      // Related Users: any ACTIVE user across the organization (no Company/
+      // Department/membership filter) — areActiveRelatedUsers. Creating the
+      // Activity itself is still authorized above (activity.create in every
+      // implementation Workspace); Owner keeps its own rule below.
+      if (!(await areActiveRelatedUsers(assignedUserIds))) {
+        return NextResponse.json(
+          { error: "One or more selected Related Users are not active users.", code: "assignee_not_assignable", field: "assignedUserIds" },
+          { status: 400 }
+        );
       }
     }
 
@@ -279,14 +294,18 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Server-authoritative, never a client-submitted value (expectedDays
-    // isn't even a field on createActivitySchema). Null unless BOTH dates
-    // are present — a legacy/partial record with only one of the two never
-    // gets a fabricated duration.
-    const expectedDays =
-      expectedStartDate && expectedFinishDate
-        ? workingDaysBetween(new Date(expectedStartDate), new Date(expectedFinishDate))
-        : null;
+    // Expected Days — the shared rule (resolveActivityExpectedDays, same as
+    // PATCH): automatic = the server's own working-day count of the Expected
+    // dates (null unless BOTH are present); an explicit expectedDaysOverride
+    // number makes it MANUAL (persisted, survives later date changes).
+    const expectedDaysResolution = resolveActivityExpectedDays({
+      override: expectedDaysOverride,
+      expectedDatesChanged: true,
+      start: expectedStartDate ?? null,
+      finish: expectedFinishDate ?? null,
+      current: null,
+    })!;
+    const expectedDays = expectedDaysResolution.value;
 
     // Computed BEFORE the create, and never caught-and-substituted: a
     // missing/disabled ActivityProgressConfig row for this department+status
@@ -315,14 +334,15 @@ export async function POST(req: NextRequest) {
     // too, not just for a later PATCH.
     const createdAsCompleted = rest.status === ActivityStatus.COMPLETED;
     const completionDate = createdAsCompleted ? new Date() : null;
-    // Expected Start (the request-origin planning baseline) wins when
-    // present — preserves existing request-origin behavior byte-for-byte.
-    // Falls back to Actual Start (startDate) only when Expected Start is
-    // absent — true for every manual-Project Activity by design — so
-    // creating one directly as COMPLETED is no longer silently left with
-    // actualDays: null merely because it was never a request-origin
-    // Activity. Same fallback PATCH /api/activities/[id] now uses.
-    const actualDaysStartReference = expectedStartDate ? new Date(expectedStartDate) : startDate ? new Date(startDate) : null;
+    // Actual Days start reference (same rule as PATCH /api/activities/[id]):
+    //  - request-origin Activity: Expected Start (the planning baseline) wins
+    //    when present, else Actual Start — unchanged existing behaviour;
+    //  - any other Activity: Actual Start ONLY. Expected dates are optional
+    //    planning data there and never substitute for a missing Actual Start
+    //    (no Actual Start → Actual Days stays null).
+    const actualDaysStartReference = isRequestOriginProject
+      ? expectedStartDate ? new Date(expectedStartDate) : startDate ? new Date(startDate) : null
+      : startDate ? new Date(startDate) : null;
     const actualDays =
       createdAsCompleted && actualDaysStartReference ? actualDaysFromCompletion(actualDaysStartReference, completionDate!) : null;
 
@@ -353,6 +373,7 @@ export async function POST(req: NextRequest) {
           expectedStartDate: expectedStartDate ? new Date(expectedStartDate) : undefined,
           expectedFinishDate: expectedFinishDate ? new Date(expectedFinishDate) : undefined,
           expectedDays,
+          expectedDaysOverridden: expectedDaysResolution.overridden,
           isCompleted: createdAsCompleted,
           completedAt: completionDate,
           actualDays,

@@ -85,23 +85,23 @@ async function main() {
       page.waitForURL((url) => !url.pathname.includes("/login"), { timeout: 15000 }),
       page.click('button:has-text("Sign in as Admin")'),
     ]);
-    await page.waitForLoadState("networkidle");
+    await page.waitForLoadState("load"); // networkidle never arrives: the notifications stream stays open
     check("Login redirected away from /login", !page.url().includes("/login"));
 
     // Scoped precisely to the workspace selector's own trigger (the button
     // rendering the "Workspace" label) rather than a generic
     // `svg.lucide-chevron-down` locator, which also matches the unrelated
     // user-menu chevron in the topbar.
-    const trigger = page.locator("header button", { has: page.locator("text=Workspace") }).first();
+    const trigger = page.locator("header button", { has: page.locator("text=Department") }).first();
     check("Workspace trigger found", (await trigger.count()) === 1);
 
     console.log("\nOpening the workspace dropdown...\n");
     await trigger.click();
-    await page.waitForSelector('input[placeholder="Search workspaces..."]', { timeout: 5000 }).catch(() => {});
+    await page.waitForSelector('input[placeholder="Search departments..."]', { timeout: 5000 }).catch(() => {});
 
     check("Trigger reports data-state=open", (await trigger.getAttribute("data-state")) === "open");
-    check("Search input rendered", (await page.locator('input[placeholder="Search workspaces..."]').count()) === 1);
-    check('"All Workspaces" item rendered (ADMIN can view all departments)', (await page.locator("text=All Workspaces").count()) > 0);
+    check("Search input rendered", (await page.locator('input[placeholder="Search departments..."]').count()) === 1);
+    check('"All Workspaces" item rendered (ADMIN can view all departments)', (await page.locator("text=All Departments").count()) > 0);
 
     const resultsPanel = page.locator('[role="menu"] >> css=div.max-h-80.overflow-y-auto');
     check("Scrollable results panel present (max-h-80 overflow-y-auto)", (await resultsPanel.count()) === 1);
@@ -118,7 +118,7 @@ async function main() {
     );
 
     console.log("\nTyping a search query for the beyond-page department...\n");
-    const searchInput = page.locator('input[placeholder="Search workspaces..."]');
+    const searchInput = page.locator('input[placeholder="Search departments..."]');
     await searchInput.fill(beyondFirstPage.name);
     // Debounce is 300ms — wait for the loading state to appear then clear,
     // or directly for the result, whichever lands first.
@@ -132,25 +132,25 @@ async function main() {
       "Search finds the beyond-page-1 department via the server-side query",
       (await page.locator(`text=${beyondFirstPage.name}`).count()) > 0
     );
-    check('"All Workspaces" is hidden while actively searching (search mode)', (await page.locator("text=All Workspaces").count()) === 0);
+    check('"All Workspaces" is hidden while actively searching (search mode)', (await page.locator("text=All Departments").count()) === 0);
 
     console.log("\nClearing search restores the initial list...\n");
     await searchInput.fill("");
     await page.waitForFunction(
-      () => !!document.querySelector('[role="menu"]') && document.body.innerText.includes("All Workspaces"),
+      () => !!document.querySelector('[role="menu"]') && document.body.innerText.includes("All Departments"),
       undefined,
       { timeout: 5000 }
     ).catch(() => {});
-    check('Clearing search restores "All Workspaces"', (await page.locator("text=All Workspaces").count()) > 0);
+    check('Clearing search restores "All Workspaces"', (await page.locator("text=All Departments").count()) > 0);
 
     console.log("\nSearching a term with zero matches shows the empty state...\n");
     await searchInput.fill(`nonexistent-${RUN_ID}-zzz`);
     await page.waitForFunction(
-      () => document.body.innerText.includes("No workspaces found"),
+      () => document.body.innerText.includes("No departments found"),
       undefined,
       { timeout: 5000 }
     ).catch(() => {});
-    check('No-match search shows "No workspaces found"', (await page.locator("text=No workspaces found").count()) > 0);
+    check('No-match search shows "No workspaces found"', (await page.locator("text=No departments found").count()) > 0);
 
     console.log("\nSearching again and selecting the beyond-page department switches the active workspace...\n");
     await searchInput.fill(beyondFirstPage.name);
@@ -174,7 +174,7 @@ async function main() {
 
     console.log("\nReopening confirms the selection persisted and is included in the list...\n");
     await trigger.click();
-    await page.waitForSelector('input[placeholder="Search workspaces..."]', { timeout: 5000 }).catch(() => {});
+    await page.waitForSelector('input[placeholder="Search departments..."]', { timeout: 5000 }).catch(() => {});
     check(
       "Newly-selected workspace shows a check mark / is present in the reopened list even though it's outside the initial alphabetical page",
       (await page.locator(`[role="menuitem"]:has-text("${beyondFirstPage.name}")`).count()) > 0

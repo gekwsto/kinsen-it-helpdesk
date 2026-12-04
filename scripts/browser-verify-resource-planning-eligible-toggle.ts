@@ -104,7 +104,8 @@ async function main() {
     await waitReady(`BVET Bar ${RUN}`);
     let names = await rowNames();
     check("T1a. switch is OFF by default", (await switchState()) === "false");
-    check("T1b. participants have rows (owner, assignee)", names.includes(N.owner) && names.includes(N.assignee), names);
+    // Strict rule: department membership AND Activity participation — the non-member Project owner never qualifies.
+    check("T1b. the member assignee has a row; the non-member Project owner has none", names.includes(N.assignee) && !names.includes(N.owner), names);
     check("T1c. eligible non-participant has NO row", !names.includes(N.eligible), names);
     check("T1d. no 'Eligible' marker anywhere", (await page.getByTestId("rp-eligible-marker").count()) === 0);
     if (SHOTS) await page.screenshot({ path: `${SHOTS}/rp-eligible-off.png` });
@@ -117,8 +118,8 @@ async function main() {
     check("T2a. URL has eligible=1 and the switch is ON", (await switchState()) === "true");
     check("T2b. eligible non-participant appears exactly once", names.filter((n) => n === N.eligible).length === 1, names);
     check("T2c. ...with the 'Eligible' marker", (await markerCount(N.eligible)) === 1);
-    check("T2d. participants unmarked and not duplicated", (await markerCount(N.owner)) === 0 && (await markerCount(N.assignee)) === 0 &&
-      names.filter((n) => n === N.owner).length === 1 && names.filter((n) => n === N.assignee).length === 1);
+    check("T2d. participant unmarked and not duplicated; the non-member Project owner still absent (ON never adds non-members)", (await markerCount(N.assignee)) === 0 &&
+      names.filter((n) => n === N.assignee).length === 1 && !names.includes(N.owner), names);
     check("T2e. other department's eligible member absent", !names.includes(N.otherDept));
     const knobShift = await page.getByTestId("rp-show-eligible").evaluate(async (el) => {
       await Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished));

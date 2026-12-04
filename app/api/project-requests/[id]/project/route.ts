@@ -34,7 +34,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         case "forbidden":
           return forbiddenResponse("You need final-approval rights for this department to complete this Project Request's setup.");
         case "forbidden_destination":
-          return forbiddenResponse("You can't create a Project in the selected Workspace. Choose the request's Workspace or one where you're allowed to create Projects.");
+          return forbiddenResponse("You can't create a Project in the selected Department. Choose the request's Department or one where you're allowed to create Projects.");
         case "invalid_department":
           return NextResponse.json(apiError("invalid_department", "Select an active department this project belongs to.", { field: "departmentId" }), { status: 400 });
         case "workspace_required":
@@ -102,7 +102,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
           );
         case "facilities_fields_not_allowed":
           return NextResponse.json(
-            apiError("facilities_fields_not_allowed", "Facilities-specific fields can only be set for a Project in the Facilities Services workspace."),
+            apiError("facilities_fields_not_allowed", "Facilities-specific fields can only be set for a Project in the Facilities Services department."),
             { status: 400 }
           );
         case "facilities_quarter_fields_incomplete":

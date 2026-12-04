@@ -278,8 +278,30 @@ async function main() {
     check("10b. ADMIN still reads any activity", (await activityReads(activityB.id)).detail.status === 200);
     const fs = await import("fs/promises");
     const dsSource = await fs.readFile("lib/services/department-scope-service.ts", "utf8");
-    const canActBody = dsSource.slice(dsSource.indexOf("export async function canActOnEntity("), dsSource.indexOf("export async function hasEffectiveEntityPermission("));
-    check("10c. canActOnEntity itself is unchanged (no global-permission path added to it)", !/hasPermission\(/.test(canActBody.replace(/\/\*[\s\S]*?\*\//g, "")));
+    // 10c — the security invariant, verified behaviorally: a REGULAR user's
+    // GLOBAL grant never leaks into the department-scoped resolver
+    // (canActOnEntity, which the Ticket mutation routes use on its own), so
+    // a global grant only ever applies through the deliberate, explicit
+    // union (hasEffectiveEntityPermission). Only a view-all role's own
+    // configured grant is honored department-wide there.
+    const { canActOnEntity, hasEffectiveEntityPermission } = await import("@/lib/services/department-scope-service");
+    const LEAK_KEYS = ["project.edit", "project.delete", "activity.edit", "ticket.changeStatus", "ticket.assign", "ticket.department.change"];
+    const globalWriter = await makeRole("GLOBAL_WRITER", RoleScope.GLOBAL, ["project.view", "activity.view", ...LEAK_KEYS]);
+    const regularGlobal = await makeUser("regular-global-writer", Role.USER, globalWriter.id);
+    // ...also a member of Department A, but via a view-only department role.
+    await membershipFixture.create({ data: { userId: regularGlobal.id, departmentId: deptA.id, role: DepartmentRole.REQUESTER, customRoleId: deptAViewRole.id, source: MembershipSource.MANUAL, isActive: true } });
+    const leakResults: string[] = [];
+    for (const key of LEAK_KEYS) {
+      for (const dept of [deptA.id, deptB.id]) {
+        if (!(await hasPermission(Role.USER, key, globalWriter.id))) leakResults.push(`fixture-missing ${key}`);
+        if (await canActOnEntity(regularGlobal.id, Role.USER, dept, key)) leakResults.push(`leak ${key}@${dept === deptA.id ? "A(member)" : "B(no membership)"}`);
+        if (!(await hasEffectiveEntityPermission(regularGlobal.id, Role.USER, globalWriter.id, dept, key))) leakResults.push(`union-broken ${key}`);
+      }
+    }
+    check("10c. a regular user's GLOBAL grant never leaks into department-scoped canActOnEntity (with or without a membership in that department) — it applies only through the explicit global∪department union", leakResults.length === 0, leakResults.join(", "));
+    const directorGlobal = await makeUser("director-global-writer", Role.DIRECTOR, globalWriter.id);
+    const directorPlain = await makeUser("director-plain", Role.DIRECTOR, null);
+    check("10c-2. a view-all role (DIRECTOR) is honored department-wide only for keys its own role is configured with", (await canActOnEntity(directorGlobal.id, Role.DIRECTOR, deptB.id, "project.edit")) && !(await canActOnEntity(directorPlain.id, Role.DIRECTOR, deptB.id, "project.edit")) && (await canActOnEntity(directorPlain.id, Role.DIRECTOR, deptB.id, "project.view")));
     const gateFiles = ["app/(main)/projects/[id]/page.tsx", "app/api/projects/[id]/route.ts", "app/api/activities/[id]/route.ts", "app/api/projects/[id]/notes/route.ts", "app/api/activities/[id]/notes/route.ts", "app/api/activities/[id]/attachments/route.ts", "app/api/activities/[id]/attachments/[attachmentId]/route.ts", "app/api/dependencies/route.ts"];
     let allOk = true;
     for (const f of gateFiles) {
@@ -302,15 +324,108 @@ async function main() {
     const accessSrc = (await fs.readFile("lib/services/project-access-service.ts", "utf8")).replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
     const accessBody = accessSrc.slice(accessSrc.indexOf("export async function hasProjectViewAccess("));
     const authzSrc = (await fs.readFile("lib/services/workspace-authorization-service.ts", "utf8")).replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+    const sliceFn = (src: string, start: string) => { const i = src.indexOf(start); if (i < 0) return ""; const j = src.indexOf("\nexport ", i + 1); return src.slice(i, j < 0 ? undefined : j); };
+    const viewByDeptBody = sliceFn(authzSrc, "export async function canViewProjectByDepartment(");
+    const projectPermBody = sliceFn(dsSource.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, ""), "export async function hasEffectiveProjectPermission(");
     const helperOk =
       /const departmental = await canViewProjectByDepartment\(/.test(accessBody) &&
       !/canActOnEntity\(|hasEffectiveModulePermission|getActiveWorkspace/.test(accessBody) &&
       /export const permAt = [^;]*hasEffectiveEntityPermission\(/.test(authzSrc) &&
-      /export const canViewProjectByDepartment = [^;]*"project\.view"/.test(authzSrc) &&
+      // canViewProjectByDepartment (an async function since Multi-Workspace):
+      // project.view in the Department Belongs to (projectPermAt) OR in any
+      // implementation Workspace (permAtAny -> permAt).
+      /projectPermAt\(a, p\.departmentId, "project\.view"\)/.test(viewByDeptBody) &&
+      /permAtAny\(a, p\.workspaceIds, "project\.view"\)/.test(viewByDeptBody) &&
+      /export const projectPermAt = [^;]*hasEffectiveProjectPermission\(/.test(authzSrc) &&
+      // ...and hasEffectiveProjectPermission is exactly
+      // hasEffectiveEntityPermission whenever the Project HAS a department.
+      /if \(recordDepartmentId\) return hasEffectiveEntityPermission\(/.test(projectPermBody) &&
       !/canActOnEntity\(|hasEffectiveModulePermission|getActiveWorkspace/.test(authzSrc);
-    check("10d. every outer view gate uses hasEffectiveEntityPermission — directly, or for Projects via hasProjectViewAccess whose departmental gate is hasEffectiveEntityPermission(project.view) (no bare canActOnEntity view, no module/workspace helper)", allOk && helperOk);
+    check("10d. every outer view gate uses hasEffectiveEntityPermission — directly, or for Projects via hasProjectViewAccess -> canViewProjectByDepartment, whose gates are project.view via hasEffectiveProjectPermission (= hasEffectiveEntityPermission for a Project with a department) and hasEffectiveEntityPermission per Workspace (no bare canActOnEntity view, no module/workspace helper)", allOk && helperOk);
     const editSrc = (await fs.readFile("app/api/activities/[id]/route.ts", "utf8")) + (await fs.readFile("app/api/projects/[id]/route.ts", "utf8"));
-    check("10e. edit/delete keys are still enforced on the outer gates (the write union is covered by test-project-activity-write-permission-audit.ts)", /canEditActivity\(/.test(editSrc) && /hasEffectiveEntityPermission\([^)]*"activity\.delete"\)/.test(editSrc) && /hasEffectiveEntityPermission\([^)]*"project\.edit"\)/.test(editSrc) && /hasEffectiveEntityPermission\([^)]*"project\.delete"\)/.test(editSrc));
+    check("10e. edit/delete keys are still enforced on the outer gates — Projects via hasEffectiveProjectPermission, whose behavior (incl. no department) section 11 proves (the write union is covered by test-project-activity-write-permission-audit.ts)", /canEditActivity\(/.test(editSrc) && /hasEffectiveEntityPermission\([^)]*"activity\.delete"\)/.test(editSrc) && /hasEffective(Entity|Project)Permission\([^)]*"project\.edit"\)/.test(editSrc) && /hasEffective(Entity|Project)Permission\([^)]*"project\.delete"\)/.test(editSrc));
+
+    // ── 11. A Project WITHOUT a department never grants implicit writes ──
+    // Real route handlers, real roles. Global department visibility
+    // (canViewAllDepartments: ADMIN/DIRECTOR) keeps READ access only; every
+    // mutation key resolves through the role's actual RBAC grants.
+    console.log("\n11. A Project without a department: visibility keeps read access only, never edit/delete/mutation ===\n");
+    const projectRoute = await import("@/app/api/projects/[id]/route");
+    const projectParentPut = (await import("@/app/api/projects/[id]/parent/route")).PUT;
+    const { hasEffectiveProjectPermission } = await import("@/lib/services/department-scope-service");
+    const audienceUser = await makeUser("audience", Role.USER, noopGlobal.id);
+    const nullDept = await fixtureCreateProject(prisma, { data: { title: `DV Project NoDept ${RUN_ID}`, description: "untouched", departmentId: null, ownerId: owner.id, audience: { connect: { id: audienceUser.id } } } }, { workspaces: [deptB.id] });
+    projectIds.push(nullDept.id);
+    const snapshot = async () =>
+      JSON.stringify({
+        project: await prisma.project.findUnique({ where: { id: nullDept.id }, select: { title: true, description: true, departmentId: true, parentId: true, updatedAt: true } }),
+        notes: await prisma.projectNote.count({ where: { projectId: nullDept.id } }),
+        workspaces: await prisma.projectImplementationWorkspace.count({ where: { projectId: nullDept.id } }),
+      });
+    const before = await snapshot();
+    const writeAttempts = async () => ({
+      patch: (await projectRoute.PATCH(req("http://localhost/x", "PATCH", { title: `hijacked ${RUN_ID}` }), idp(nullDept.id))).status,
+      del: (await projectRoute.DELETE(req("http://localhost/x", "DELETE"), idp(nullDept.id))).status,
+      note: (await projectNotesPost(req("http://localhost/x", "POST", { body: "hi" }), idp(nullDept.id))).status,
+      parent: (await projectParentPut(req("http://localhost/x", "PUT", { parentId: null, expectedCurrentParentId: null }), idp(nullDept.id))).status,
+    });
+    const MUTATION_KEYS = ["project.edit", "project.delete", "project.create", "activity.edit", "activity.delete", "ticket.linkProjectActivity", "projectRequest.approve"];
+
+    // Director: global visibility, NO global project.edit/project.delete (seeded).
+    const director = await makeUser("director", Role.DIRECTOR, null);
+    check("11-pre. DIRECTOR's own role holds project.view but NOT project.edit/project.delete, and the fixture has no department", (await hasPermission(Role.DIRECTOR, "project.view", null)) && !(await hasPermission(Role.DIRECTOR, "project.edit", null)) && !(await hasPermission(Role.DIRECTOR, "project.delete", null)) && nullDept.departmentId === null);
+    asUser(director.id, Role.DIRECTOR);
+    const dirPage = await renderProject(nullDept.id);
+    check("11a. DIRECTOR keeps global READ access: page renders, GET /api/projects/[id] -> 200, notes GET -> 200", dirPage.rendered && (await projectGet(req(), idp(nullDept.id))).status === 200 && (await projectNotesGet(req(), idp(nullDept.id))).status === 200);
+    check("11b. DIRECTOR is NOT offered edit/delete/parent/link management on the page", dirPage.rendered && dirPage.header?.canEditProject === false && dirPage.header?.canDeleteProject === false && dirPage.header?.canLinkParent === false && dirPage.links?.initialCanManage === false);
+    const dirWrites = await writeAttempts();
+    check("11c. DIRECTOR direct PATCH / DELETE / note POST / parent PUT -> 403 each", dirWrites.patch === 403 && dirWrites.del === 403 && dirWrites.note === 403 && dirWrites.parent === 403, JSON.stringify(dirWrites));
+    const dirKeys = await Promise.all(MUTATION_KEYS.map((k) => hasEffectiveProjectPermission(director.id, Role.DIRECTOR, null, null, k)));
+    const dirOwn = await Promise.all(MUTATION_KEYS.map((k) => hasPermission(Role.DIRECTOR, k, null)));
+    check("11d. DIRECTOR gains NO mutation key from a missing department — each of " + MUTATION_KEYS.join(", ") + " equals exactly the role's own RBAC grant (project.edit/project.delete false)", dirKeys.every((v, i) => v === dirOwn[i]) && dirKeys[0] === false && dirKeys[1] === false, JSON.stringify({ dirKeys, dirOwn }));
+    check("11e. ...while every read key stays granted to the view-all role", (await hasEffectiveProjectPermission(director.id, Role.DIRECTOR, null, null, "project.view")) && (await hasEffectiveProjectPermission(director.id, Role.DIRECTOR, null, null, "activity.view")));
+
+    // Regular users: an explicit audience member reads but cannot write;
+    // a user with no grant at all can do neither.
+    asUser(audienceUser.id, Role.USER, noopGlobal.id);
+    const audWrites = await writeAttempts();
+    check("11f. Audience member (no permission grant) still VIEWS the Project (page + GET 200) — explicit participation visibility preserved", (await renderProject(nullDept.id)).rendered && (await projectGet(req(), idp(nullDept.id))).status === 200);
+    check("11g. ...but PATCH / DELETE / note POST / parent PUT -> 403", audWrites.patch === 403 && audWrites.del === 403 && audWrites.note === 403 && audWrites.parent === 403, JSON.stringify(audWrites));
+    asUser(nobody.id, Role.USER, noopGlobal.id);
+    const nobodyWrites = await writeAttempts();
+    check("11h. User with no grant: GET 403 and every write 403", (await projectGet(req(), idp(nullDept.id))).status === 403 && nobodyWrites.patch === 403 && nobodyWrites.del === 403 && nobodyWrites.note === 403 && nobodyWrites.parent === 403, JSON.stringify(nobodyWrites));
+    check("11i. Every denied request above left the database unchanged (fields, notes, workspaces, updatedAt)", (await snapshot()) === before);
+
+    // A real GLOBAL grant still works on a departmentless Project — the
+    // canonical RBAC path (no role-specific patch).
+    const globalEditRole = await makeRole("GLOBAL_PROJECT_EDIT", RoleScope.GLOBAL, ["project.view", "project.edit"]);
+    const globalEditor = await makeUser("global-editor", Role.USER, globalEditRole.id);
+    asUser(globalEditor.id, Role.USER, globalEditRole.id);
+    const geTitle = `DV Project NoDept edited ${RUN_ID}`;
+    const gePatch = await projectRoute.PATCH(req("http://localhost/x", "PATCH", { title: geTitle }), idp(nullDept.id));
+    check("11j. Global CustomRole project.edit: PATCH -> 200 and persisted", gePatch.status === 200 && (await prisma.project.findUnique({ where: { id: nullDept.id }, select: { title: true } }))?.title === geTitle, `status ${gePatch.status}`);
+    const geDelete = await projectRoute.DELETE(req("http://localhost/x", "DELETE"), idp(nullDept.id));
+    check("11k. ...but no project.delete grant: DELETE -> 403 and the Project still exists", geDelete.status === 403 && (await prisma.project.count({ where: { id: nullDept.id } })) === 1);
+
+    // Administrator: unchanged full authority.
+    asUser(admin.id, Role.ADMIN);
+    const adminKeys = await Promise.all(MUTATION_KEYS.map((k) => hasEffectiveProjectPermission(admin.id, Role.ADMIN, null, null, k)));
+    const adminNull = await renderProject(nullDept.id);
+    check("11l. ADMIN keeps every key and the page offers edit/delete", adminKeys.every(Boolean) && adminNull.rendered && adminNull.header?.canEditProject === true && adminNull.header?.canDeleteProject === true, JSON.stringify(adminKeys));
+    const adTitle = `DV Project NoDept admin ${RUN_ID}`;
+    const adPatch = await projectRoute.PATCH(req("http://localhost/x", "PATCH", { title: adTitle }), idp(nullDept.id));
+    check("11m. ADMIN PATCH -> 200 and persisted", adPatch.status === 200 && (await prisma.project.findUnique({ where: { id: nullDept.id }, select: { title: true } }))?.title === adTitle, `status ${adPatch.status}`);
+    const adDelete = await projectRoute.DELETE(req("http://localhost/x", "DELETE"), idp(nullDept.id));
+    check("11n. ADMIN DELETE -> 2xx and the Project is gone", adDelete.ok && (await prisma.project.count({ where: { id: nullDept.id } })) === 0, `status ${adDelete.status}`);
+
+    // A Project WITH a department: hasEffectiveProjectPermission is exactly
+    // hasEffectiveEntityPermission (this correction does not touch it).
+    const actors: Array<[string, Role, string | null]> = [[director.id, Role.DIRECTOR, null], [admin.id, Role.ADMIN, null], [deptAUser.id, Role.USER, noopGlobal.id], [globalEditor.id, Role.USER, globalEditRole.id], [nobody.id, Role.USER, noopGlobal.id]];
+    let parity = true;
+    for (const [uid, r, cr] of actors) for (const k of ["project.view", ...MUTATION_KEYS]) {
+      if ((await hasEffectiveProjectPermission(uid, r, cr, deptA.id, k)) !== (await hasEffectiveEntityPermission(uid, r, cr, deptA.id, k))) parity = false;
+    }
+    check("11o. With a department, hasEffectiveProjectPermission === hasEffectiveEntityPermission for every actor and key", parity);
   } finally {
     console.log("\nCleaning up test data...\n");
     const steps: Array<[string, () => Promise<unknown>]> = [
