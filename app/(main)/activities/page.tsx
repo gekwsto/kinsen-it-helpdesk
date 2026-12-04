@@ -1,7 +1,7 @@
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { buildActivityListWhere, buildProjectListWhere, getAccessibleDepartmentSummaries, getNavVisibilityFlags } from "@/lib/services/department-scope-service";
-import { getActiveWorkspace } from "@/lib/services/workspace-service";
+import { getModuleWorkspace } from "@/lib/services/workspace-service";
 import { NoWorkspaceState, ChooseWorkspaceState } from "@/components/workspace/workspace-gate";
 import { redirect } from "next/navigation";
 import Link from "next/link";
@@ -133,7 +133,7 @@ export default async function ActivitiesPage({
 
   const params = await searchParams;
 
-  const activeWorkspace = await getActiveWorkspace(session.user.id, session.user.role);
+  const activeWorkspace = await getModuleWorkspace(session.user.id, session.user.role, "activity.view");
   if (!activeWorkspace.departmentId && !activeWorkspace.isAllSelected) {
     return activeWorkspace.departments.length === 0 ? (
       <NoWorkspaceState />

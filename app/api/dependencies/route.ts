@@ -21,9 +21,9 @@ export async function GET(req: NextRequest) {
       select: { id: true, departmentId: true },
     });
     if (!activity) return NextResponse.json({ error: "Activity not found" }, { status: 404 });
-    // hasEffectiveEntityPermission (global grant OR this entity's own department
-    // grant) — bare canActOnEntity ignored a global role/custom-role activity.view.
-    // Department is the real row's, never the workspace or the client.
+    // activityAccess: this Activity's own Department/Workspaces, organization-wide
+    // Activity scope, or participation. Department is the real row's, never the
+    // workspace or the client.
     const canView = await activityAccess({ userId: session.user.id, role: session.user.role, customRoleId: session.user.customRoleId }, activity, "activity.view");
     if (!canView) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     where = { OR: [{ predecessorId: activityId }, { successorId: activityId }] };
@@ -78,11 +78,19 @@ export async function POST(req: NextRequest) {
 
   // Verify both activities exist
   const [pred, succ] = await Promise.all([
-    prisma.projectActivity.findUnique({ where: { id: predecessorId }, select: { id: true } }),
-    prisma.projectActivity.findUnique({ where: { id: successorId },   select: { id: true } }),
+    prisma.projectActivity.findUnique({ where: { id: predecessorId }, select: { id: true, departmentId: true } }),
+    prisma.projectActivity.findUnique({ where: { id: successorId },   select: { id: true, departmentId: true } }),
   ]);
   if (!pred) return NextResponse.json({ error: "Predecessor activity not found" }, { status: 404 });
   if (!succ) return NextResponse.json({ error: "Successor activity not found" }, { status: 404 });
+
+  // Record scope: the permission must apply to BOTH Activities (their own
+  // Department / Workspaces, or organization-wide Activity scope) — a plain
+  // global grant alone never reaches Activities outside the user's scope.
+  const actor = { userId: session.user.id, role: session.user.role, customRoleId: session.user.customRoleId };
+  if (!(await activityAccess(actor, pred, "activity.dependency.manage")) || !(await activityAccess(actor, succ, "activity.dependency.manage"))) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
 
   // BFS cycle detection: starting from successorId, check if we can reach predecessorId
   // (which would create a cycle if we add pred→succ)

@@ -224,7 +224,11 @@ async function main() {
     // prove a foreign-table id is rejected), not part of what's under test.
     const editorRole = await makeCustomRole("EDITOR", RoleScope.DEPARTMENT, ["project.view", "project.edit", "activity.view", "activity.edit"]);
     const viewerRole = await makeCustomRole("VIEWER_ONLY", RoleScope.DEPARTMENT, ["project.view"]);
-    const globalEditRole = await makeCustomRole("GLOBAL_EDIT", RoleScope.GLOBAL, ["project.view", "project.edit"]);
+    // Organization-wide Project editor (Global Project Management, Option B):
+    // the action keys TOGETHER WITH project.scope.all; the plain variant
+    // without scope is asserted to be denied in section 9.
+    const globalEditRole = await makeCustomRole("GLOBAL_EDIT", RoleScope.GLOBAL, ["project.scope.all", "project.view", "project.edit"]);
+    const plainGlobalEditRole = await makeCustomRole("PLAIN_GLOBAL_EDIT", RoleScope.GLOBAL, ["project.view", "project.edit"]);
 
     const editorUser = await prisma.user.create({
       data: { email: `pattach-editor-${RUN_ID}@kinsen.gr`, role: Role.USER, customRoleId: noopGlobalRole.id, authProvider: AuthProvider.CREDENTIALS, isActive: true },
@@ -369,11 +373,18 @@ async function main() {
     // ── 9. Effective GLOBAL project.edit works, without any DepartmentMembership ──
     console.log("\n9. Effective global project.edit works — no DepartmentMembership needed, works on ANY department's Project\n");
     check("9a. globalEditorUser genuinely holds no membership anywhere (fixture sanity check)", (await prisma.departmentMembership.count({ where: { userId: globalEditorUser.id } })) === 0);
+    const plainEditorUser = await prisma.user.create({
+      data: { email: `pattach-plain-global-${RUN_ID}@kinsen.gr`, role: Role.USER, customRoleId: plainGlobalEditRole.id, authProvider: AuthProvider.CREDENTIALS, isActive: true },
+    });
+    userIds.push(plainEditorUser.id);
+    asUser(plainEditorUser.id, Role.USER, plainGlobalEditRole.id);
+    const plainUploadA = await upload(projectA.id, "plain-a.txt", "text/plain", [1]);
+    check("9-neg. Option B: a user with plain global project.view/edit WITHOUT project.scope.all -> upload 403", plainUploadA.status === 403);
     asUser(globalEditorUser.id, Role.USER, globalEditRole.id);
     const globalUploadA = await upload(projectA.id, "global-a.txt", "text/plain", [1]);
     check("9b. Global editor can upload to Project A (Dept A)", globalUploadA.status === 201);
     const globalUploadB = await upload(projectB.id, "global-b.txt", "text/plain", [2]);
-    check("9c. ...and to Project B (Dept B) too — the SAME global grant, no per-department standing needed", globalUploadB.status === 201);
+    check("9c. ...and to Project B (Dept B) too — the SAME organization-wide grant, no per-department standing needed", globalUploadB.status === 201);
     const globalDeleteA = await remove(projectA.id, (await globalUploadA.json()).id);
     check("9d. Global editor can also delete what they just uploaded", globalDeleteA.status === 204);
 

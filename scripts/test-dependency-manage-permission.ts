@@ -13,10 +13,14 @@
  *     unconditionally) — the exact behavior this change must preserve.
  *  3. A USER with a GLOBAL custom role NOT granted the permission -> 403.
  *  4. The SAME custom role, once granted `activity.dependency.manage` ->
- *     201 on POST, 200 on DELETE — proving the permission is genuinely
- *     delegable now, not still hardcoded to Role.ADMIN.
- *  5. GET (view) is untouched — unaffected by any of the above (no
- *     permission check was ever added there).
+ *     still 403 for Activities outside its scope (Global Project
+ *     Management, Option B: a plain global grant reaches no Department);
+ *     with `activity.scope.all` as well -> 201 on POST, 200 on DELETE —
+ *     proving the permission is genuinely delegable, not hardcoded to
+ *     Role.ADMIN.
+ *  5. GET (view) follows Activity VIEW access only, never the manage
+ *     permission: an Activity participant (assigned USER) reads it; a USER
+ *     with no standing / relationship gets 403 (Option B).
  *
  * Must run with --experimental-test-module-mocks.
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-dependency-manage-permission.ts
@@ -159,10 +163,16 @@ async function main() {
       await prisma.rolePermission.create({ data: { roleKey: customRole.key, permissionId: perm.id } });
     }
 
+    const unscopedPostRes = await postDep(
+      jsonReq("http://localhost/api/dependencies", { predecessorId: activityA.id, successorId: activityC.id })
+    );
+    check("Option B: custom role granted activity.dependency.manage WITHOUT activity.scope.all -> POST 403 for Activities outside its scope", unscopedPostRes.status === 403);
+    const scopePerm = await prisma.permission.findUniqueOrThrow({ where: { key: "activity.scope.all" } });
+    await prisma.rolePermission.create({ data: { roleKey: customRole.key, permissionId: scopePerm.id } });
     const grantedPostRes = await postDep(
       jsonReq("http://localhost/api/dependencies", { predecessorId: activityA.id, successorId: activityC.id })
     );
-    check("Custom role (granted) POST -> 201 — genuinely delegable now, not hardcoded to Role.ADMIN", grantedPostRes.status === 201);
+    check("Custom role (granted + activity.scope.all) POST -> 201 — genuinely delegable, not hardcoded to Role.ADMIN", grantedPostRes.status === 201);
     const grantedDep = await grantedPostRes.json();
 
     const grantedDeleteRes = await deleteDep(new NextRequest(`http://localhost/api/dependencies/${grantedDep.id}`, { method: "DELETE" }), {
@@ -171,10 +181,13 @@ async function main() {
     check("Custom role (granted) DELETE -> 200", grantedDeleteRes.status === 200);
 
     // ── 5. GET (view) is completely unaffected ──
-    console.log("\n5. GET (view) is unaffected by any of the above ===\n");
+    console.log("\n5. GET (view) follows Activity view access, never the manage permission ===\n");
     currentSession = { user: { id: plainUser.id, role: Role.USER, customRoleId: null } };
+    const unrelatedGet = await getDeps(new NextRequest(`http://localhost/api/dependencies?activityId=${activityA.id}`));
+    check("Option B: a plain USER with no standing or relationship -> GET 403", unrelatedGet.status === 403);
+    await prisma.projectActivity.update({ where: { id: activityA.id }, data: { assignedUsers: { connect: { id: plainUser.id } } } });
     const getRes = await getDeps(new NextRequest(`http://localhost/api/dependencies?activityId=${activityA.id}`));
-    check("A plain USER can still GET (view) dependencies -> 200 (unrelated to the manage permission)", getRes.status === 200);
+    check("An assigned plain USER (no manage permission) can GET (view) the Activity's dependencies -> 200 (unrelated to the manage permission)", getRes.status === 200);
   } finally {
     console.log("\nCleaning up test data...\n");
     try {

@@ -1,4 +1,5 @@
 import { resolveProjectStatusWrite } from "@/lib/services/project-status-service";
+import type { Role } from "@prisma/client";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/permissions";
@@ -14,7 +15,7 @@ import { validateSubDepartmentInDepartment } from "@/lib/services/sub-department
 import { updateProjectSchema, updateProjectRequestOriginFieldsSchema, facilitiesProjectFieldsSchema } from "@/lib/validations";
 import { publishProjectListInvalidation } from "@/lib/realtime/project-list-invalidation";
 import { publishActivityListInvalidation } from "@/lib/realtime/activity-list-invalidation";
-import { computeProjectFinancials } from "@/lib/services/project-financials-service";
+import { partitionProjectActivities, projectFinancialsForViewer } from "@/lib/services/project-activity-visibility-service";
 import { resolveProjectDuration } from "@/lib/project-duration";
 import { isSameDateOnly } from "@/lib/date-only";
 import { notifyNewProjectFeedbackObligations, recordProjectFeedbackObligationsInTransaction } from "@/lib/services/project-feedback-service";
@@ -104,16 +105,19 @@ const PROJECT_INCLUDE = {
 
 // Project.budget/estimatedCost/actualCost no longer exist as DB columns —
 // Estimated/Actual Cost are injected here instead, computed fresh from this
-// SAME request's already-loaded `project.activities` (no extra query) via
-// the single authoritative aggregation (lib/services/project-financials-
-// service.ts). Harmless to compute for a manual Project too (naturally
-// €0/€0, since a manual Activity never has taskSubTypeCost set) — the UI only
-// ever renders these inside its own projectRequest-gated section.
-function withProjectFinancials<T extends { activities: { taskSubTypeCost: any; expectedDays: number | null; actualDays: number | null }[] }>(
+// SAME request's already-loaded `project.activities` via the single
+// authoritative aggregation (lib/services/project-financials-service.ts).
+// Activity visibility (lib/services/project-activity-visibility-service.ts):
+// the response's `activities` holds only Activities this viewer may see, and
+// the Project-wide rollup is returned only when that is every Activity of
+// the Project (otherwise null, with financialsRestricted: true).
+async function withViewerActivityData<T extends { id: string; activities: { id: string; taskSubTypeCost: any; expectedDays: number | null; actualDays: number | null }[] }>(
+  userId: string,
+  role: Role,
   project: T
-): T & { estimatedCost: string; actualCost: string } {
-  const { estimatedCost, actualCost } = computeProjectFinancials(project.activities);
-  return { ...project, estimatedCost: estimatedCost.toString(), actualCost: actualCost.toString() };
+): Promise<T & { estimatedCost: string | null; actualCost: string | null; financialsRestricted: boolean }> {
+  const { visible, complete } = await partitionProjectActivities(userId, role, project.id, project.activities);
+  return { ...project, activities: visible, ...projectFinancialsForViewer(project.activities, complete) };
 }
 
 // The DB integrity trigger (project_status_definition_sync) rejected a
@@ -183,11 +187,15 @@ export async function GET(
     // of the Project's Activities reference each current Workspace (those can't be
     // removed until the Activities are reassigned).
     const implementationOptions = (await getAccessibleDepartmentSummaries(session.user.id, session.user.role, "project.create")).map((d) => ({ id: d.id, name: d.name }));
-    const workspaceActivityCounts = Object.fromEntries(
-      (await prisma.activityImplementationWorkspace.groupBy({ by: ["departmentId"], where: { activity: { projectId: project.id } }, _count: { _all: true } })).map((g) => [g.departmentId, g._count._all])
-    );
+    // Editors only: it explains which Workspaces can't be removed yet (a
+    // Project-editing business rule); a read-only viewer gets no counts.
+    const workspaceActivityCounts = canEditProject
+      ? Object.fromEntries(
+          (await prisma.activityImplementationWorkspace.groupBy({ by: ["departmentId"], where: { activity: { projectId: project.id } }, _count: { _all: true } })).map((g) => [g.departmentId, g._count._all])
+        )
+      : {};
 
-    return NextResponse.json({ ...withProjectFinancials(project), isFacilitiesServicesWorkspace, facilitiesScorePercent, workspaceTransfer, implementationOptions, workspaceActivityCounts, facilitiesServicesDepartmentId });
+    return NextResponse.json({ ...(await withViewerActivityData(session.user.id, session.user.role, project)), isFacilitiesServicesWorkspace, facilitiesScorePercent, workspaceTransfer, implementationOptions, workspaceActivityCounts, facilitiesServicesDepartmentId });
   } catch {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
@@ -795,7 +803,7 @@ export async function PATCH(
       ? computeFacilitiesScorePercent(project.facilitiesProjectImportanceOverall, project.facilitiesProjectScore, await getFacilitiesImportanceGroupCounts())
       : null;
 
-    return NextResponse.json({ ...withProjectFinancials(project), isFacilitiesServicesWorkspace: isFacilitiesWorkspace, facilitiesScorePercent });
+    return NextResponse.json({ ...(await withViewerActivityData(session.user.id, session.user.role, project)), isFacilitiesServicesWorkspace: isFacilitiesWorkspace, facilitiesScorePercent });
   } catch (error: any) {
     if (error instanceof WorkspaceAuthorizationError) return NextResponse.json({ error: error.message, code: "forbidden_workspace" }, { status: 403 });
     if (error instanceof WorkspaceRuleError) {

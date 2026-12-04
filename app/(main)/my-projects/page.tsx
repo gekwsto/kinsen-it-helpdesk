@@ -10,6 +10,7 @@ import { formatDate, getInitials } from "@/lib/utils";
 import { FolderKanban, Plus } from "lucide-react";
 import { ProjectListLiveRefresh } from "@/components/projects/project-list-live-refresh";
 import { ProjectStatusBadge } from "@/components/projects/project-status-badge";
+import { getViewableActivityWhere } from "@/lib/services/project-activity-visibility-service";
 
 const PRIORITY_LABELS: Record<number, string> = {
   1: "Low",
@@ -36,6 +37,8 @@ export default async function MyProjectsPage() {
 
   const userId = session.user.id;
 
+  // Activity counts include only Activities this viewer may see (project-activity-visibility-service).
+  const viewableActivityWhere = await getViewableActivityWhere(session.user.id, session.user.role);
   const projects = await prisma.project.findMany({
     where: {
       // Every Project this user owns — as primary owner OR co-owner (the
@@ -51,7 +54,7 @@ export default async function MyProjectsPage() {
       owner: { select: { id: true, name: true, image: true } },
       statusDefinition: { select: { id: true, label: true, color: true, isActive: true } },
       members: { select: { id: true, name: true, image: true } },
-      _count: { select: { activities: true } },
+      _count: { select: { activities: { where: viewableActivityWhere } } },
     },
   });
 

@@ -1,7 +1,7 @@
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { buildImplementationScopeWhere, getNavVisibilityFlags, hasEffectiveModulePermission } from "@/lib/services/department-scope-service";
-import { getActiveWorkspace } from "@/lib/services/workspace-service";
+import { getModuleWorkspace } from "@/lib/services/workspace-service";
 import { NoWorkspaceState, ChooseWorkspaceState } from "@/components/workspace/workspace-gate";
 import { redirect } from "next/navigation";
 import Link from "next/link";
@@ -53,7 +53,7 @@ export default async function ActivityGanttPage({
 
   // Active workspace is the default scope (Phase 2B); an explicit
   // ?departmentId= is still honored as a one-off "explicit scoped view."
-  const activeWorkspace = await getActiveWorkspace(session.user.id, session.user.role);
+  const activeWorkspace = await getModuleWorkspace(session.user.id, session.user.role, "activity.view");
   const effectiveDepartmentId =
     params.departmentId ?? (activeWorkspace.isAllSelected ? undefined : activeWorkspace.departmentId);
 

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { hasProjectViewAccess } from "@/lib/services/project-access-service";
+import { partitionProjectActivities } from "@/lib/services/project-activity-visibility-service";
 import { buildProjectDetailWorkbook, type ProjectDetailExportData } from "@/lib/services/project-export-service";
 import { getFacilitiesServicesDepartmentId } from "@/lib/services/project-facilities-service";
 import { getFacilitiesImportanceGroupCounts, computeFacilitiesScorePercent } from "@/lib/services/project-scoring-service";
@@ -53,6 +54,10 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   if (!canView) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
+
+  // Activity visibility: only the Activities this viewer may see are
+  // exported (Activities and Financials sheets alike).
+  const activityVisibility = await partitionProjectActivities(session.user.id, session.user.role, project.id, project.activities);
 
   const ownerNames = new Set<string>();
   if (project.owner.name) ownerNames.add(project.owner.name);
@@ -106,7 +111,8 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     facilitiesProjectScore: project.facilitiesProjectScore,
     facilitiesImportanceScoreLabel: formatScorePercent(getImportanceScoreFraction(project.facilitiesProjectImportanceOverall)),
     facilitiesScoreLabel: formatScorePercent(facilitiesScorePercentForExport),
-    activities: project.activities.map((a) => ({
+    activitiesRestricted: !activityVisibility.complete,
+    activities: activityVisibility.visible.map((a) => ({
       title: a.title,
       status: a.status,
       ownerName: a.owner?.name ?? null,

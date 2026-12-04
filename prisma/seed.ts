@@ -40,12 +40,16 @@ const PERMISSIONS = [
   // delegable to a custom (GLOBAL-scope) role instead of hardcoded to
   // Role.ADMIN only.
   { key: "activity.dependency.manage", description: "Create and delete dependencies between activities", module: "activities" },
+  // Organization-wide SCOPE (lib/global-scope-permissions.ts): GLOBAL-role-only,
+  // widens WHERE the role's own action keys apply, never WHAT it may do.
+  { key: "activity.scope.all", description: "All Departments & Companies (Activities scope) — lets this global role use its own Activity permissions (view, create, edit, delete, assign, dependencies, Resource Planning) in every Department without membership. Grants no action by itself.", module: "activities" },
   // Projects
   { key: "project.view", description: "View projects", module: "projects" },
   { key: "project.create", description: "Create projects", module: "projects" },
   { key: "project.edit", description: "Edit projects", module: "projects" },
   { key: "project.delete", description: "Delete projects", module: "projects" },
   { key: "project.assignable", description: "Can be assigned to projects", module: "projects" },
+  { key: "project.scope.all", description: "All Departments & Companies (Projects scope) — lets this global role use its own Project permissions (view, create, edit, delete) in every Department without membership. Grants no action by itself.", module: "projects" },
   // A capability gate for the Gantt UI itself (Project Gantt / Activity
   // Gantt) — NOT a replacement for the underlying project.view/
   // activity.view checks those pages still independently require, and NOT
@@ -87,6 +91,7 @@ const PERMISSIONS = [
   // lib/services/project-request-service.ts), never a separate
   // decline-only permission.
   { key: "projectRequest.approve", description: "Give final approval or rejection on Project Requests", module: "projectRequests" },
+  { key: "projectRequest.scope.all", description: "All Departments & Companies (Project Requests scope) — read every Project Request (list, history, details) across all Departments. Approval, rejection and Project creation still require Final Approval.", module: "projectRequests" },
   // The INTERMEDIATE stage, ahead of projectRequest.approve above — NOT
   // department-scoped and NOT tied to org-chart management in any way
   // (deliberately: an earlier design used the org hierarchy's manager

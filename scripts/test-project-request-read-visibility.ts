@@ -10,6 +10,11 @@
  * approval queues and approver eligibility (and therefore approval-required
  * notifications) still come ONLY from projectRequest.approve.
  *
+ * Global Project Management, Option B: a global (non-ADMIN/DIRECTOR) approver
+ * approves in every Department only with projectRequest.scope.all as well; a
+ * plain global projectRequest.approve covers no Department by itself
+ * (section 4 proves both).
+ *
  * Real server pages (rendered as React element trees) and real API route
  * handlers; only @/lib/auth, next/headers, next/server's after() and
  * web-push are stubbed. No notification is ever sent to a real user: the
@@ -146,9 +151,11 @@ async function main() {
     // Explicit approval grants: a global approver (regular user) and a
     // Director whose global CustomRole carries the DIRECTOR keys + approve.
     const directorKeys = (await prisma.rolePermission.findMany({ where: { roleKey: "DIRECTOR" }, select: { permission: { select: { key: true } } } })).map((r) => r.permission.key);
-    const approverRole = await makeRole("APPROVER", ["projectRequest.approve", "project.view", "project.create"]);
+    const approverRole = await makeRole("APPROVER", ["projectRequest.approve", "projectRequest.scope.all", "project.view", "project.create"]);
+    const plainApproverRole = await makeRole("PLAIN_APPROVER", ["projectRequest.approve", "project.view", "project.create"]);
     const directorApproverRole = await makeRole("DIRECTOR_APPROVER", [...new Set([...directorKeys, "projectRequest.approve"])]);
     const approver = await makeUser("approver", Role.USER, approverRole.id);
+    const plainApprover = await makeUser("plain-approver", Role.USER, plainApproverRole.id);
     const directorApprover = await makeUser("director-approver", Role.DIRECTOR, directorApproverRole.id);
 
     const mkReq = async (tag: string, data: Record<string, unknown>) => {
@@ -223,7 +230,10 @@ async function main() {
 
     // ── 4. Explicit approval grants keep working ──
     console.log("\n4. Explicitly granted projectRequest.approve keeps working ===\n");
-    check("4a. Global approver and granted Director are eligible final approvers (notification audience)", eligA.includes(approver.id) && eligB.includes(directorApprover.id));
+    check("4-neg-a. plain global projectRequest.approve WITHOUT projectRequest.scope.all: not an eligible final approver in any Department (Option B)", !eligA.includes(plainApprover.id) && !eligB.includes(plainApprover.id));
+    as(plainApprover);
+    check("4-neg-b. ...nothing in 'Awaiting My Approval'; final approve -> 403 and the request stays pending", !(await listRows("awaiting")).some((r) => r.id === pendingA.id) && (await approval.POST(req({ decision: "approve", businessAssessment: "Should be refused." }), idp(pendingA.id))).status === 403 && (await prisma.projectRequest.findUnique({ where: { id: pendingA.id }, select: { status: true } }))?.status === "PENDING_APPROVAL");
+    check("4a. Global approver (approve + projectRequest.scope.all) and granted Director are eligible final approvers (notification audience)", eligA.includes(approver.id) && eligB.includes(directorApprover.id));
     as(approver);
     check("4b. Global approver: pending requests are in 'Awaiting My Approval' with canDecideNow", (await listRows("awaiting")).some((r) => r.id === pendingA.id && r.canDecideNow));
     const apOk = await approval.POST(req({ decision: "approve", businessAssessment: "Approved by the approver." }), idp(pendingA.id));

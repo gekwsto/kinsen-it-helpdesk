@@ -44,8 +44,9 @@ export default async function ProjectRequestDetailPage({
   });
   if (!request) notFound();
 
-  // Visibility: requester, a read-all viewer (canReadAllProjectRequests —
-  // ADMIN/DIRECTOR read scope, never an approval right), within effective
+  // Visibility: requester, a read-all viewer (readsAllProjectRequests —
+  // ADMIN/DIRECTOR, or projectRequest.scope.all on a global role; read scope,
+  // never an approval right), within effective
   // FINAL approval scope for THIS request's own department, or one of THIS
   // request's own selected intermediate approvers. A user outside all of
   // these sees a plain 404, never a distinguishable "exists but forbidden"

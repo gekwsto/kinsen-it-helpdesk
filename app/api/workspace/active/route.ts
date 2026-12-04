@@ -4,6 +4,8 @@ import { requireAuth, canViewAllDepartments } from "@/lib/permissions";
 import { getMembership } from "@/lib/services/department-membership-service";
 import { getDepartmentById } from "@/lib/services/department-service";
 import { ACTIVE_WORKSPACE_COOKIE, ALL_WORKSPACES_VALUE } from "@/lib/services/workspace-service";
+import { holdsGlobalScope } from "@/lib/services/global-scope-service";
+import { isModuleWorkspacePermissionKey } from "@/lib/workspace-module";
 
 /**
  * Switches the caller's active workspace. Always validates server-side
@@ -21,11 +23,23 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "departmentId is required" }, { status: 400 });
     }
 
+    // Every Department (and "All") for a view-all role, or — from a module
+    // page (body.permissionKey, see lib/workspace-module.ts) — for a user
+    // with organization-wide scope for that module key. Membership pages
+    // (Tickets…) never send a key, so they stay membership-only. The cookie
+    // only selects a context: Ticket pages keep resolving it against
+    // memberships, and the header shows that membership workspace there.
+    const permissionKey = body?.permissionKey;
+    const selectsAnyDepartment =
+      canViewAllDepartments(session.user.role) ||
+      (isModuleWorkspacePermissionKey(permissionKey) &&
+        (await holdsGlobalScope(session.user.id, session.user.role, permissionKey, session.user.customRoleId)));
+
     if (departmentId === ALL_WORKSPACES_VALUE) {
-      if (!canViewAllDepartments(session.user.role)) {
+      if (!selectsAnyDepartment) {
         return NextResponse.json({ error: "You don't have access to All Departments" }, { status: 403 });
       }
-    } else if (canViewAllDepartments(session.user.role)) {
+    } else if (selectsAnyDepartment) {
       const department = await getDepartmentById(departmentId);
       if (!department || !department.isActive) {
         return NextResponse.json({ error: "Invalid department" }, { status: 400 });

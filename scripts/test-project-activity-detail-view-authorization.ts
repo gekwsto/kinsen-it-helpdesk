@@ -1,10 +1,14 @@
 /**
  * Detail-VIEW authorization for Projects and Activities uses
- * hasEffectiveEntityPermission (global grant OR the entity's own department
- * grant) instead of a bare canActOnEntity — which only resolved the
- * ADMIN/DIRECTOR bypass or a DepartmentMembership and therefore turned away
- * a user whose ONLY project.view/activity.view came from a global built-in
- * role or a global CustomRole.
+ * hasEffectiveEntityPermission (organization-wide authority OR the entity's
+ * own department grant) instead of a bare canActOnEntity.
+ *
+ * Global Project Management, Option B (approved): organization-wide
+ * authority is ADMIN/DIRECTOR (unchanged) or a GLOBAL role holding the scope
+ * key (project.scope.all / activity.scope.all) together with the view key.
+ * A plain global project.view/activity.view — built-in (IT_AGENT, USER) or
+ * custom — no longer opens records in Departments the user has no standing
+ * in. Sections 1-3 prove both sides.
  *
  * Gates covered (all outer "may this user VIEW this entity" decisions):
  *   Project:  app/(main)/projects/[id]/page.tsx, GET /api/projects/[id],
@@ -165,8 +169,10 @@ async function main() {
     // "no grant" / department-only user therefore gets an empty global role to
     // neutralize it, so denial/scoping below is attributable to the fixture.
     const noopGlobal = await makeRole("NOOP", RoleScope.GLOBAL, []);
-    const globalProjectView = await makeRole("GLOBAL_PROJECT_VIEW", RoleScope.GLOBAL, ["project.view"]);
-    const globalActivityView = await makeRole("GLOBAL_ACTIVITY_VIEW", RoleScope.GLOBAL, ["activity.view"]);
+    const globalProjectView = await makeRole("GLOBAL_PROJECT_VIEW", RoleScope.GLOBAL, ["project.scope.all", "project.view"]);
+    const globalActivityView = await makeRole("GLOBAL_ACTIVITY_VIEW", RoleScope.GLOBAL, ["activity.scope.all", "activity.view"]);
+    const plainProjectView = await makeRole("PLAIN_PROJECT_VIEW", RoleScope.GLOBAL, ["project.view"]);
+    const plainActivityView = await makeRole("PLAIN_ACTIVITY_VIEW", RoleScope.GLOBAL, ["activity.view"]);
     const deptAViewRole = await makeRole("DEPTA_VIEW", RoleScope.DEPARTMENT, ["project.view", "activity.view"]);
 
     const owner = await makeUser("owner", Role.USER, noopGlobal.id);
@@ -188,18 +194,23 @@ async function main() {
     await prisma.relatedLink.create({ data: { url: "https://docs.example.com/a", title: "activity doc", activityId: activityA.id, createdById: owner.id } });
 
     // ── 1. Global BUILT-IN role project.view, no DepartmentMembership ──
-    console.log("\n1. Global built-in role project.view opens a Project without any DepartmentMembership ===\n");
+    console.log("\n1. Global built-in role project.view WITHOUT scope opens no Project outside its memberships (Option B) ===\n");
     const itAgent = await makeUser("it-agent", Role.IT_AGENT, null);
     check("1-pre. IT_AGENT genuinely holds project.view globally (seeded) and has no membership", (await hasPermission(Role.IT_AGENT, "project.view", null)) && (await prisma.departmentMembership.count({ where: { userId: itAgent.id } })) === 0);
     asUser(itAgent.id, Role.IT_AGENT);
     const p1 = await renderProject(projectA.id);
-    check("1a. Project page renders (no redirect)", p1.rendered);
-    check("1b. GET /api/projects/[id] -> 200", (await projectGet(req(), idp(projectA.id))).status === 200);
-    check("1c. GET /api/projects/[id]/notes -> 200", (await projectNotesGet(req(), idp(projectA.id))).status === 200);
-    check("1d. ...and for a Department B project too (a global grant applies everywhere)", (await renderProject(projectB.id)).rendered);
+    check("1a. Project page does not render (redirect)", !p1.rendered);
+    check("1b. GET /api/projects/[id] -> 403", (await projectGet(req(), idp(projectA.id))).status === 403);
+    check("1c. GET /api/projects/[id]/notes -> 403", (await projectNotesGet(req(), idp(projectA.id))).status === 403);
+    check("1d. ...nor a Department B project", !(await renderProject(projectB.id)).rendered);
+    await membershipFixture.create({ data: { userId: itAgent.id, departmentId: deptA.id, role: DepartmentRole.REQUESTER, customRoleId: deptAViewRole.id, source: MembershipSource.MANUAL, isActive: true } });
+    check("1e. with a Department A membership granting project.view: the A Project opens (page + GET 200), B still does not", (await renderProject(projectA.id)).rendered && (await projectGet(req(), idp(projectA.id))).status === 200 && !(await renderProject(projectB.id)).rendered);
 
     // ── 2. Global CustomRole project.view (view-only) ──
-    console.log("\n2. Global CustomRole project.view opens a Project without DepartmentMembership ===\n");
+    console.log("\n2. Global CustomRole project.view + project.scope.all opens a Project without DepartmentMembership ===\n");
+    const plainProjectViewer = await makeUser("plain-project-viewer", Role.USER, plainProjectView.id);
+    asUser(plainProjectViewer.id, Role.USER, plainProjectView.id);
+    check("2-neg. the same custom role WITHOUT the scope key: page does not render, GET -> 403 (no role-specific bypass)", !(await renderProject(projectA.id)).rendered && (await projectGet(req(), idp(projectA.id))).status === 403);
     const globalProjectViewer = await makeUser("global-project-viewer", Role.USER, globalProjectView.id);
     asUser(globalProjectViewer.id, Role.USER, globalProjectView.id);
     const p2 = await renderProject(projectA.id);
@@ -217,21 +228,28 @@ async function main() {
     check("9d. ...POST related link -> 403", (await projectRelatedLinks.POST(req("http://localhost/x", "POST", { url: "https://x.example.com", title: "t" }), idp(projectA.id))).status === 403);
 
     // ── 3. Activity: global built-in + global custom ──
-    console.log("\n3. Activity detail: global built-in role and global CustomRole grants ===\n");
+    console.log("\n3. Activity detail: built-in USER without scope denied (Option B); assignment and scope grant read ===\n");
     const plainUser = await makeUser("plain-user", Role.USER, null); // Role.USER's own built-in global activity.view, no membership
     check("3-pre. Role.USER genuinely holds activity.view globally (seeded), no membership", (await hasPermission(Role.USER, "activity.view", null)) && (await prisma.departmentMembership.count({ where: { userId: plainUser.id } })) === 0);
     asUser(plainUser.id, Role.USER);
     let reads = await activityReads(activityA.id);
-    check("3a. built-in: GET /api/activities/[id] -> 200", reads.detail.status === 200);
-    check("3b. built-in: notes / attachments / dependencies reads -> 200", reads.notes.status === 200 && reads.attachments.status === 200 && reads.deps.status === 200);
+    check("3a. built-in USER, no membership/relationship: GET /api/activities/[id] -> 403", reads.detail.status === 403);
+    check("3b. built-in USER: notes / attachments / dependencies reads -> 403", reads.notes.status === 403 && reads.attachments.status === 403 && reads.deps.status === 403);
+    await prisma.projectActivity.update({ where: { id: activityA.id }, data: { assignedUsers: { connect: { id: plainUser.id } } } });
+    reads = await activityReads(activityA.id);
     const detailBody = await activityGet(req(), idp(activityA.id)).then((r) => r.json());
-    check("3c. view access does NOT expose edit/delete (canEditActivity/canDeleteActivity false)", detailBody.canEditActivity === false && detailBody.canDeleteActivity === false);
+    check("3c. ...once ASSIGNED to the Activity (My Activities relationship): detail + notes + attachments + dependencies -> 200, still no edit/delete", reads.detail.status === 200 && reads.notes.status === 200 && reads.attachments.status === 200 && reads.deps.status === 200 && detailBody.canEditActivity === false && detailBody.canDeleteActivity === false);
+    check("3c-2. ...and the assignment opens nothing else (Activity B -> 403)", (await activityReads(activityB.id)).detail.status === 403);
+    await prisma.projectActivity.update({ where: { id: activityA.id }, data: { assignedUsers: { disconnect: { id: plainUser.id } } } });
+    const plainActivityViewer = await makeUser("plain-activity-viewer", Role.USER, plainActivityView.id);
+    asUser(plainActivityViewer.id, Role.USER, plainActivityView.id);
+    check("3c-3. custom role with plain activity.view (no scope): GET -> 403", (await activityReads(activityA.id)).detail.status === 403);
     const globalActivityViewer = await makeUser("global-activity-viewer", Role.USER, globalActivityView.id);
     asUser(globalActivityViewer.id, Role.USER, globalActivityView.id);
     reads = await activityReads(activityA.id);
-    check("3d. global CustomRole: detail + notes + attachments + dependencies -> 200", reads.detail.status === 200 && reads.notes.status === 200 && reads.attachments.status === 200 && reads.deps.status === 200);
+    check("3d. global CustomRole with activity.scope.all: detail + notes + attachments + dependencies -> 200", reads.detail.status === 200 && reads.notes.status === 200 && reads.attachments.status === 200 && reads.deps.status === 200);
     const b = await activityReads(activityB.id);
-    check("3e. ...and for a Department B activity (global applies everywhere)", b.detail.status === 200);
+    check("3e. ...and for a Department B activity (organization-wide scope applies everywhere)", b.detail.status === 200);
     const al = await activityRelatedLinks.GET(req(), idp(activityA.id));
     const alBody = await al.json();
     check("8c. Activity Related Links visible to the viewer (200, link present)", al.status === 200 && alBody.links.length === 1);
@@ -285,6 +303,7 @@ async function main() {
     // union (hasEffectiveEntityPermission). Only a view-all role's own
     // configured grant is honored department-wide there.
     const { canActOnEntity, hasEffectiveEntityPermission } = await import("@/lib/services/department-scope-service");
+    const { scopeAllKeyFor } = await import("@/lib/global-scope-permissions");
     const LEAK_KEYS = ["project.edit", "project.delete", "activity.edit", "ticket.changeStatus", "ticket.assign", "ticket.department.change"];
     const globalWriter = await makeRole("GLOBAL_WRITER", RoleScope.GLOBAL, ["project.view", "activity.view", ...LEAK_KEYS]);
     const regularGlobal = await makeUser("regular-global-writer", Role.USER, globalWriter.id);
@@ -295,10 +314,13 @@ async function main() {
       for (const dept of [deptA.id, deptB.id]) {
         if (!(await hasPermission(Role.USER, key, globalWriter.id))) leakResults.push(`fixture-missing ${key}`);
         if (await canActOnEntity(regularGlobal.id, Role.USER, dept, key)) leakResults.push(`leak ${key}@${dept === deptA.id ? "A(member)" : "B(no membership)"}`);
-        if (!(await hasEffectiveEntityPermission(regularGlobal.id, Role.USER, globalWriter.id, dept, key))) leakResults.push(`union-broken ${key}`);
+        // Option B: the plain global∪department union remains only for keys no
+        // scope key covers (Tickets); Project/Activity keys need the scope key.
+        const union = await hasEffectiveEntityPermission(regularGlobal.id, Role.USER, globalWriter.id, dept, key);
+        if (scopeAllKeyFor(key) === null ? !union : union) leakResults.push(`union-${union ? "leak" : "broken"} ${key}@${dept === deptA.id ? "A" : "B"}`);
       }
     }
-    check("10c. a regular user's GLOBAL grant never leaks into department-scoped canActOnEntity (with or without a membership in that department) — it applies only through the explicit global∪department union", leakResults.length === 0, leakResults.join(", "));
+    check("10c. a regular user's plain GLOBAL grant never leaks into department-scoped canActOnEntity (with or without a membership in that department); the explicit global∪department union applies only to keys no scope key covers (Tickets) — Project/Activity keys need the scope key (Option B)", leakResults.length === 0, leakResults.join(", "));
     const directorGlobal = await makeUser("director-global-writer", Role.DIRECTOR, globalWriter.id);
     const directorPlain = await makeUser("director-plain", Role.DIRECTOR, null);
     check("10c-2. a view-all role (DIRECTOR) is honored department-wide only for keys its own role is configured with", (await canActOnEntity(directorGlobal.id, Role.DIRECTOR, deptB.id, "project.edit")) && !(await canActOnEntity(directorPlain.id, Role.DIRECTOR, deptB.id, "project.edit")) && (await canActOnEntity(directorPlain.id, Role.DIRECTOR, deptB.id, "project.view")));
@@ -323,7 +345,14 @@ async function main() {
     }
     const accessSrc = (await fs.readFile("lib/services/project-access-service.ts", "utf8")).replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
     const accessBody = accessSrc.slice(accessSrc.indexOf("export async function hasProjectViewAccess("));
-    const authzSrc = (await fs.readFile("lib/services/workspace-authorization-service.ts", "utf8")).replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+    const authzSrcFull = (await fs.readFile("lib/services/workspace-authorization-service.ts", "utf8")).replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+    // The ONE permitted use of hasEffectiveModulePermission: the Activity
+    // participant read path (owner / assigned user), which first requires the
+    // participation row — checked separately below; excluded from the
+    // "no module helper in view gates" scan.
+    const participantFn = authzSrcFull.slice(authzSrcFull.indexOf("async function isViewingParticipant("), authzSrcFull.indexOf("export async function canViewActivity("));
+    const participantOk = /activityLevelParticipantWhere\(a\.userId\)/.test(participantFn) && /if \(!participant\) return false;[\s\S]*hasEffectiveModulePermission\([^)]*"activity\.view"\)/.test(participantFn) && (authzSrcFull.match(/hasEffectiveModulePermission\(/g) ?? []).length === 1;
+    const authzSrc = authzSrcFull.replace(participantFn, "").replace(/import \{[^}]*hasEffectiveModulePermission[^}]*\} from[^;]*;/, "");
     const sliceFn = (src: string, start: string) => { const i = src.indexOf(start); if (i < 0) return ""; const j = src.indexOf("\nexport ", i + 1); return src.slice(i, j < 0 ? undefined : j); };
     const viewByDeptBody = sliceFn(authzSrc, "export async function canViewProjectByDepartment(");
     const projectPermBody = sliceFn(dsSource.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, ""), "export async function hasEffectiveProjectPermission(");
@@ -340,7 +369,8 @@ async function main() {
       // ...and hasEffectiveProjectPermission is exactly
       // hasEffectiveEntityPermission whenever the Project HAS a department.
       /if \(recordDepartmentId\) return hasEffectiveEntityPermission\(/.test(projectPermBody) &&
-      !/canActOnEntity\(|hasEffectiveModulePermission|getActiveWorkspace/.test(authzSrc);
+      !/canActOnEntity\(|hasEffectiveModulePermission|getActiveWorkspace/.test(authzSrc) &&
+      participantOk;
     check("10d. every outer view gate uses hasEffectiveEntityPermission — directly, or for Projects via hasProjectViewAccess -> canViewProjectByDepartment, whose gates are project.view via hasEffectiveProjectPermission (= hasEffectiveEntityPermission for a Project with a department) and hasEffectiveEntityPermission per Workspace (no bare canActOnEntity view, no module/workspace helper)", allOk && helperOk);
     const editSrc = (await fs.readFile("app/api/activities/[id]/route.ts", "utf8")) + (await fs.readFile("app/api/projects/[id]/route.ts", "utf8"));
     check("10e. edit/delete keys are still enforced on the outer gates — Projects via hasEffectiveProjectPermission, whose behavior (incl. no department) section 11 proves (the write union is covered by test-project-activity-write-permission-audit.ts)", /canEditActivity\(/.test(editSrc) && /hasEffectiveEntityPermission\([^)]*"activity\.delete"\)/.test(editSrc) && /hasEffective(Entity|Project)Permission\([^)]*"project\.edit"\)/.test(editSrc) && /hasEffective(Entity|Project)Permission\([^)]*"project\.delete"\)/.test(editSrc));
@@ -398,12 +428,17 @@ async function main() {
 
     // A real GLOBAL grant still works on a departmentless Project — the
     // canonical RBAC path (no role-specific patch).
-    const globalEditRole = await makeRole("GLOBAL_PROJECT_EDIT", RoleScope.GLOBAL, ["project.view", "project.edit"]);
+    const plainEditRole = await makeRole("PLAIN_PROJECT_EDIT", RoleScope.GLOBAL, ["project.view", "project.edit"]);
+    const plainEditor = await makeUser("plain-editor", Role.USER, plainEditRole.id);
+    asUser(plainEditor.id, Role.USER, plainEditRole.id);
+    const plainWrites = await writeAttempts();
+    check("11j-0. plain global project.view/edit WITHOUT scope: GET and every write -> 403 on a department-less Project (Option B)", (await projectGet(req(), idp(nullDept.id))).status === 403 && plainWrites.patch === 403 && plainWrites.del === 403 && plainWrites.note === 403 && plainWrites.parent === 403, JSON.stringify(plainWrites));
+    const globalEditRole = await makeRole("GLOBAL_PROJECT_EDIT", RoleScope.GLOBAL, ["project.scope.all", "project.view", "project.edit"]);
     const globalEditor = await makeUser("global-editor", Role.USER, globalEditRole.id);
     asUser(globalEditor.id, Role.USER, globalEditRole.id);
     const geTitle = `DV Project NoDept edited ${RUN_ID}`;
     const gePatch = await projectRoute.PATCH(req("http://localhost/x", "PATCH", { title: geTitle }), idp(nullDept.id));
-    check("11j. Global CustomRole project.edit: PATCH -> 200 and persisted", gePatch.status === 200 && (await prisma.project.findUnique({ where: { id: nullDept.id }, select: { title: true } }))?.title === geTitle, `status ${gePatch.status}`);
+    check("11j. Global CustomRole project.edit + project.scope.all: PATCH -> 200 and persisted", gePatch.status === 200 && (await prisma.project.findUnique({ where: { id: nullDept.id }, select: { title: true } }))?.title === geTitle, `status ${gePatch.status}`);
     const geDelete = await projectRoute.DELETE(req("http://localhost/x", "DELETE"), idp(nullDept.id));
     check("11k. ...but no project.delete grant: DELETE -> 403 and the Project still exists", geDelete.status === 403 && (await prisma.project.count({ where: { id: nullDept.id } })) === 1);
 

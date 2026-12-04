@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { getActiveWorkspace } from "@/lib/services/workspace-service";
+import { getHeaderWorkspaces } from "@/lib/services/workspace-service";
 import { getNavVisibilityFlags } from "@/lib/services/department-scope-service";
 import { ActiveWorkspaceProvider } from "@/components/workspace/active-workspace-provider";
 import { AppRoutePrefetcher } from "@/components/navigation/app-route-prefetcher";
@@ -34,20 +34,17 @@ export default async function MainLayout({
   // customRoleId (see lib/auth.ts), never the resolved persisted name, and
   // the Topbar's role badge must prefer that name over a static label (see
   // lib/services/global-role-options-service.ts's doc comment).
-  const [activeWorkspace, navFlags, avatarUser] = await Promise.all([
-    getActiveWorkspace(session.user.id, session.user.role),
+  const [headerWorkspaces, navFlags, avatarUser] = await Promise.all([
+    // Header switcher: the membership workspace, plus (organization-wide
+    // Project/Activity scope only) the every-Department module workspace —
+    // the provider shows whichever the current page actually uses.
+    getHeaderWorkspaces(session.user.id, session.user.role),
     getNavVisibilityFlags(session.user.id, session.user.role, session.user.customRoleId),
     prisma.user.findUnique({ where: { id: session.user.id }, select: { image: true, customRole: { select: { name: true } } } }),
   ]);
 
   return (
-    <ActiveWorkspaceProvider
-      initialDepartmentId={activeWorkspace.departmentId}
-      departments={activeWorkspace.departments}
-      isSystemAdmin={activeWorkspace.isSystemAdmin}
-      canViewAllDepartments={activeWorkspace.canViewAllDepartments}
-      initialIsAllSelected={activeWorkspace.isAllSelected}
-    >
+    <ActiveWorkspaceProvider membership={headerWorkspaces.membership} orgWide={headerWorkspaces.orgWide}>
       {/* CommandPaletteProvider wraps the WHOLE subtree below (not just
           MobileSidebarProvider's) because the Topbar's ⌘K trigger button
           (deep inside it) and the <CommandPalette /> dialog itself (a

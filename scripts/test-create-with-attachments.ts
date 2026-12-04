@@ -176,7 +176,11 @@ async function main() {
     const noopGlobalRole = await makeCustomRole("NOOP_GLOBAL", RoleScope.GLOBAL, []);
     const createAndEditRole = await makeCustomRole("CREATE_EDIT", RoleScope.DEPARTMENT, ["project.create", "project.edit", "activity.create", "activity.edit", "project.view", "activity.view"]);
     const createOnlyRole = await makeCustomRole("CREATE_ONLY", RoleScope.DEPARTMENT, ["project.create", "activity.create", "project.view", "activity.view"]);
-    const globalEditRole = await makeCustomRole("GLOBAL_EDIT", RoleScope.GLOBAL, ["project.edit", "activity.edit"]);
+    // Organization-wide edit (Global Project Management, Option B): edit keys
+    // TOGETHER WITH the scope keys; a plain global edit grant reaches no
+    // Department (asserted in section 8).
+    const globalEditRole = await makeCustomRole("GLOBAL_EDIT", RoleScope.GLOBAL, ["project.edit", "activity.edit", "project.scope.all", "activity.scope.all"]);
+    const plainGlobalEditRole = await makeCustomRole("PLAIN_GLOBAL_EDIT", RoleScope.GLOBAL, ["project.edit", "activity.edit"]);
 
     const fullUser = await prisma.user.create({ data: { email: `cwa-full-${RUN_ID}@kinsen.gr`, role: Role.USER, customRoleId: noopGlobalRole.id, authProvider: AuthProvider.CREDENTIALS, isActive: true } });
     userIds.push(fullUser.id);
@@ -297,7 +301,13 @@ async function main() {
     const globalProject = await globalProjectRes.json();
     projectIds.push(globalProject.id);
     const globalUpload = await projectAttachPOST(uploadReq(`http://localhost/api/projects/${globalProject.id}/attachments`, "global.pdf", "application/pdf", [1]), { params: Promise.resolve({ id: globalProject.id }) });
-    check("8b. ...and the post-create upload succeeds via the GLOBAL edit grant — exactly the same union the detail page's Attachments card already relies on", globalUpload.status === 201);
+    check("8b. ...and the post-create upload succeeds via the organization-wide edit grant — exactly the same union the detail page's Attachments card already relies on", globalUpload.status === 201);
+    const plainGlobalEditUser = await prisma.user.create({ data: { email: `cwa-plainglobaledit-${RUN_ID}@kinsen.gr`, role: Role.USER, customRoleId: plainGlobalEditRole.id, authProvider: AuthProvider.CREDENTIALS, isActive: true } });
+    userIds.push(plainGlobalEditUser.id);
+    await grantManualMembership(plainGlobalEditUser.id, deptA.id, { customRoleId: createOnlyRole.id });
+    asUser(plainGlobalEditUser.id, Role.USER, plainGlobalEditRole.id);
+    const plainUpload = await projectAttachPOST(uploadReq(`http://localhost/api/projects/${globalProject.id}/attachments`, "plain.pdf", "application/pdf", [1]), { params: Promise.resolve({ id: globalProject.id }) });
+    check("8c. Option B: an equivalent user with a PLAIN global edit grant (no scope; Department role is create-only) -> post-create upload 403", plainUpload.status === 403);
 
     console.log("\n-- 15. No file stored under public/ --\n");
     check("UPLOAD_DIR itself is never under public/", !UPLOAD_DIR.includes("public"));

@@ -105,7 +105,10 @@ async function main() {
     const noop = await makeRole("NOOP", RoleScope.GLOBAL, []);
     const deptEdit = await makeRole("DEPT_EDIT", RoleScope.DEPARTMENT, EDIT_KEYS);
     const deptView = await makeRole("DEPT_VIEW", RoleScope.DEPARTMENT, VIEW_KEYS);
-    const globalEdit = await makeRole("GLOBAL_EDIT", RoleScope.GLOBAL, EDIT_KEYS);
+    // Organization-wide edit: action keys TOGETHER WITH the scope keys (Global
+    // Project Management, Option B); the plain variant is asserted below (26c).
+    const globalEdit = await makeRole("GLOBAL_EDIT", RoleScope.GLOBAL, [...EDIT_KEYS, "project.scope.all", "activity.scope.all"]);
+    const plainGlobalEdit = await makeRole("PLAIN_GLOBAL_EDIT", RoleScope.GLOBAL, EDIT_KEYS);
 
     const author = await makeUser("author", Role.ADMIN, null);
     const editor = await makeUser("editor", Role.USER, noop.id);
@@ -116,6 +119,7 @@ async function main() {
     const viewer = await makeUser("viewer", Role.USER, noop.id);
     await member(viewer.id, deptA.id, deptView.id);
     const globalUser = await makeUser("global-edit", Role.USER, globalEdit.id); // no DepartmentMembership
+    const plainGlobalUser = await makeUser("plain-global-edit", Role.USER, plainGlobalEdit.id); // no DepartmentMembership, no scope
     const optedOut = await makeUser("opted-out", Role.USER, noop.id, { mentionRemindersEnabled: false });
     await member(optedOut.id, deptA.id, deptEdit.id);
     const deptAOnly = await makeUser("dept-a-only", Role.USER, noop.id);
@@ -317,7 +321,8 @@ async function main() {
 
     const pB = await freshProject(deptB.id);
     check("26a. Department A edit grant does not make a Department B reminder eligible", (await svc.filterReminderEligibleUserIds({ entityType: "project", entityDepartmentId: deptB.id, authorId: author.id, mentionedUserIds: [editor.id] })).length === 0);
-    check("26b. ...while a global grant does, in any department", (await svc.filterReminderEligibleUserIds({ entityType: "project", entityDepartmentId: deptB.id, authorId: author.id, mentionedUserIds: [globalUser.id] })).length === 1);
+    check("26c. Option B: a plain global edit grant (no scope key, no membership) is eligible in NO department", (await svc.filterReminderEligibleUserIds({ entityType: "project", entityDepartmentId: deptB.id, authorId: author.id, mentionedUserIds: [plainGlobalUser.id] })).length === 0 && (await svc.filterReminderEligibleUserIds({ entityType: "activity", entityDepartmentId: deptA.id, authorId: author.id, mentionedUserIds: [plainGlobalUser.id] })).length === 0);
+    check("26b. ...while an organization-wide (scope + edit) grant does, in any department", (await svc.filterReminderEligibleUserIds({ entityType: "project", entityDepartmentId: deptB.id, authorId: author.id, mentionedUserIds: [globalUser.id] })).length === 1);
     // Force a reminder for the Dept A user on a Dept B entity: delivery must still refuse it.
     const noteB = await prisma.projectNote.create({ data: { projectId: pB.id, authorId: author.id, body: "x" } });
     const mB = await prisma.projectNoteMention.create({ data: { noteId: noteB.id, userId: deptAOnly.id } });

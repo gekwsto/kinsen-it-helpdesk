@@ -2,7 +2,7 @@ import { auth } from "@/lib/auth";
 import { projectViewByDepartment } from "@/lib/services/workspace-authorization-service";
 import { redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
-import { getActiveWorkspace } from "@/lib/services/workspace-service";
+import { getModuleWorkspace } from "@/lib/services/workspace-service";
 import { canActOnEntity, getCreatableDepartmentOptions, getNavVisibilityFlags, hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
 import { ActivityNewForm } from "@/components/activities/activity-new-form";
 import { listProjectRequestDestinationDepartments } from "@/lib/services/project-request-service";
@@ -53,7 +53,7 @@ export default async function NewActivityPage({
     }
   }
 
-  const activeWorkspace = await getActiveWorkspace(session.user.id, session.user.role);
+  const activeWorkspace = await getModuleWorkspace(session.user.id, session.user.role, "activity.create");
 
   // "Implemented by" options — the departments where the user may create
   // Activities (canCreateActivityInWorkspaces), with Company names for

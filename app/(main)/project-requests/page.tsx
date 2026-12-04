@@ -54,7 +54,8 @@ export default async function ProjectRequestsPage({
 
   // Every visibility rule below is derived from real, server-verified facts
   // (requesterId === me, effective projectRequest.approve for the request's
-  // own department, or the read-all scope of a view-all role — History only,
+  // own department, or read-all scope — a view-all role or
+  // projectRequest.scope.all (readsAllProjectRequests), History only,
   // see buildHistoryWhere) — never the active workspace. Approval queues and
   // row actions come from the approve scope alone.
   const scope = await resolveApprovalScope(session.user.id, session.user.role, session.user.customRoleId);

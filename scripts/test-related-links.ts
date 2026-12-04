@@ -141,13 +141,18 @@ async function main() {
     const editKeys = ["project.view", "project.edit", "activity.view", "activity.edit"];
     const editorRole = await makeRole("EDITOR_A", RoleScope.DEPARTMENT, editKeys);
     const viewerRole = await makeRole("VIEWER_A", RoleScope.DEPARTMENT, ["project.view", "activity.view"]);
-    const globalEditorRole = await makeRole("GLOBAL_EDITOR", RoleScope.GLOBAL, editKeys);
+    // Organization-wide editor: the action keys TOGETHER WITH the scope keys
+    // (Global Project Management, Option B). A plain global grant of the
+    // same keys reaches no Department — asserted in section 4.
+    const globalEditorRole = await makeRole("GLOBAL_EDITOR", RoleScope.GLOBAL, [...editKeys, "project.scope.all", "activity.scope.all"]);
+    const plainGlobalEditorRole = await makeRole("PLAIN_GLOBAL_EDITOR", RoleScope.GLOBAL, editKeys);
 
     const editorA = await makeUser("editor-a", noopGlobal.id);
     await member(editorA.id, deptA.id, editorRole.id);
     const viewerA = await makeUser("viewer-a", noopGlobal.id);
     await member(viewerA.id, deptA.id, viewerRole.id);
     const globalEditor = await makeUser("global-editor", globalEditorRole.id); // NO DepartmentMembership anywhere
+    const plainGlobalEditor = await makeUser("plain-global-editor", plainGlobalEditorRole.id); // NO DepartmentMembership, NO scope
     const outsider = await makeUser("outsider", noopGlobal.id);
     const admin = await prisma.user.create({ data: { email: `rl-admin-${RUN_ID}@kinsen.gr`, name: "RL admin", role: Role.ADMIN, authProvider: AuthProvider.CREDENTIALS, isActive: true } });
     userIds.push(admin.id);
@@ -210,8 +215,10 @@ async function main() {
 
     // ── 4. Global effective edit permission works (no membership) ──
     console.log("\n4. Global effective edit permission (no DepartmentMembership) ===\n");
+    asUser(plainGlobalEditor.id, plainGlobalEditorRole.id);
+    check("4-neg. Option B: plain global edit keys WITHOUT the scope keys -> POST 403 on a Department A project and a Department B activity", (await api.project.create(projectA.id, { url: "https://p.example.com/1", title: "plain A" })).status === 403 && (await api.activity.create(activityB.id, { url: "https://p.example.com/2", title: "plain B" })).status === 403);
     asUser(globalEditor.id, globalEditorRole.id);
-    check("4a. global editor can add to a Department A project", (await api.project.create(projectA.id, { url: "https://g.example.com/1", title: "global A" })).status === 201);
+    check("4a. global editor (edit keys + organization-wide scope) can add to a Department A project", (await api.project.create(projectA.id, { url: "https://g.example.com/1", title: "global A" })).status === 201);
     check("4b. ...and to a Department B activity", (await api.activity.create(activityB.id, { url: "https://g.example.com/2", title: "global B" })).status === 201);
     asUser(admin.id, null, Role.ADMIN);
     check("4c. existing ADMIN behavior: can add anywhere", (await api.project.create(projectB.id, { url: "https://admin.example.com/", title: "admin" })).status === 201);

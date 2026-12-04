@@ -20,6 +20,11 @@
  * Ticket mentions (canViewTicket) are UNCHANGED — no reproduced bug there,
  * and the task's own non-goal says not to touch it without one.
  *
+ * Global Project Management, Option B: a GLOBAL grant reaches every
+ * Department only together with the organization-wide scope key
+ * (project.scope.all / activity.scope.all). The global fixtures below carry
+ * it; a plain global grant without it is asserted NOT to be eligible (2c/3c).
+ *
  * Reuses the exact real route handlers / mock.module convention already
  * established in scripts/test-note-mentions.ts (mocked @/lib/auth +
  * next/server + @/lib/web-push) — this file is a focused ADDITION proving
@@ -197,16 +202,21 @@ async function main() {
     // cross-department leak checks below (items 5/6), without that being
     // conflated with department-scoped standing. Never used to prove
     // anything about CANDIDATE eligibility, only caller eligibility.
-    const authorGlobalRole = await makeCustomRole("AUTHOR_GLOBAL", RoleScope.GLOBAL, ["ticket.reply", "ticket.internalNote", "project.view", "activity.view"]);
+    const authorGlobalRole = await makeCustomRole("AUTHOR_GLOBAL", RoleScope.GLOBAL, ["ticket.reply", "ticket.internalNote", "project.view", "activity.view", "project.scope.all", "activity.scope.all"]);
     const authorDeptRole = await makeCustomRole("AUTHOR_DEPT", RoleScope.DEPARTMENT, ["project.view", "project.edit", "activity.view", "activity.edit", "ticket.view"]);
     const author = await makeUser("author", authorGlobalRole.id);
     await grantManualMembership(author.id, deptA.id, { customRoleId: authorDeptRole.id });
 
     // 2/3. GLOBAL grant, NO DepartmentMembership at all.
-    const globalProjectRole = await makeCustomRole("GLOBAL_PROJECT_VIEW", RoleScope.GLOBAL, ["project.view"]);
-    const globalActivityRole = await makeCustomRole("GLOBAL_ACTIVITY_VIEW", RoleScope.GLOBAL, ["activity.view"]);
+    const globalProjectRole = await makeCustomRole("GLOBAL_PROJECT_VIEW", RoleScope.GLOBAL, ["project.view", "project.scope.all"]);
+    const globalActivityRole = await makeCustomRole("GLOBAL_ACTIVITY_VIEW", RoleScope.GLOBAL, ["activity.view", "activity.scope.all"]);
     const globalProjectViewer = await makeUser("global-project-viewer", globalProjectRole.id);
     const globalActivityViewer = await makeUser("global-activity-viewer", globalActivityRole.id);
+    // Option B negatives: the same view keys WITHOUT the scope key.
+    const plainProjectRole = await makeCustomRole("PLAIN_PROJECT_VIEW", RoleScope.GLOBAL, ["project.view"]);
+    const plainActivityRole = await makeCustomRole("PLAIN_ACTIVITY_VIEW", RoleScope.GLOBAL, ["activity.view"]);
+    const plainProjectViewer = await makeUser("plain-project-viewer", plainProjectRole.id);
+    const plainActivityViewer = await makeUser("plain-activity-viewer", plainActivityRole.id);
 
     // 4/5/6. Department-A-scoped custom-role grant, no global grant.
     const deptAProjectRole = await makeCustomRole("DEPTA_PROJECT_VIEW", RoleScope.DEPARTMENT, ["project.view"]);
@@ -246,7 +256,7 @@ async function main() {
     await prisma.customRole.update({ where: { id: inactiveCustomRole.id }, data: { isActive: false } });
 
     // 12/13. Extra candidates for query-filtering / case-insensitivity checks — a distinctly-named global project viewer.
-    const uniqueNameRole = await makeCustomRole("UNIQUE_NAME_ROLE", RoleScope.GLOBAL, ["project.view"]);
+    const uniqueNameRole = await makeCustomRole("UNIQUE_NAME_ROLE", RoleScope.GLOBAL, ["project.view", "project.scope.all"]);
     const uniqueNamedUser = await prisma.user.create({
       data: { email: `mentionglobal-zzyzx-${RUN_ID}@kinsen.gr`, name: `Zzyzx Quibblewick ${RUN_ID}`, role: Role.USER, customRoleId: uniqueNameRole.id, authProvider: AuthProvider.CREDENTIALS, isActive: true },
     });
@@ -288,7 +298,8 @@ async function main() {
     const projectSearchRes = await search("project", projectA.id, RUN_TAG);
     check("2a. Project mention search -> 200", projectSearchRes.status === 200);
     const projectSearchBody = await projectSearchRes.json();
-    check("2b. The global project.view candidate (no membership at all) IS found — this was the bug", projectSearchBody.some((c: any) => c.id === globalProjectViewer.id));
+    check("2b. The global project.view + project.scope.all candidate (no membership at all) IS found — this was the bug", projectSearchBody.some((c: any) => c.id === globalProjectViewer.id));
+    check("2c. Option B: a plain global project.view candidate (no scope, no membership) is NOT found", !projectSearchBody.some((c: any) => c.id === plainProjectViewer.id));
     const globalProjectMembership = await prisma.departmentMembership.findUnique({ where: { userId_departmentId: { userId: globalProjectViewer.id, departmentId: deptA.id } } });
     check("2c. Sanity: this candidate genuinely has no Department A membership row at all", globalProjectMembership === null);
 
@@ -297,16 +308,17 @@ async function main() {
     const activitySearchRes = await search("activity", activityA.id, RUN_TAG);
     check("3a. Activity mention search -> 200", activitySearchRes.status === 200);
     const activitySearchBody = await activitySearchRes.json();
-    check("3b. The global activity.view candidate (no membership at all) IS found", activitySearchBody.some((c: any) => c.id === globalActivityViewer.id));
+    check("3b. The global activity.view + activity.scope.all candidate (no membership at all) IS found", activitySearchBody.some((c: any) => c.id === globalActivityViewer.id));
+    check("3c. Option B: a plain global activity.view candidate (no scope, no membership) is NOT found", !activitySearchBody.some((c: any) => c.id === plainActivityViewer.id));
 
     // ── 4/5. Department A custom-role project.view grant: found for Dept A, not for Dept B ──
     console.log("\n4/5. A Department A custom-role project.view grant finds the candidate for the Department A Project, not for Department B ===\n");
     check("4a. deptAProjectViewer found for the Department A project", projectSearchBody.some((c: any) => c.id === deptAProjectViewer.id));
     const projectBSearchRes = await search("project", projectB.id, RUN_TAG);
-    check("5a0. Project B search -> 200 (author's global project.view lets them legitimately search here)", projectBSearchRes.status === 200, `got ${projectBSearchRes.status}`);
+    check("5a0. Project B search -> 200 (author's global project.view + project.scope.all lets them legitimately search here)", projectBSearchRes.status === 200, `got ${projectBSearchRes.status}`);
     const projectBSearchBody = await projectBSearchRes.json();
     check("5a. deptAProjectViewer is NOT found for the Department B project — no cross-department leak", !projectBSearchBody.some((c: any) => c.id === deptAProjectViewer.id));
-    check("5b. The global project.view candidate IS still found for Department B (global grant applies everywhere)", projectBSearchBody.some((c: any) => c.id === globalProjectViewer.id));
+    check("5b. The organization-wide project.view candidate IS still found for Department B (scope applies everywhere)", projectBSearchBody.some((c: any) => c.id === globalProjectViewer.id));
 
     // ── 6. Equivalent Department-scoped behavior for Activities ──
     console.log("\n6. Equivalent Department-scoped behavior for Activities ===\n");

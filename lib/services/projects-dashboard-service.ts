@@ -82,10 +82,14 @@ export async function getProjectsDashboardData(
     buildProjectListWhere(userId, role, effectiveDepartmentId),
     buildActivityListWhere(userId, role, effectiveDepartmentId),
   ]);
-  if ("denied" in projectScope || "denied" in activityScope) return { denied: true };
+  if ("denied" in projectScope) return { denied: true };
 
   const projectWhere = projectScope as Record<string, unknown>;
-  const activityWhere = activityScope as Record<string, unknown>;
+  // Projects and Activities are independent scopes: a viewer who may see a
+  // Department's Projects but not its Activities (e.g. organization-wide
+  // Project scope without Activity scope) gets zero Activity metrics there,
+  // never Activity data and never a denial of the Project metrics.
+  const activityWhere: Record<string, unknown> = "denied" in activityScope ? { id: { in: [] } } : activityScope;
 
   const now = new Date();
   const todayStartUtc = startOfTodayUtc(now);

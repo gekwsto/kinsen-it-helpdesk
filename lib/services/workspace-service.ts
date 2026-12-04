@@ -4,6 +4,8 @@ import { MembershipSource, Role } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getUserDepartmentMemberships } from "@/lib/services/department-membership-service";
 import { canViewAllDepartments } from "@/lib/permissions";
+import { holdsGlobalScope } from "@/lib/services/global-scope-service";
+import { MODULE_WORKSPACE_PERMISSION_KEYS } from "@/lib/workspace-module";
 import { ALL_WORKSPACES_VALUE } from "@/types/department";
 import type { ActiveWorkspaceContext, WorkspaceOption } from "@/types/department";
 
@@ -36,13 +38,17 @@ export const WORKSPACE_LIST_TAKE = 20;
 export async function listAccessibleWorkspaces(
   userId: string,
   role: Role,
-  options: { search?: string; take?: number } = {}
+  options: { search?: string; take?: number; orgWideScope?: boolean } = {}
 ): Promise<WorkspaceOption[]> {
   const take = options.take ?? WORKSPACE_LIST_TAKE;
   const search = options.search?.trim();
   const nameFilter = search ? { name: { contains: search, mode: "insensitive" as const } } : {};
 
-  if (canViewAllDepartments(role)) {
+  // orgWideScope: the caller already established that this user holds an
+  // organization-wide scope key for the module being browsed (see
+  // getModuleWorkspace / getNavigationWorkspace). It lists Department names
+  // only; every data query is still scoped by its own module's rules.
+  if (canViewAllDepartments(role) || options.orgWideScope) {
     return prisma.department.findMany({
       where: { isActive: true, ...nameFilter },
       orderBy: { name: "asc" },
@@ -125,10 +131,41 @@ async function ensureActiveWorkspaceIncluded(
 export async function resolveActiveWorkspace(
   userId: string,
   role: Role,
-  requestedDepartmentId?: string | null
+  requestedDepartmentId?: string | null,
+  options: { orgWideScope?: boolean } = {}
 ): Promise<ActiveWorkspaceContext> {
   const isSystemAdmin = role === Role.ADMIN;
   const viewsAllDepartments = canViewAllDepartments(role);
+
+  // Organization-wide module scope (project.scope.all / activity.scope.all on
+  // a GLOBAL custom role), for a user who is not a view-all role. Only
+  // callers browsing that module pass it (getModuleWorkspace); Tickets,
+  // Ticket configuration and the Ticket dashboard never do, so their
+  // workspace stays membership-only. Any active Department, or "All", may be
+  // selected; with nothing selected the user's own primary/sole membership
+  // stays the default context, otherwise "All Departments".
+  if (!viewsAllDepartments && options.orgWideScope) {
+    const listAll = await listAccessibleWorkspaces(userId, role, { orgWideScope: true });
+    if (requestedDepartmentId === ALL_WORKSPACES_VALUE) {
+      return { departmentId: null, isSystemAdmin: false, canViewAllDepartments: true, isAllSelected: true, departments: listAll };
+    }
+    const requestedValid = requestedDepartmentId
+      ? await prisma.department.findFirst({ where: { id: requestedDepartmentId, isActive: true }, select: { id: true } })
+      : null;
+    let defaultId: string | null = null;
+    if (!requestedValid) {
+      const memberships = await getUserDepartmentMemberships(userId);
+      defaultId = memberships.find((m) => m.isPrimary)?.departmentId ?? (memberships.length === 1 ? memberships[0].departmentId : null);
+    }
+    const departmentId = requestedValid?.id ?? defaultId;
+    return {
+      departmentId,
+      isSystemAdmin: false,
+      canViewAllDepartments: true,
+      isAllSelected: departmentId === null,
+      departments: await ensureActiveWorkspaceIncluded(listAll, departmentId),
+    };
+  }
 
   if (viewsAllDepartments) {
     if (requestedDepartmentId === ALL_WORKSPACES_VALUE) {
@@ -252,4 +289,48 @@ export const getActiveWorkspace = cache(async (userId: string, role: Role): Prom
   const cookieStore = await cookies();
   const cookieValue = cookieStore.get(ACTIVE_WORKSPACE_COOKIE)?.value ?? null;
   return resolveActiveWorkspace(userId, role, cookieValue);
+});
+
+/**
+ * getActiveWorkspace for a page/endpoint that browses ONE module, identified
+ * by its gating permission (project.view, activity.view, project.create,
+ * resourcePlanning.view, …). Identical to getActiveWorkspace unless the user
+ * holds organization-wide scope for that key (holdsGlobalScope), in which
+ * case every Department and "All Departments" resolve without membership.
+ * The module's own list/record rules still scope every query.
+ */
+export const getModuleWorkspace = cache(async (userId: string, role: Role, permissionKey: string): Promise<ActiveWorkspaceContext> => {
+  const cookieStore = await cookies();
+  const cookieValue = cookieStore.get(ACTIVE_WORKSPACE_COOKIE)?.value ?? null;
+  const orgWideScope = !canViewAllDepartments(role) && (await holdsGlobalScope(userId, role, permissionKey));
+  return resolveActiveWorkspace(userId, role, cookieValue, { orgWideScope });
+});
+
+/**
+ * Both workspace contexts the shared header switcher may need, so it can show
+ * the workspace the CURRENT page really uses (lib/workspace-module.ts maps
+ * the path to its module key):
+ *  - `membership`: what Ticket and other membership pages resolve
+ *    (getActiveWorkspace);
+ *  - `orgWide`: for a non-view-all user holding organization-wide scope for
+ *    at least one module key, the every-Department context those module
+ *    pages resolve (getModuleWorkspace), plus exactly which keys it applies
+ *    to. Null otherwise.
+ * One cookie backs both: a non-member selection made on a Project page is
+ * kept for Project pages, while Ticket pages show (and use) the membership
+ * workspace instead of pretending to be in it.
+ */
+export const getHeaderWorkspaces = cache(async (
+  userId: string,
+  role: Role
+): Promise<{ membership: ActiveWorkspaceContext; orgWide: { context: ActiveWorkspaceContext; permissionKeys: string[] } | null }> => {
+  const cookieStore = await cookies();
+  const cookieValue = cookieStore.get(ACTIVE_WORKSPACE_COOKIE)?.value ?? null;
+  const membership = await resolveActiveWorkspace(userId, role, cookieValue);
+  if (canViewAllDepartments(role)) return { membership, orgWide: null };
+  const held = await Promise.all(MODULE_WORKSPACE_PERMISSION_KEYS.map(async (key) => ((await holdsGlobalScope(userId, role, key)) ? key : null)));
+  const permissionKeys = held.filter((k): k is (typeof MODULE_WORKSPACE_PERMISSION_KEYS)[number] => k !== null);
+  if (permissionKeys.length === 0) return { membership, orgWide: null };
+  const context = await resolveActiveWorkspace(userId, role, cookieValue, { orgWideScope: true });
+  return { membership, orgWide: { context, permissionKeys } };
 });

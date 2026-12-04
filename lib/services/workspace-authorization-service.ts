@@ -6,9 +6,9 @@
  *
  * Notation: B = "Department Belongs to" (record.departmentId); W = the
  * record's OWN implementation Workspaces. `perm@D` = the existing
- * department-scoped check (hasEffectiveEntityPermission): a global role /
- * custom-role grant, ADMIN, the existing Director bypass (canViewAllDepartments
- * passes every department check, edit included — preserved), or an active
+ * department-scoped check (hasEffectiveEntityPermission): ADMIN, the
+ * Director view-all rule (viewAllRoleCovers — unchanged), organization-wide
+ * scope (scope key + action key on the GLOBAL role), or an active
  * DepartmentMembership in D whose role grants the permission.
  *
  * Projects                                  Activities (independent)
@@ -22,6 +22,13 @@
  *  impl. sub X   project.edit@X              assign user   activity.edit@W' where user is assignable@W'
  *  delete        project.delete@B            delete        activity.delete@B
  *
+ * `perm@D` never includes a plain global action grant for these keys: a
+ * Department outside the user's memberships needs organization-wide scope
+ * (coversAllDepartments — ADMIN/DIRECTOR, or the scope key + action key).
+ * Activity view additionally honours participation (owner / assigned user,
+ * the same relationship My Activities lists by) for a user who holds
+ * activity.view at all — read only, never edit/delete/workspace authority.
+ *
  * Project rights never confer Activity rights (and vice versa); audience,
  * ownership and participation never confer Workspace management authority.
  * Mutation routes re-read the current associations inside their transaction
@@ -29,7 +36,8 @@
  */
 import type { Prisma, Role } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { hasEffectiveEntityPermission, hasEffectiveProjectPermission } from "@/lib/services/department-scope-service";
+import { hasEffectiveEntityPermission, hasEffectiveModulePermission, hasEffectiveProjectPermission } from "@/lib/services/department-scope-service";
+import { activityLevelParticipantWhere } from "@/lib/services/participation-service";
 import { userHasAssignablePermissionForEntity } from "@/lib/services/assignment-eligibility-service";
 import { canTransferProjectToDepartment } from "@/lib/services/project-workspace-transfer-service";
 
@@ -106,7 +114,22 @@ export interface ActivityRef {
   workspaceIds: string[];
 }
 
-export const canViewActivity = (a: Actor, x: ActivityRef) => permAtAny(a, [x.departmentId, ...x.workspaceIds], "activity.view");
+/**
+ * The Activity's owner or one of its assigned users (participation-service),
+ * provided they hold activity.view at all — globally or through any
+ * membership: the exact gate and relationship of the My Activities page, so
+ * an Activity listed there always opens. Read only.
+ */
+async function isViewingParticipant(a: Actor, activityId: string): Promise<boolean> {
+  const participant = await prisma.projectActivity.findFirst({ where: { AND: [{ id: activityId }, activityLevelParticipantWhere(a.userId)] }, select: { id: true } });
+  if (!participant) return false;
+  return hasEffectiveModulePermission(a.userId, a.role, a.customRoleId ?? null, "activity.view");
+}
+
+export async function canViewActivity(a: Actor, x: ActivityRef): Promise<boolean> {
+  if (await permAtAny(a, [x.departmentId, ...x.workspaceIds], "activity.view")) return true;
+  return isViewingParticipant(a, x.id);
+}
 export const canEditActivity = (a: Actor, x: ActivityRef) => permAtAny(a, [x.departmentId, ...x.workspaceIds], "activity.edit");
 export const canEditActivityCostDrivers = (a: Actor, x: ActivityRef) => permAtAny(a, x.workspaceIds, "activity.edit");
 export const canDeleteActivity = (a: Actor, x: ActivityRef) => permAt(a, x.departmentId, "activity.delete");

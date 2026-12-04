@@ -331,6 +331,13 @@ export interface ProjectDetailExportData {
   facilitiesProjectScore: number | null;
   facilitiesImportanceScoreLabel: string | null;
   facilitiesScoreLabel: string | null;
+  /**
+   * True when `activities` is only the subset this viewer may see (see
+   * lib/services/project-activity-visibility-service.ts) — the Financials
+   * total is then labelled as covering those Activities only, never
+   * presented as the Project's total.
+   */
+  activitiesRestricted?: boolean;
   activities: {
     title: string;
     status: string;
@@ -482,7 +489,7 @@ export async function buildProjectDetailWorkbook(data: ProjectDetailExportData):
     );
   }
   const financialsLastDataRow = 1 + data.activities.length;
-  const totalsRow = financialsSheet.addRow({ title: "TOTAL", estimatedCost: totalEstimated, actualCost: totalActual });
+  const totalsRow = financialsSheet.addRow({ title: data.activitiesRestricted ? "TOTAL (Activities you can view only)" : "TOTAL", estimatedCost: totalEstimated, actualCost: totalActual });
   totalsRow.font = { bold: true };
   setSumTotalCell(financialsSheet, totalsRow.number, "expectedDays", 2, financialsLastDataRow, totalExpectedDays);
   setSumTotalCell(financialsSheet, totalsRow.number, "actualDays", 2, financialsLastDataRow, totalActualDays);
@@ -540,7 +547,7 @@ export async function buildProjectDetailWorkbook(data: ProjectDetailExportData):
   // expectedDays/actualDays columns, not Financials' — each sheet's total
   // is independently verifiable from its own visible rows.
   const activitiesLastDataRow = 1 + data.activities.length;
-  const activitiesTotalsRow = activitiesSheet.addRow({ title: "TOTAL" });
+  const activitiesTotalsRow = activitiesSheet.addRow({ title: data.activitiesRestricted ? "TOTAL (Activities you can view only)" : "TOTAL" });
   activitiesTotalsRow.font = { bold: true };
   setSumTotalCell(activitiesSheet, activitiesTotalsRow.number, "expectedDays", 2, activitiesLastDataRow, totalExpectedDays);
   setSumTotalCell(activitiesSheet, activitiesTotalsRow.number, "actualDays", 2, activitiesLastDataRow, totalActualDays);

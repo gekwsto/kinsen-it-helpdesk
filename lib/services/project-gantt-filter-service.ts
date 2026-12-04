@@ -1,7 +1,6 @@
 import { ActivityStatus, Prisma, Role } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { buildImplementationScopeWhere, resolveWorkspaceScopeDepartments, getAccessibleDepartmentSummaries } from "@/lib/services/department-scope-service";
-import { canViewAllDepartments } from "@/lib/permissions";
+import { buildActivityListWhere, buildImplementationScopeWhere, coversAllDepartments, resolveWorkspaceScopeDepartments, getAccessibleDepartmentSummaries } from "@/lib/services/department-scope-service";
 import { getActivityStatusDisplayConfigsForDepartments } from "@/lib/services/activity-status-config";
 import { listProjectStatusDefinitions } from "@/lib/services/project-status-service";
 import { ACTIVITY_STATUS_KEYS } from "@/components/gantt/status-colors";
@@ -86,7 +85,9 @@ export async function resolveProjectGanttScope(
   requestedDepartmentId: string | undefined,
   activeWorkspace: Pick<ActiveWorkspaceContext, "departmentId" | "isAllSelected">
 ): Promise<ProjectGanttScope> {
-  const viewsAllDepartments = canViewAllDepartments(role);
+  // Every Department for project.view: a view-all role, or organization-wide
+  // Project scope (project.scope.all + project.view on a global role).
+  const viewsAllDepartments = await coversAllDepartments(userId, role, "project.view");
   // Same department list the Department filter offers (project.view).
   const authorizedDepartments = viewsAllDepartments ? null : await getAccessibleDepartmentSummaries(userId, role, "project.view");
   const canSelectAllDepartments = viewsAllDepartments || (authorizedDepartments?.length ?? 0) >= 2;
@@ -111,8 +112,20 @@ export async function resolveProjectGanttScope(
   if ("denied" in scope) return { kind: "denied" };
   if (wantsAll && !viewsAllDepartments && (authorizedDepartments?.length ?? 0) === 0) return { kind: "denied" };
   const scopeDepartments = await resolveWorkspaceScopeDepartments(userId, role, "project.view", effectiveDepartmentId);
-  const activityScopeWhere: Prisma.ProjectActivityWhereInput | undefined =
+  const workspaceActivityWhere: Prisma.ProjectActivityWhereInput | undefined =
     "ids" in scopeDepartments ? { implementationWorkspaces: { some: { departmentId: { in: scopeDepartments.ids } } } } : undefined;
+  // Project visibility is not Activity visibility: Activity bars are also
+  // limited to the Activities the viewer may list themselves
+  // (buildActivityListWhere: their activity.view memberships, organization-
+  // wide Activity scope, or a view-all role, for which it is unrestricted).
+  let activityScopeWhere = workspaceActivityWhere;
+  {
+    const ownActivityScope = await buildActivityListWhere(userId, role, effectiveDepartmentId);
+    const activityVisible: Prisma.ProjectActivityWhereInput | undefined =
+      "denied" in ownActivityScope ? { id: { in: [] } } : Object.keys(ownActivityScope).length === 0 ? undefined : (ownActivityScope as Prisma.ProjectActivityWhereInput);
+    const parts = [workspaceActivityWhere, activityVisible].filter((w): w is Prisma.ProjectActivityWhereInput => !!w);
+    activityScopeWhere = parts.length === 0 ? undefined : parts.length === 1 ? parts[0] : { AND: parts };
+  }
   return {
     kind: "ok",
     scopeWhere: scope,

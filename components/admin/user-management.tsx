@@ -125,6 +125,22 @@ const ROLE_COLORS: Record<Role, string> = {
   USER: "bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300",
 };
 
+/**
+ * Shown under every Global Role picker. A custom global role REPLACES the
+ * base global role's permissions while it is active (hasPermission in
+ * lib/permissions.ts) — it is not added on top. Department Membership roles
+ * are a separate source and are never affected by the global role.
+ */
+function GlobalRoleReplacementHint({ isCustom }: { isCustom: boolean }) {
+  return (
+    <p className="text-xs text-muted-foreground" data-testid="global-role-replacement-hint">
+      {isCustom
+        ? "Custom role: while active, its permissions replace the base global role's permissions entirely — grant every global permission this user needs (for example Ticket access) in the custom role. Department Membership permissions are not affected."
+        : "Built-in role permissions apply. Assigning a custom role replaces them while that role is active; Department Membership permissions are never affected."}
+    </p>
+  );
+}
+
 export function UserManagement({
   users: initialUsers,
   departments,
@@ -763,6 +779,7 @@ export function UserManagement({
                   )}
                 </SelectContent>
               </Select>
+              <GlobalRoleReplacementHint isCustom={!!assignableGlobalRoleOptions.find((o) => o.value === createRoleValue)?.isCustom} />
             </div>
 
             {createMemberships.length === 0 && (
@@ -961,6 +978,7 @@ export function UserManagement({
                         })()}
                       </SelectContent>
                     </Select>
+                    <GlobalRoleReplacementHint isCustom={!!userGlobalRoleOptions(editUser).find((o) => o.value === editRoleValue)?.isCustom} />
                   </div>
 
                   <div className="space-y-1.5">

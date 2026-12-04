@@ -1,7 +1,7 @@
 import { canEditActivity } from "@/lib/services/workspace-authorization-service";
 import { auth } from "@/lib/auth";
-import { buildActivityListWhere } from "@/lib/services/department-scope-service";
-import type { Prisma } from "@prisma/client";
+import { buildTicketListWhere } from "@/lib/services/department-scope-service";
+import { partitionProjectActivities, projectFinancialsForViewer } from "@/lib/services/project-activity-visibility-service";
 import { SkippedIntermediateStage, SkippedFinalStage, intermediateRowStatusLabel } from "@/components/project-requests/skipped-stage";
 import { prisma } from "@/lib/prisma";
 import { hasEffectiveProjectPermission } from "@/lib/services/department-scope-service";
@@ -25,7 +25,6 @@ import { EntityRelatedLinks } from "@/components/related-links/entity-related-li
 import { getRelatedLinksAccess, listRelatedLinksForPage } from "@/lib/services/related-links-service";
 import { ProjectDetailHeader } from "@/components/projects/project-detail-header";
 import { formatEUR } from "@/lib/currency";
-import { computeProjectFinancials } from "@/lib/services/project-financials-service";
 import { getProjectFeedbackEligibility } from "@/lib/services/project-feedback-service";
 import { listProjectStatusDefinitions } from "@/lib/services/project-status-service";
 import { ProjectFeedbackCtaCard } from "@/components/projects/project-feedback-cta-card";
@@ -229,13 +228,31 @@ export default async function ProjectDetailPage({
 
   const activityIds = project.activities.map((a) => a.id);
 
+  const linkedTicketWhere = {
+    OR: [
+      { projectId: id },
+      ...(activityIds.length > 0 ? [{ activityId: { in: activityIds } }] : []),
+    ],
+  };
+  // Ticket isolation: Project (or Activity) visibility never grants Ticket
+  // visibility. Only Tickets this viewer could open themselves are listed —
+  // the Ticket list rule (buildTicketListWhere) plus the requester /
+  // assigned-agent relationship canViewTicket also honours.
+  const ticketScope = await buildTicketListWhere(session.user.id, session.user.role);
+  // An unrestricted scope (`{}`, view-all roles) must not go inside the OR —
+  // Prisma ignores an empty `{}` there rather than treating it as "all".
+  const ticketVisibleWhere =
+    !("denied" in ticketScope) && Object.keys(ticketScope).length === 0
+      ? {}
+      : {
+          OR: [
+            ...("denied" in ticketScope ? [] : [ticketScope]),
+            { requesterId: session.user.id },
+            { assignedAgentId: session.user.id },
+          ],
+        };
   const relatedTickets = await prisma.ticket.findMany({
-    where: {
-      OR: [
-        { projectId: id },
-        ...(activityIds.length > 0 ? [{ activityId: { in: activityIds } }] : []),
-      ],
-    },
+    where: { AND: [linkedTicketWhere, ticketVisibleWhere] },
     orderBy: { createdAt: "desc" },
     take: 10,
     include: {
@@ -247,7 +264,9 @@ export default async function ProjectDetailPage({
   const activityStatusDisplayConfigs = await getActivityStatusDisplayConfigsForDepartments(
     project.activities.map((a) => a.departmentId).filter((d): d is string => !!d)
   );
-  const progressIsCalculated = relatedTickets.length > 0;
+  // Whether progress is ticket-driven is a Project fact, computed from every
+  // linked Ticket (existence only), exactly as before the visibility filter.
+  const progressIsCalculated = (await prisma.ticket.count({ where: linkedTicketWhere })) > 0;
 
   // The SAME single authoritative aggregation every other reader of these
   // totals uses (GET/PATCH /api/projects/[id], the edit page) — Project
@@ -258,7 +277,13 @@ export default async function ProjectDetailPage({
   // manual Project (naturally €0, since a manual Activity never has
   // taskSubTypeCost set) — only ever RENDERED inside the projectRequest-gated
   // card below.
-  const { estimatedCost: projectEstimatedCost, actualCost: projectActualCost } = computeProjectFinancials(project.activities);
+  // Activity-derived aggregates follow the Activity visibility rule
+  // (lib/services/project-activity-visibility-service.ts): the Project-wide
+  // rollup is shown only to a viewer who can see EVERY Activity of this
+  // Project, and withheld otherwise; the Activity list below shows only the
+  // Activities this viewer may see.
+  const activityVisibility = await partitionProjectActivities(session.user.id, session.user.role, project.id, project.activities);
+  const { estimatedCost: projectEstimatedCost, actualCost: projectActualCost, financialsRestricted } = projectFinancialsForViewer(project.activities, activityVisibility.complete);
 
   // Project Feedback eligibility — the SAME authoritative check POST
   // /api/projects/[id]/feedback independently re-verifies at submit time
@@ -276,15 +301,9 @@ export default async function ProjectDetailPage({
   // below never needs to ship/re-implement the department-scoped status
   // resolution logic — same values the old server-rendered row used.
   // Multi-Workspace: Project visibility never grants Activity visibility —
-  // only Activities this viewer may view (activity.view in their business
-  // Department or any of their own implementation Workspaces) are LISTED.
-  // Project-level totals above stay computed over ALL Activities (Project
-  // information, no per-Activity detail).
-  const activityScope = await buildActivityListWhere(session.user.id, session.user.role);
-  const viewableActivityIds = "denied" in activityScope
-    ? new Set<string>()
-    : new Set((await prisma.projectActivity.findMany({ where: { AND: [{ projectId: project.id }, activityScope as Prisma.ProjectActivityWhereInput] }, select: { id: true } })).map((a) => a.id));
-  const visibleActivities = project.activities.filter((a) => viewableActivityIds.has(a.id));
+  // only Activities this viewer may view are LISTED (same partition as the
+  // financial rollup above).
+  const visibleActivities = activityVisibility.visible;
   const activityRows = visibleActivities.map((activity) => {
     const statusDisplay = resolveActivityStatusDisplay(activityStatusDisplayConfigs, activity.departmentId, activity.status);
     return {
@@ -1011,11 +1030,11 @@ export default async function ProjectDetailPage({
                       )}
                       <div>
                         <p className="text-xs text-muted-foreground mb-1">Estimated Cost</p>
-                        <p className="font-medium">{formatEUR(Number(projectEstimatedCost))}</p>
+                        <p className="font-medium">{financialsRestricted ? <span className="text-muted-foreground font-normal" title="Includes Activities you can&apos;t view">Restricted</span> : formatEUR(Number(projectEstimatedCost))}</p>
                       </div>
                       <div>
                         <p className="text-xs text-muted-foreground mb-1">Actual Cost</p>
-                        <p className="font-medium">{formatEUR(Number(projectActualCost))}</p>
+                        <p className="font-medium">{financialsRestricted ? <span className="text-muted-foreground font-normal" title="Includes Activities you can&apos;t view">Restricted</span> : formatEUR(Number(projectActualCost))}</p>
                       </div>
                       <div>
                         <p className="text-xs text-muted-foreground mb-1">External</p>

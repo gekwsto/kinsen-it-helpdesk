@@ -1,6 +1,7 @@
 "use client";
 
 import { matchesSearch, orderSelectedFirst } from "@/lib/selection-order";
+import { GLOBAL_ONLY_PERMISSION_KEYS, isGlobalScopePermissionKey } from "@/lib/global-scope-permissions";
 import { useState, useEffect, useCallback } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -53,11 +54,10 @@ const MODULE_LABELS: Record<string, string> = {
   projectRequests: "Project Requests",
 };
 
-// Global-role-only permissions — the permission-grant route also rejects
-// these server-side for DEPARTMENT/BOTH-scope roles (defense in depth, not
-// just a UI hint); department-scoped roles can never reach system
-// administration this way.
-const GLOBAL_ONLY_PERMISSION_KEYS = new Set(["admin.access", "user.manage", "role.manage", "taskType.manage", "projectFeedback.view", "projectRequestType.manage", "projectExpenseType.manage", "projectParent.manage", "projectStatus.manage", "activity.dependency.manage"]);
+// Global-role-only permissions (GLOBAL_ONLY_PERMISSION_KEYS, shared with the
+// permission-grant route, which rejects them server-side for
+// DEPARTMENT/BOTH-scope roles): system administration and the
+// organization-wide scope keys.
 
 export default function RolesAdminPage() {
   const [loading, setLoading] = useState(true);
@@ -529,6 +529,21 @@ export default function RolesAdminPage() {
                   </CardContent>
                 </Card>
               )}
+              {!selectedRole.isBuiltIn && selectedRole.scope !== "DEPARTMENT" && (
+                <p className="text-xs text-muted-foreground" data-testid="custom-global-role-replacement-note">
+                  Assigned as a user&apos;s Global Role, this custom role <strong>replaces</strong> their built-in role&apos;s
+                  permissions while it is active — include every global permission they need (for example Ticket access).
+                  Department Membership permissions are separate and unaffected. Organization-wide scope keys
+                  (&quot;Scope · All Departments&quot;) only extend this role&apos;s own Project/Activity permissions to every Department.
+                </p>
+              )}
+              {selectedRole.scope !== "DEPARTMENT" && selectedRole.key !== "ADMIN" && selectedRole.key !== "DIRECTOR" && (
+                <p className="text-xs text-muted-foreground" data-testid="global-action-scope-note">
+                  On their own, Project, Activity and Project Request approval permissions granted here never open
+                  records outside the user&apos;s Department Memberships, ownership, Audience or assignment. To use them in
+                  every Department, also grant the matching &quot;Scope · All Departments&quot; key.
+                </p>
+              )}
               <Input
                 placeholder="Search permissions by key or description…"
                 aria-label="Search permissions"
@@ -596,6 +611,11 @@ export default function RolesAdminPage() {
                                 <div className="min-w-0">
                                   <p className="text-sm font-medium">
                                     {perm.key}
+                                    {isGlobalScopePermissionKey(perm.key) && (
+                                      <span className="ml-1.5 text-[10px] font-medium bg-sky-100 dark:bg-sky-900/30 text-sky-700 dark:text-sky-400 px-1.5 py-0.5 rounded-full align-middle">
+                                        Scope · All Departments
+                                      </span>
+                                    )}
                                     {perm.key.endsWith(".assignable") && (
                                       <span className="ml-1.5 text-[10px] font-medium bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 px-1.5 py-0.5 rounded-full align-middle">
                                         Assignable
@@ -606,7 +626,11 @@ export default function RolesAdminPage() {
                                     <p className="text-xs text-muted-foreground">{perm.description}</p>
                                   )}
                                   {restricted && (
-                                    <p className="text-xs text-amber-700 dark:text-amber-400">System administration — Administrator only.</p>
+                                    <p className="text-xs text-amber-700 dark:text-amber-400">
+                                      {isGlobalScopePermissionKey(perm.key)
+                                        ? "Organization-wide scope — global roles only."
+                                        : "System administration — Administrator only."}
+                                    </p>
                                   )}
                                 </div>
                               </label>

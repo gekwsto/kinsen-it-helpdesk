@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { getActiveWorkspace } from "@/lib/services/workspace-service";
+import { getModuleWorkspace } from "@/lib/services/workspace-service";
 import { getNavVisibilityFlags } from "@/lib/services/department-scope-service";
 import { buildProjectListQuery, type ProjectListFilterParams } from "@/lib/services/project-query-service";
 import { getProjectTerminalConfigsForDepartments, resolveProjectTerminal } from "@/lib/status-terminal";
@@ -10,6 +10,7 @@ import { buildProjectsListWorkbook, type ProjectExportRow } from "@/lib/services
 import { getFacilitiesServicesDepartmentId } from "@/lib/services/project-facilities-service";
 import { getFacilitiesImportanceGroupCounts, computeFacilitiesScorePercent } from "@/lib/services/project-scoring-service";
 import { formatScorePercent, getImportanceScoreFraction } from "@/lib/project-scoring-shared";
+import { getViewableActivityWhere } from "@/lib/services/project-activity-visibility-service";
 
 /**
  * "Export to Excel" for the All Projects list — intentionally re-reads the
@@ -61,7 +62,7 @@ export async function GET(request: NextRequest) {
 
   // Same gate and scope as the page: the header's active department only
   // matters for "no department access at all", never for scoping.
-  const activeWorkspace = await getActiveWorkspace(session.user.id, session.user.role);
+  const activeWorkspace = await getModuleWorkspace(session.user.id, session.user.role, "project.view");
   if (!activeWorkspace.departmentId && !activeWorkspace.isAllSelected && activeWorkspace.departments.length === 0) {
     return NextResponse.json({ error: "No accessible department" }, { status: 403 });
   }
@@ -73,6 +74,8 @@ export async function GET(request: NextRequest) {
   }
   const { where, orderBy } = query;
 
+  // Activity counts include only Activities this viewer may see (project-activity-visibility-service).
+  const viewableActivityWhere = await getViewableActivityWhere(session.user.id, session.user.role);
   const projects = await prisma.project.findMany({
     where,
     orderBy,
@@ -83,7 +86,7 @@ export async function GET(request: NextRequest) {
       department: { select: { id: true, name: true } },
       implementationWorkspaces: { select: { departmentId: true, department: { select: { name: true } } }, orderBy: { department: { name: "asc" } } },
       members: { select: { id: true, name: true } },
-      _count: { select: { activities: true } },
+      _count: { select: { activities: { where: viewableActivityWhere } } },
     },
   });
 

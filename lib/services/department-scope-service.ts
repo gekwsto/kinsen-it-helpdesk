@@ -5,6 +5,8 @@ import { getUserDepartmentMemberships, getMembership } from "@/lib/services/depa
 import { getDefaultLegacyDepartmentId, listDepartments, toDepartmentSummary } from "@/lib/services/department-service";
 import { getUserSubDepartmentIds, getSubDepartmentMembership } from "@/lib/services/sub-department-membership-service";
 import { resolveActiveWorkspace } from "@/lib/services/workspace-service";
+import { holdsGlobalScope } from "@/lib/services/global-scope-service";
+import { scopeAllKeyFor } from "@/lib/global-scope-permissions";
 import { hasDepartmentPermission, hasPermission, canViewAllDepartments } from "@/lib/permissions";
 import { canViewFullOrganizationTree } from "@/lib/services/organization-scope-service";
 import { buildProjectAudienceWhere } from "@/lib/services/project-audience-service";
@@ -142,9 +144,10 @@ export const getAccessibleDepartmentSummaries = cache(async (
   role: Role,
   permissionKey: string
 ): Promise<DepartmentSummary[]> => {
-  // Every department only where the view-all role really holds the key
-  // (read keys, or an actual grant) — see viewAllRoleCovers.
-  if (await viewAllRoleCovers(userId, role, permissionKey)) {
+  // Every department where the key applies organization-wide: a view-all
+  // role (read keys, or an actual grant) or a global scope key — see
+  // coversAllDepartments.
+  if (await coversAllDepartments(userId, role, permissionKey)) {
     return (await listDepartments()).map(toDepartmentSummary);
   }
   const memberships = await getUserDepartmentMemberships(userId);
@@ -770,7 +773,7 @@ async function buildEntityListWhere(
   permissionKey: string,
   requestedDepartmentId?: string | null
 ): Promise<Record<string, unknown> | ScopeDenial> {
-  if (canViewAllDepartments(role)) {
+  if (canViewAllDepartments(role) || (await holdsGlobalScope(userId, role, permissionKey))) {
     return requestedDepartmentId ? { departmentId: requestedDepartmentId } : {};
   }
 
@@ -840,7 +843,10 @@ export function buildCreatedByMeWhere(userId: string, requestedDepartmentId?: st
  */
 export async function buildProjectListWhere(userId: string, role: Role, requestedDepartmentId?: string | null) {
   const scoped = await buildWorkspaceAwareListWhere(userId, role, "project.view", requestedDepartmentId);
-  if (canViewAllDepartments(role) || requestedDepartmentId || "denied" in scoped) return scoped;
+  // An unrestricted scope (`{}` — a view-all role or project.scope.all) is
+  // returned as-is: it already covers every Project, and an empty `{}` inside
+  // a Prisma OR would be ignored rather than mean "everything".
+  if (requestedDepartmentId || "denied" in scoped || Object.keys(scoped).length === 0) return scoped;
   // Owners of a Request-origin Project (the canonical Project.owners
   // relation, co-owners included) — the SAME rule hasProjectViewAccess
   // already applies at record level, so the list never hides a Project its
@@ -857,14 +863,16 @@ export async function buildActivityListWhere(userId: string, role: Role, request
 // record.departmentId) and one or more IMPLEMENTATION Workspaces
 // (implementationWorkspaces). "Workspace" everywhere means implementation.
 
-/** The Departments a user may scope to with `permissionKey`: every Department (view-all roles), the requested one, or their accessible set. */
+/** The Departments a user may scope to with `permissionKey`: every Department (view-all roles, or a global scope key covering it — holdsGlobalScope), the requested one, or their accessible set. */
 export async function resolveWorkspaceScopeDepartments(
   userId: string,
   role: Role,
   permissionKey: string,
   requestedDepartmentId?: string | null
 ): Promise<{ all: true } | { ids: string[] } | ScopeDenial> {
-  if (canViewAllDepartments(role)) return requestedDepartmentId ? { ids: [requestedDepartmentId] } : { all: true };
+  if (canViewAllDepartments(role) || (await holdsGlobalScope(userId, role, permissionKey))) {
+    return requestedDepartmentId ? { ids: [requestedDepartmentId] } : { all: true };
+  }
   const accessible = await getDepartmentIdsWithPermission(userId, permissionKey);
   if (requestedDepartmentId) return accessible.includes(requestedDepartmentId) ? { ids: [requestedDepartmentId] } : { denied: "invalid_department" };
   return { ids: accessible };
@@ -937,9 +945,10 @@ export async function canActOnEntity(
   if (isOwner) return true;
   // Global Department visibility is SCOPE, not action permission: the
   // view-all shortcut covers read keys, and any other key only when the
-  // role is actually granted it (viewAllRoleCovers). Otherwise a view-all
-  // user falls through to their real membership in the entity's department.
-  if (await viewAllRoleCovers(userId, role, permissionKey)) return true;
+  // role is actually granted it; a global scope key lifts only action keys
+  // the same global role holds (coversAllDepartments). Otherwise the user
+  // falls through to their real membership in the entity's department.
+  if (await coversAllDepartments(userId, role, permissionKey)) return true;
 
   const effectiveDeptId = entityDepartmentId ?? (await getDefaultLegacyDepartmentId());
   if (!effectiveDeptId) return false;
@@ -948,6 +957,22 @@ export async function canActOnEntity(
   if (!membership) return false;
 
   return hasDepartmentPermission(membership.role, permissionKey, membership.customRoleId);
+}
+
+/**
+ * Whether a plain GLOBAL grant of `permissionKey` (hasPermission on the
+ * user's own role / global CustomRole) authorizes it on a record in ANY
+ * Department. False for every key an organization-wide scope key covers
+ * (lib/global-scope-permissions.ts: Project, Activity, Resource Planning
+ * and Project Request approval keys): for those, cross-Department record
+ * access requires coversAllDepartments — a view-all role (ADMIN/DIRECTOR,
+ * unchanged) or the scope key together with the action key — exactly the
+ * rule every list already applies. Same rule for built-in and custom roles.
+ * Every other key (Tickets, configuration, eligibility…) keeps the
+ * pre-existing union below unchanged.
+ */
+export function plainGlobalGrantCoversEveryDepartment(permissionKey: string): boolean {
+  return scopeAllKeyFor(permissionKey) === null;
 }
 
 /**
@@ -977,6 +1002,13 @@ export async function hasEffectiveEntityPermission(
   entityDepartmentId: string | null,
   permissionKey: string
 ): Promise<boolean> {
+  // Scope-covered keys (Projects, Activities, Project Request approval):
+  // canActOnEntity alone — organization-wide via coversAllDepartments,
+  // otherwise the user's real membership in the entity's Department. A
+  // plain global action grant no longer stands in for either.
+  if (!plainGlobalGrantCoversEveryDepartment(permissionKey)) {
+    return canActOnEntity(userId, role, entityDepartmentId, permissionKey);
+  }
   const [global, departmental] = await Promise.all([
     hasPermission(role, permissionKey, customRoleId),
     canActOnEntity(userId, role, entityDepartmentId, permissionKey),
@@ -1011,7 +1043,10 @@ export async function hasEffectiveProjectPermission(
   permissionKey: string
 ): Promise<boolean> {
   if (recordDepartmentId) return hasEffectiveEntityPermission(userId, role, customRoleId, recordDepartmentId, permissionKey);
-  if (await viewAllRoleCovers(userId, role, permissionKey, customRoleId)) return true;
+  if (await coversAllDepartments(userId, role, permissionKey, customRoleId)) return true;
+  // A record with no Department is outside every Department: for a
+  // scope-covered key only organization-wide authority (above) reaches it.
+  if (!plainGlobalGrantCoversEveryDepartment(permissionKey)) return false;
   return hasPermission(role, permissionKey, customRoleId);
 }
 
@@ -1048,6 +1083,28 @@ export async function viewAllRoleCovers(
 }
 
 /**
+ * Whether `permissionKey` applies to the user in EVERY Department without a
+ * DepartmentMembership. The one organization-wide rule every list, picker,
+ * create and record-level check in this file goes through:
+ *  - a canViewAllDepartments role, exactly as before (viewAllRoleCovers);
+ *  - any other user whose GLOBAL role holds both the covering scope key and
+ *    `permissionKey` itself (holdsGlobalScope — e.g. a custom "Global
+ *    Project Manager" with project.scope.all + project.edit).
+ * Scope never grants an action the role lacks, and DepartmentMembership
+ * roles are never consulted, so a department-scoped assignment can't widen
+ * anything here.
+ */
+export async function coversAllDepartments(
+  userId: string,
+  role: Role,
+  permissionKey: string,
+  customRoleId?: string | null
+): Promise<boolean> {
+  if (await viewAllRoleCovers(userId, role, permissionKey, customRoleId)) return true;
+  return holdsGlobalScope(userId, role, permissionKey, customRoleId);
+}
+
+/**
  * Resolves the single department a new Ticket/Project/Activity should be
  * created in. An explicit requestedDepartmentId is validated against real
  * membership + the given permission key (ADMIN bypasses). Omitted -> falls
@@ -1064,7 +1121,7 @@ export async function resolveDepartmentForCreate(
   let resolvedDepartmentId: string;
 
   if (requestedDepartmentId) {
-    if (!(await viewAllRoleCovers(userId, role, permissionKey))) {
+    if (!(await coversAllDepartments(userId, role, permissionKey))) {
       const membership = await getMembership(userId, requestedDepartmentId);
       if (!membership) return { denied: "invalid_department" };
       const allowed = await hasDepartmentPermission(membership.role, permissionKey, membership.customRoleId);
@@ -1073,16 +1130,20 @@ export async function resolveDepartmentForCreate(
     resolvedDepartmentId = requestedDepartmentId;
   } else {
     if (canViewAllDepartments(role)) return { denied: "workspace_required" };
+    // Organization-wide scope users must name the Department, same as a
+    // view-all role, unless their own membership workspace already allows it.
+    const orgWide = await holdsGlobalScope(userId, role, permissionKey);
 
     const workspace = await resolveActiveWorkspace(userId, role);
     if (!workspace.departmentId) {
+      if (orgWide) return { denied: "workspace_required" };
       return { denied: workspace.departments.length === 0 ? "pending_setup" : "workspace_required" };
     }
 
     const membership = await getMembership(userId, workspace.departmentId);
-    if (!membership) return { denied: "pending_setup" };
+    if (!membership) return { denied: orgWide ? "workspace_required" : "pending_setup" };
     const allowed = await hasDepartmentPermission(membership.role, permissionKey, membership.customRoleId);
-    if (!allowed) return { denied: "invalid_department" };
+    if (!allowed) return { denied: orgWide ? "workspace_required" : "invalid_department" };
     resolvedDepartmentId = workspace.departmentId;
   }
 

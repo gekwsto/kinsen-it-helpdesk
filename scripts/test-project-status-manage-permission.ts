@@ -65,7 +65,15 @@ async function main() {
     check("A1. projectStatus.manage exists: label 'Manage Project Statuses', group projects", perm?.description === "Manage Project Statuses" && perm?.module === "projects", perm);
     check("A2. default assignment: ADMIN only", JSON.stringify(perm?.roles.map((r) => r.roleKey).sort()) === JSON.stringify(["ADMIN"]), perm?.roles.map((r) => r.roleKey));
     const fs = await import("fs");
-    check("A3. listed as GLOBAL-only in both the Roles page and the Roles API", ["app/(main)/admin/roles/page.tsx", "app/api/admin/roles/[id]/permissions/[permId]/route.ts"].every((f) => /GLOBAL_ONLY_PERMISSION_KEYS = new Set\(\[[^\]]*"projectStatus\.manage"/.test(fs.readFileSync(f, "utf8"))));
+    // The set is shared (lib/global-scope-permissions.ts): it must contain the
+    // key, and both the Roles page and the Roles API must use that shared set.
+    const { GLOBAL_ONLY_PERMISSION_KEYS } = await import("@/lib/global-scope-permissions");
+    check("A3. listed as GLOBAL-only in both the Roles page and the Roles API",
+      GLOBAL_ONLY_PERMISSION_KEYS.has("projectStatus.manage") &&
+        ["app/(main)/admin/roles/page.tsx", "app/api/admin/roles/[id]/permissions/[permId]/route.ts"].every((f) => {
+          const src = fs.readFileSync(f, "utf8");
+          return /import \{[^}]*\bGLOBAL_ONLY_PERMISSION_KEYS\b[^}]*\} from "@\/lib\/global-scope-permissions"/.test(src) && /GLOBAL_ONLY_PERMISSION_KEYS\.has\(perm\.key\)/.test(src);
+        }));
 
     const admin = await mkUser("admin", { role: Role.ADMIN });
     const globalRole = await prisma.customRole.create({ data: { key: `PSM_GLOBAL_${RUN}`, name: `PSM Global ${RUN}`, isBuiltIn: false, scope: RoleScope.GLOBAL, isActive: true } });

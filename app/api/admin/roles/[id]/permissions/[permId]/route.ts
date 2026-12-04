@@ -2,13 +2,14 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireAuth, canManageRoleScope } from "@/lib/permissions";
 import { CRITICAL_ADMIN_PERMISSION_KEYS, wouldOrphanCriticalPermission } from "@/lib/services/role-safety-service";
+import { GLOBAL_ONLY_PERMISSION_KEYS } from "@/lib/global-scope-permissions";
 
 type RouteParams = { params: Promise<{ id: string; permId: string }> };
 
 // Department-scoped roles (DEPARTMENT or the shared BOTH scope) can never
-// reach system administration this way — Administrator stays the only path
-// to these, enforced here (not just hidden/disabled in the UI).
-const GLOBAL_ONLY_PERMISSION_KEYS = new Set(["admin.access", "user.manage", "role.manage", "taskType.manage", "projectFeedback.view", "projectRequestType.manage", "projectExpenseType.manage", "projectParent.manage", "projectStatus.manage", "activity.dependency.manage"]);
+// reach system administration or organization-wide scope this way
+// (GLOBAL_ONLY_PERMISSION_KEYS, shared with the Roles admin page), enforced
+// here (not just hidden/disabled in the UI).
 
 // POST — assign permission to role
 export async function POST(_req: NextRequest, { params }: RouteParams) {
@@ -27,7 +28,7 @@ export async function POST(_req: NextRequest, { params }: RouteParams) {
 
     if (role.scope !== "GLOBAL" && GLOBAL_ONLY_PERMISSION_KEYS.has(perm.key)) {
       return NextResponse.json(
-        { error: "Department-scoped roles cannot be granted system administration permissions.", code: "invalid_permission_scope" },
+        { error: "Department-scoped roles cannot be granted system administration or organization-wide scope permissions.", code: "invalid_permission_scope" },
         { status: 400 }
       );
     }

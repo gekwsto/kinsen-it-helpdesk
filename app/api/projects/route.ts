@@ -19,6 +19,7 @@ import {
   facilitiesResolutionErrorMessage,
   type ResolvedFacilitiesWrite,
 } from "@/lib/services/project-facilities-service";
+import { getViewableActivityWhere } from "@/lib/services/project-activity-visibility-service";
 
 // The DB integrity trigger (project_status_definition_sync) rejected a
 // status write — only reachable on a race with a concurrent status remap /
@@ -63,6 +64,8 @@ export async function GET(req: NextRequest) {
 
     const where: any = { AND: andConditions };
 
+    // Activity counts include only Activities this viewer may see (project-activity-visibility-service).
+    const viewableActivityWhere = await getViewableActivityWhere(session.user.id, session.user.role);
     const [projects, total] = await Promise.all([
       prisma.project.findMany({
         where,
@@ -77,7 +80,7 @@ export async function GET(req: NextRequest) {
           implementationWorkspaces: { select: { departmentId: true, department: { select: { id: true, name: true, isActive: true, company: { select: { name: true } } } } } },
           businessUnit: { select: { id: true, name: true } },
           members: { select: { id: true, name: true, image: true } },
-          _count: { select: { activities: true } },
+          _count: { select: { activities: { where: viewableActivityWhere } } },
         },
       }),
       prisma.project.count({ where }),

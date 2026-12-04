@@ -1,7 +1,7 @@
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { hasEffectiveModulePermission } from "@/lib/services/department-scope-service";
-import { getActiveWorkspace } from "@/lib/services/workspace-service";
+import { getModuleWorkspace } from "@/lib/services/workspace-service";
 import { NoWorkspaceState, ChooseWorkspaceState } from "@/components/workspace/workspace-gate";
 import { redirect } from "next/navigation";
 import Link from "next/link";
@@ -94,7 +94,7 @@ export default async function ProjectGanttPage({
   // switching workspace is exclusively done via the selector/gate. Scope
   // rules (incl. the guarded "all" value) live in
   // lib/services/project-gantt-filter-service.ts.
-  const activeWorkspace = await getActiveWorkspace(session.user.id, session.user.role);
+  const activeWorkspace = await getModuleWorkspace(session.user.id, session.user.role, "project.view");
   const scope = await resolveProjectGanttScope(session.user.id, session.user.role, params.departmentId, activeWorkspace);
 
   if (scope.kind === "gate") {

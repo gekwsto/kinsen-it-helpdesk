@@ -2,7 +2,7 @@ import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { redirect } from "next/navigation";
 import { getAccessibleDepartmentSummaries, getNavVisibilityFlags, hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
-import { getActiveWorkspace } from "@/lib/services/workspace-service";
+import { getModuleWorkspace } from "@/lib/services/workspace-service";
 import { getFacilitiesServicesDepartmentId } from "@/lib/services/project-facilities-service";
 import { Button } from "@/components/ui/button";
 import { ProjectForm } from "@/components/projects/project-form";
@@ -141,7 +141,7 @@ export default async function NewProjectPage({
   // API would reject.
   const [departments, activeWorkspace, facilitiesServicesDepartmentId] = await Promise.all([
     getAccessibleDepartmentSummaries(session.user.id, session.user.role, "project.create"),
-    getActiveWorkspace(session.user.id, session.user.role),
+    getModuleWorkspace(session.user.id, session.user.role, "project.create"),
     getFacilitiesServicesDepartmentId(),
   ]);
 

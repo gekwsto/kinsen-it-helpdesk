@@ -9,7 +9,7 @@ import {
   departmentDenialMessage,
   departmentDenialStatus,
 } from "@/lib/services/department-scope-service";
-import { getActiveWorkspace } from "@/lib/services/workspace-service";
+import { getModuleWorkspace } from "@/lib/services/workspace-service";
 import { userHasAssignablePermissionForEntity } from "@/lib/services/assignment-eligibility-service";
 import { validateSubDepartmentInDepartment } from "@/lib/services/sub-department-service";
 import { createActivitySchema, requestOriginActivityMissingFields } from "@/lib/validations";
@@ -154,7 +154,7 @@ export async function POST(req: NextRequest) {
     // Still nothing explicit — fall back to the caller's active workspace
     // (Phase 2B) before resolveDepartmentForCreate's own fallback.
     if (!effectiveRequestedDepartmentId) {
-      const activeWorkspace = await getActiveWorkspace(session.user.id, session.user.role);
+      const activeWorkspace = await getModuleWorkspace(session.user.id, session.user.role, "activity.create");
       effectiveRequestedDepartmentId = activeWorkspace.departmentId ?? undefined;
     }
 

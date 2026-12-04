@@ -1,6 +1,7 @@
 import { auth } from "@/lib/auth";
 import { redirect } from "next/navigation";
-import { hasPermission } from "@/lib/permissions";
+import { prisma } from "@/lib/prisma";
+import { activityAccess } from "@/lib/services/workspace-authorization-service";
 import { ActivityDetailClient } from "./activity-detail-client";
 
 export default async function ActivityDetailPage({
@@ -15,6 +16,11 @@ export default async function ActivityDetailPage({
   // GLOBAL-only permission (no departmentId on a dependency — see
   // ActivityDependency in prisma/schema.prisma) — delegable to a custom
   // role now, not hardcoded to Role.ADMIN; see app/api/dependencies/route.ts.
-  const canManageDependencies = await hasPermission(session.user.role, "activity.dependency.manage", session.user.customRoleId);
+  // Scoped to THIS Activity (its Department / Workspaces, or organization-wide
+  // Activity scope) — the same rule POST/DELETE /api/dependencies enforce.
+  const activity = await prisma.projectActivity.findUnique({ where: { id }, select: { id: true, departmentId: true } });
+  const canManageDependencies = activity
+    ? await activityAccess({ userId: session.user.id, role: session.user.role, customRoleId: session.user.customRoleId }, activity, "activity.dependency.manage")
+    : false;
   return <ActivityDetailClient id={id} canManageDependencies={canManageDependencies} />;
 }

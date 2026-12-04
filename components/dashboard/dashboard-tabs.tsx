@@ -8,6 +8,8 @@ export type DashboardTab = "tickets" | "projects";
 
 interface DashboardTabsProps {
   active: DashboardTab;
+  /** False when the user has no Ticket workspace (organization-wide Project scope only) — the Tickets tab is not offered at all. */
+  showTickets?: boolean;
 }
 
 /**
@@ -21,7 +23,7 @@ interface DashboardTabsProps {
  * ViewToggle's own "keep URLs clean" rule — so today's bare /dashboard
  * link (bookmarks, nav sidebar) keeps behaving exactly as before.
  */
-export function DashboardTabs({ active }: DashboardTabsProps) {
+export function DashboardTabs({ active, showTickets = true }: DashboardTabsProps) {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -36,21 +38,23 @@ export function DashboardTabs({ active }: DashboardTabsProps) {
 
   return (
     <div className="inline-flex items-center rounded-lg bg-muted p-1" role="group" aria-label="Dashboard">
-      <Button
-        type="button"
-        size="sm"
-        variant="ghost"
-        className={
-          active === "tickets"
-            ? "h-8 px-3 gap-1.5 bg-background shadow-sm hover:bg-background"
-            : "h-8 px-3 gap-1.5 text-muted-foreground hover:text-foreground hover:bg-transparent"
-        }
-        onClick={() => setTab("tickets")}
-        aria-pressed={active === "tickets"}
-      >
-        <Ticket className="h-3.5 w-3.5" />
-        Tickets
-      </Button>
+      {showTickets && (
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          className={
+            active === "tickets"
+              ? "h-8 px-3 gap-1.5 bg-background shadow-sm hover:bg-background"
+              : "h-8 px-3 gap-1.5 text-muted-foreground hover:text-foreground hover:bg-transparent"
+          }
+          onClick={() => setTab("tickets")}
+          aria-pressed={active === "tickets"}
+        >
+          <Ticket className="h-3.5 w-3.5" />
+          Tickets
+        </Button>
+      )}
       <Button
         type="button"
         size="sm"

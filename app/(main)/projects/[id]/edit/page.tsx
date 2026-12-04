@@ -145,6 +145,9 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
   // Activities, displayed readonly, and never sent back on PATCH.
   const [estimatedCost, setEstimatedCost] = useState("");
   const [actualCost, setActualCost] = useState("");
+  // True when the rollup was withheld because this viewer can't see every
+  // Activity of the Project (see project-activity-visibility-service).
+  const [financialsRestricted, setFinancialsRestricted] = useState(false);
   const [external, setExternal] = useState(false);
   const [expenseTypes, setExpenseTypes] = useState<ExpenseTypeOption[]>([]);
 
@@ -276,6 +279,7 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
             // totals from this Project's Activities, display-only.
             setEstimatedCost(p.estimatedCost !== null && p.estimatedCost !== undefined ? String(p.estimatedCost) : "0");
             setActualCost(p.actualCost !== null && p.actualCost !== undefined ? String(p.actualCost) : "0");
+            setFinancialsRestricted(p.financialsRestricted === true);
             setExternal(p.external ?? false);
             fetch("/api/project-expense-types")
               .then((r) => (r.ok ? r.json() : []))
@@ -1040,10 +1044,14 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
                         aria-readonly="true"
                         tabIndex={-1}
                         className="pl-7 cursor-default bg-muted/40"
-                        value={Number(estimatedCost || 0).toFixed(2)}
+                        value={financialsRestricted ? "Restricted" : Number(estimatedCost || 0).toFixed(2)}
                       />
                     </div>
-                    <p className="text-xs text-muted-foreground">Calculated automatically from this Project's Activities.</p>
+                    <p className="text-xs text-muted-foreground">
+                      {financialsRestricted
+                        ? "Includes Activities you can't view, so the total isn't shown."
+                        : "Calculated automatically from this Project's Activities."}
+                    </p>
                   </div>
                   <div className="space-y-2">
                     <Label htmlFor="actualCost">Actual Cost (EUR)</Label>
@@ -1057,7 +1065,7 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
                         aria-readonly="true"
                         tabIndex={-1}
                         className="pl-7 cursor-default bg-muted/40"
-                        value={Number(actualCost || 0).toFixed(2)}
+                        value={financialsRestricted ? "Restricted" : Number(actualCost || 0).toFixed(2)}
                       />
                     </div>
                     <p className="text-xs text-muted-foreground">Calculated automatically from completed Activities.</p>

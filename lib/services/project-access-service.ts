@@ -30,7 +30,7 @@
  * be exactly the kind of "page-specific permission bypass hack" this
  * feature's own spec forbids, just smuggled into a shared function
  * instead of a page. This wraps it instead: the existing Department-scoped
- * check always runs first (global grant OR the Project's own Department
+ * check always runs first (organization-wide scope OR the Project's own Department
  * grant — completely unchanged, still the ONLY path to project.edit/
  * project.delete for ANY Project).
  *

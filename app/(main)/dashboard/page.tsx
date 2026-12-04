@@ -1,7 +1,9 @@
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { buildTicketListWhere, hasAnyFullTicketView } from "@/lib/services/department-scope-service";
-import { getActiveWorkspace } from "@/lib/services/workspace-service";
+import { redirect } from "next/navigation";
+import { getActiveWorkspace, getModuleWorkspace } from "@/lib/services/workspace-service";
+import { holdsGlobalScope } from "@/lib/services/global-scope-service";
 import { getProjectsDashboardData } from "@/lib/services/projects-dashboard-service";
 import { buildTicketStatusGroupCondition } from "@/lib/services/ticket-status-groups";
 import { NoWorkspaceState, ChooseWorkspaceState } from "@/components/workspace/workspace-gate";
@@ -66,7 +68,18 @@ export default async function DashboardPage({
   const params = await searchParams;
   const tab: DashboardTab = params.tab === "projects" ? "projects" : "tickets";
 
-  const activeWorkspace = await getActiveWorkspace(userId, role);
+  // The Tickets tab always uses the membership workspace; the Projects tab
+  // the Projects module workspace (every Department for organization-wide
+  // Project scope — lib/workspace-module.ts maps ?tab=projects to it, so the
+  // header shows the same). A user with organization-wide Project scope but
+  // no Ticket workspace at all has no Tickets dashboard: the Tickets tab is
+  // not offered and /dashboard opens ?tab=projects explicitly (a real URL,
+  // so header, tabs and data agree), never a hidden fallback.
+  const ticketWorkspace = await getActiveWorkspace(userId, role);
+  const hasTicketWorkspace = ticketWorkspace.departments.length > 0 || ticketWorkspace.isAllSelected || !!ticketWorkspace.departmentId;
+  const projectsOnlyDashboard = !hasTicketWorkspace && (await holdsGlobalScope(userId, role, "project.view", session.user.customRoleId));
+  if (projectsOnlyDashboard && tab === "tickets") redirect("/dashboard?tab=projects");
+  const activeWorkspace = tab === "projects" ? await getModuleWorkspace(userId, role, "project.view") : ticketWorkspace;
   if (!activeWorkspace.departmentId && !activeWorkspace.isAllSelected) {
     return activeWorkspace.departments.length === 0 ? (
       <NoWorkspaceState />
@@ -102,7 +115,7 @@ export default async function DashboardPage({
             <h1 className="text-3xl font-bold tracking-tight">Dashboard</h1>
             <p className="text-muted-foreground mt-1">Projects overview</p>
           </div>
-          <DashboardTabs active={tab} />
+          <DashboardTabs active={tab} showTickets={!projectsOnlyDashboard} />
         </div>
 
         <ProjectsKpiCards
@@ -313,7 +326,7 @@ export default async function DashboardPage({
               : `Welcome back, ${session.user.name?.split(" ")[0]}`}
           </p>
         </div>
-        <DashboardTabs active={tab} />
+        <DashboardTabs active={tab} showTickets={!projectsOnlyDashboard} />
       </div>
 
       {/* Row 1 — KPI cards */}

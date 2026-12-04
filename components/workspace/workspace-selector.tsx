@@ -35,7 +35,7 @@ const SEARCH_DEBOUNCE_MS = 300;
  * already-loaded array).
  */
 export function WorkspaceSelector() {
-  const { departmentId, departments, canViewAllDepartments, isAllSelected, switching, setActiveDepartment } =
+  const { departmentId, departments, canViewAllDepartments, isAllSelected, switching, setActiveDepartment, permissionKey } =
     useActiveWorkspace();
 
   const active = departments.find((d) => d.id === departmentId);
@@ -84,7 +84,7 @@ export function WorkspaceSelector() {
     // Stale-response guard: only the LATEST query may update the list.
     const token = ++searchToken.current;
     const timer = setTimeout(() => {
-      fetch(`/api/workspace/search?q=${encodeURIComponent(trimmed)}`)
+      fetch(`/api/workspace/search?q=${encodeURIComponent(trimmed)}${permissionKey ? `&permissionKey=${encodeURIComponent(permissionKey)}` : ""}`)
         .then((res) => {
           if (!res.ok) throw new Error("Search failed");
           return res.json();
@@ -100,7 +100,7 @@ export function WorkspaceSelector() {
         });
     }, SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [query]);
+  }, [query, permissionKey]);
 
   // Nothing to switch between — a static badge is the honest UI, an
   // interactive-looking control with one disabled option is not. Cross-

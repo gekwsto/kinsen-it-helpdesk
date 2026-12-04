@@ -30,8 +30,9 @@ import {
 } from "@/lib/status-terminal";
 import { startOfTodayUtc } from "@/lib/overdue";
 import { buildProjectListWhere, resolveWorkspaceScopeDepartments } from "@/lib/services/department-scope-service";
+import { getViewableActivityWhere } from "@/lib/services/project-activity-visibility-service";
 import { resolveListSort, type SortKeyDef } from "@/lib/list-sort";
-import { ProjectStatus, type Role } from "@prisma/client";
+import { ProjectStatus, type Prisma, type Role } from "@prisma/client";
 
 const NO_MATCH: Record<string, unknown> = { id: { in: [] as string[] } };
 
@@ -149,20 +150,26 @@ export type ProjectActivityFilterKind = "has" | "completed" | "incomplete" | "ov
  * this stays consistent with it). Scoped to activities belonging to projects
  * already matching every other active filter (`projectWhereSoFar`), so
  * combining this with search/status/etc. filters further first.
+ *
+ * `activityVisibleWhere` limits the matched Activities to those the viewer
+ * may see (project-activity-visibility-service), so a filter can never
+ * reveal a hidden Activity's existence or status. `{}` = every Activity.
  */
 export async function resolveProjectActivityWhere(
   projectWhereSoFar: Record<string, unknown>,
   kind: ProjectActivityFilterKind,
-  now: Date = new Date()
+  now: Date = new Date(),
+  activityVisibleWhere: Prisma.ProjectActivityWhereInput = {}
 ): Promise<Record<string, unknown>> {
+  const visible = Object.keys(activityVisibleWhere).length === 0 ? [] : [activityVisibleWhere];
   if (kind === "has") {
-    return { activities: { some: {} } };
+    return { activities: { some: visible.length ? { AND: visible } : {} } };
   }
 
   const overdueDatePrefilter = kind === "overdue" ? { dueDate: { not: null, lt: startOfTodayUtc(now) } } : {};
   const groups = await prisma.projectActivity.groupBy({
     by: ["departmentId", "status"],
-    where: { project: projectWhereSoFar as any, ...overdueDatePrefilter },
+    where: { AND: [{ project: projectWhereSoFar as any, ...overdueDatePrefilter }, ...visible] },
     _count: { _all: true },
   });
   if (groups.length === 0) return NO_MATCH;
@@ -175,7 +182,7 @@ export async function resolveProjectActivityWhere(
 
   return {
     activities: {
-      some: { OR: matching.map((g) => ({ departmentId: g.departmentId, status: g.status, ...overdueDatePrefilter })) },
+      some: { AND: [{ OR: matching.map((g) => ({ departmentId: g.departmentId, status: g.status, ...overdueDatePrefilter })) }, ...visible] },
     },
   };
 }
@@ -348,15 +355,18 @@ export async function buildProjectListQuery(
   if (statusGroup) {
     andConditions.push(await resolveProjectStatusGroupWhere(flatWhere, statusGroup === "completed"));
   }
-  if (params.hasActivities === "true") {
-    andConditions.push(await resolveProjectActivityWhere(flatWhere, "has"));
-  }
   const activityStatus = params.activityStatus === "completed" || params.activityStatus === "incomplete" ? params.activityStatus : undefined;
+  const usesActivityFilter = params.hasActivities === "true" || !!activityStatus || params.activityOverdue === "true";
+  // Activity-based filters only ever match Activities this viewer may see.
+  const activityVisibleWhere = usesActivityFilter ? await getViewableActivityWhere(userId, role) : {};
+  if (params.hasActivities === "true") {
+    andConditions.push(await resolveProjectActivityWhere(flatWhere, "has", undefined, activityVisibleWhere));
+  }
   if (activityStatus) {
-    andConditions.push(await resolveProjectActivityWhere(flatWhere, activityStatus));
+    andConditions.push(await resolveProjectActivityWhere(flatWhere, activityStatus, undefined, activityVisibleWhere));
   }
   if (params.activityOverdue === "true") {
-    andConditions.push(await resolveProjectActivityWhere(flatWhere, "overdue"));
+    andConditions.push(await resolveProjectActivityWhere(flatWhere, "overdue", undefined, activityVisibleWhere));
   }
 
   const sort = resolveListSort(PROJECT_SORT_KEYS, PROJECT_DEFAULT_ORDER_BY, params.sortBy, params.sortOrder);

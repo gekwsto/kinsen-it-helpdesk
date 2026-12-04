@@ -1,7 +1,7 @@
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { getCreatableDepartmentOptions, getNavVisibilityFlags } from "@/lib/services/department-scope-service";
-import { getActiveWorkspace } from "@/lib/services/workspace-service";
+import { getModuleWorkspace } from "@/lib/services/workspace-service";
 import { NoWorkspaceState } from "@/components/workspace/workspace-gate";
 import { ViewToggle } from "@/components/ui/view-toggle";
 import { ProjectList } from "@/components/projects/project-list";
@@ -26,6 +26,7 @@ import { ExportProjectsButton } from "@/components/projects/export-projects-butt
 import { getFacilitiesServicesDepartmentId, formatFacilitiesQuarterLabel } from "@/lib/services/project-facilities-service";
 import { getFacilitiesImportanceGroupCounts, computeFacilitiesScorePercent } from "@/lib/services/project-scoring-service";
 import { getImportanceScoreFraction, formatScorePercent } from "@/lib/project-scoring-shared";
+import { getViewableActivityWhere } from "@/lib/services/project-activity-visibility-service";
 
 // Pagination/view-only params — every FILTER/sort param (search, status,
 // origin, date ranges, etc.) comes from ProjectListFilterParams, the SAME
@@ -76,7 +77,7 @@ export default async function ProjectsPage({
 
   // The header's active department is used ONLY for the "no department
   // access at all" state — it never scopes this list.
-  const activeWorkspace = await getActiveWorkspace(session.user.id, session.user.role);
+  const activeWorkspace = await getModuleWorkspace(session.user.id, session.user.role, "project.view");
   if (!activeWorkspace.departmentId && !activeWorkspace.isAllSelected && activeWorkspace.departments.length === 0) {
     return <NoWorkspaceState />;
   }
@@ -120,6 +121,8 @@ export default async function ProjectsPage({
   // parallel, but NOT inside the array-form $transaction, which requires
   // every element to be a raw PrismaPromise (getAccessibleDepartmentSummaries
   // is a composed service call, not one, and would break at runtime there).
+  // Activity counts include only Activities this viewer may see (project-activity-visibility-service).
+  const viewableActivityWhere = await getViewableActivityWhere(session.user.id, session.user.role);
   const [[projects, totalCount], departments, owners, members, projectStatuses] = await Promise.all([
     prisma.$transaction([
       prisma.project.findMany({
@@ -152,7 +155,7 @@ export default async function ProjectsPage({
           // back to the originating Project Request without a second
           // fetch; null for every manual Project.
           projectRequest: { select: { id: true, title: true } },
-          _count: { select: { activities: true } },
+          _count: { select: { activities: { where: viewableActivityWhere } } },
         },
       }),
       prisma.project.count({ where }),

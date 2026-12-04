@@ -409,7 +409,19 @@ async function main() {
     // instead (same shape buildAwaitingMyApprovalWhere's own global branch
     // already uses).
     console.log("\n=== Regression: global-scope approver's History includes a decided request they did NOT submit, from a department they're not even in ===\n");
+    // Global Project Management, Option B: organization-wide final approval
+    // is projectRequest.approve TOGETHER WITH projectRequest.scope.all on the
+    // GLOBAL role; a plain global approve covers no Department by itself
+    // (asserted right below with a separate plain role).
+    const plainGlobalApproverRole = await makeApproverRole("GLOBALPLAIN", "GLOBAL");
+    const plainGlobalApproverUser = await makeUser(`pr-list-plainglobalapprover-${RUN_ID}@kinsen.gr`);
+    currentSession = { user: { id: plainGlobalApproverUser.id, role: Role.USER, customRoleId: plainGlobalApproverRole.id } };
+    check(
+      "Option B: a PLAIN global projectRequest.approve (no projectRequest.scope.all, no membership) does NOT surface another Department's decided request in History",
+      !(await getTableRows({ tab: "history" })).some((r) => r.id === mainSubmit.id)
+    );
     const globalApproverRole = await makeApproverRole("GLOBALHIST", "GLOBAL");
+    await prisma.rolePermission.create({ data: { roleKey: globalApproverRole.key, permissionId: (await prisma.permission.findUniqueOrThrow({ where: { key: "projectRequest.scope.all" } })).id } });
     const globalApproverUser = await makeUser(`pr-list-globalapprover-${RUN_ID}@kinsen.gr`);
     // Deliberately NO DepartmentMembership at all for the global approver —
     // a GLOBAL-scope grant lives on the session's own customRoleId (what

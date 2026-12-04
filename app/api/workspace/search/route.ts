@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/permissions";
 import { listAccessibleWorkspaces } from "@/lib/services/workspace-service";
+import { canViewAllDepartments } from "@/lib/permissions";
+import { holdsGlobalScope } from "@/lib/services/global-scope-service";
+import { isModuleWorkspacePermissionKey } from "@/lib/workspace-module";
 
 /**
  * Powers the workspace switcher's search box (components/workspace/workspace-selector.tsx)
@@ -17,7 +20,16 @@ export async function GET(req: NextRequest) {
   try {
     const session = await requireAuth();
     const q = req.nextUrl.searchParams.get("q") ?? "";
-    const workspaces = await listAccessibleWorkspaces(session.user.id, session.user.role, { search: q });
+    // Module-aware, same rule as the switcher's current list
+    // (getHeaderWorkspaces + lib/workspace-module.ts): every Department only
+    // on a module page whose key the user holds organization-wide scope for;
+    // memberships otherwise (Tickets and every other page).
+    const permissionKey = req.nextUrl.searchParams.get("permissionKey");
+    const orgWideScope =
+      !canViewAllDepartments(session.user.role) &&
+      isModuleWorkspacePermissionKey(permissionKey) &&
+      (await holdsGlobalScope(session.user.id, session.user.role, permissionKey, session.user.customRoleId));
+    const workspaces = await listAccessibleWorkspaces(session.user.id, session.user.role, { search: q, orgWideScope });
     return NextResponse.json({ workspaces });
   } catch (error: any) {
     if (error.message === "Unauthorized") {

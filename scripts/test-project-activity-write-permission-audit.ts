@@ -1,11 +1,17 @@
 /**
  * Project/Activity WRITE-permission effective-union audit.
  *
- * Bare canActOnEntity only resolves the ADMIN/DIRECTOR bypass or a
- * DepartmentMembership — never a global built-in/CustomRole grant. For every
- * outer mutation gate whose permission legitimately supports global grants
- * (see the evidence below) the decision is hasEffectiveEntityPermission:
- * global grant OR the ENTITY'S OWN department grant.
+ * Every outer mutation gate decides through hasEffectiveEntityPermission:
+ * organization-wide authority (ADMIN, DIRECTOR's granted keys, or a GLOBAL
+ * role holding the scope key — project.scope.all / activity.scope.all —
+ * together with the action key) OR the ENTITY'S OWN department grant.
+ *
+ * Global Project Management, Option B (approved): a plain global action
+ * grant (built-in IT_AGENT/DEPARTMENT_MANAGER, or a global CustomRole
+ * without the scope key) no longer authorizes records in Departments the
+ * user has no standing in. The matrix below proves both sides: plain global
+ * -> denied everywhere without membership; scope + action -> allowed in
+ * every Department.
  *
  * EVIDENCE that project.edit / project.delete / activity.edit /
  * activity.delete are global-grantable (asserted in section 0 below):
@@ -154,6 +160,7 @@ async function main() {
     const noop = await makeRole("NOOP", RoleScope.GLOBAL, []);
     const globalFull = await makeRole("GLOBAL_FULL", RoleScope.GLOBAL, WRITE_KEYS);
     const globalView = await makeRole("GLOBAL_VIEW", RoleScope.GLOBAL, VIEW_KEYS);
+    const globalScoped = await makeRole("GLOBAL_SCOPED", RoleScope.GLOBAL, [...WRITE_KEYS, "project.scope.all", "activity.scope.all"]);
     const deptFull = await makeRole("DEPT_FULL", RoleScope.DEPARTMENT, WRITE_KEYS);
     const deptView = await makeRole("DEPT_VIEW", RoleScope.DEPARTMENT, VIEW_KEYS);
     const deptFullToDisable = await makeRole("DEPT_FULL_DISABLED", RoleScope.DEPARTMENT, WRITE_KEYS);
@@ -161,7 +168,8 @@ async function main() {
     const owner = await makeUser("owner", Role.USER, noop.id);
     const admin = await makeUser("admin", Role.ADMIN, null);
     const itAgent = await makeUser("it-agent", Role.IT_AGENT, null); // built-in GLOBAL role, no membership
-    const gCustom = await makeUser("global-custom", Role.USER, globalFull.id); // global CustomRole, no membership
+    const gCustom = await makeUser("global-custom", Role.USER, globalFull.id); // global CustomRole, no membership, no scope
+    const gScoped = await makeUser("global-scoped", Role.USER, globalScoped.id); // global CustomRole + organization-wide scope, no membership
     const dA = await makeUser("dept-a", Role.USER, noop.id);
     await member(dA.id, deptA.id, deptFull.id);
     const vGlobal = await makeUser("view-global", Role.USER, globalView.id);
@@ -179,7 +187,12 @@ async function main() {
     check("0a. seeded GLOBAL built-in IT_AGENT holds project.edit and activity.edit", (await hasPermission(Role.IT_AGENT, "project.edit", null)) && (await hasPermission(Role.IT_AGENT, "activity.edit", null)));
     check("0b. seeded GLOBAL built-in IT_AGENT holds NO X.delete (only ADMIN/DepartmentRole do) — delete is proven via a GLOBAL CustomRole + ADMIN", !(await hasPermission(Role.IT_AGENT, "project.delete", null)) && !(await hasPermission(Role.IT_AGENT, "activity.delete", null)));
     const roleEditorSrc = await fs.readFile("app/api/admin/roles/[id]/permissions/[permId]/route.ts", "utf8");
-    const globalOnly = /GLOBAL_ONLY_PERMISSION_KEYS = new Set\(\[([^\]]*)\]\)/.exec(roleEditorSrc)?.[1] ?? "";
+    // The global-only set lives in lib/global-scope-permissions.ts, shared by
+    // the permission-grant route and the Roles admin page; the route must
+    // enforce that shared set (not a local copy).
+    const { GLOBAL_ONLY_PERMISSION_KEYS } = await import("@/lib/global-scope-permissions");
+    const routeUsesSharedSet = /import \{ GLOBAL_ONLY_PERMISSION_KEYS \} from "@\/lib\/global-scope-permissions"/.test(roleEditorSrc) && /GLOBAL_ONLY_PERMISSION_KEYS\.has\(perm\.key\)/.test(roleEditorSrc);
+    const globalOnly = routeUsesSharedSet ? [...GLOBAL_ONLY_PERMISSION_KEYS].map((k) => `"${k}"`).join(", ") : "";
     // 0c: none of the project/activity CRUD keys this audit covers is
     // global-only (they stay department-grantable). The dedicated
     // activity.dependency.manage key (added later, commit b50f4b2) is
@@ -234,8 +247,9 @@ async function main() {
     const isDelete = (p: string) => p.endsWith(".delete");
     const subjects: Array<{ s: Subject; label: string; expect: Expect }> = [
       { s: admin, label: "ADMIN (existing bypass)", expect: () => true },
-      { s: itAgent, label: "global BUILT-IN role, no membership (edit-type only; seed grants it no delete)", expect: (p) => !isDelete(p) },
-      { s: gCustom, label: "global CustomRole, no membership", expect: () => true },
+      { s: itAgent, label: "global BUILT-IN role, no membership, no scope (Option B: plain global grant reaches no Department)", expect: () => false },
+      { s: gCustom, label: "global CustomRole, no membership, no scope (Option B: same rule as built-in)", expect: () => false },
+      { s: gScoped, label: "global CustomRole + organization-wide scope, no membership", expect: () => true },
       { s: dA, label: "Department A custom role", expect: (_p, d) => d === "A" },
       { s: vGlobal, label: "GLOBAL view-only", expect: () => false },
       { s: vDept, label: "Department A view-only", expect: () => false },
@@ -294,13 +308,13 @@ async function main() {
     check("cookie=B: a Department A editor still edits their Department A entity", ok(cookieA), `got ${cookieA}`);
     check("cookie=B: ...and still cannot edit a Department B entity (workspace grants nothing)", (await projectRoute.PATCH(jsonReq("PATCH", { title: "renamed ok" }), idp((await freshProject(deptB.id)).id))).status === 403);
     currentCookieDepartmentId = deptA.id;
-    as(gCustom);
-    check("cookie=A: a global editor still edits a Department B entity (workspace takes nothing away)", ok((await activityRoute.PATCH(jsonReq("PATCH", { title: "renamed ok" }), idp((await freshActivity(deptB.id)).id))).status));
+    as(gScoped);
+    check("cookie=A: a global (scoped) editor still edits a Department B entity (workspace takes nothing away)", ok((await activityRoute.PATCH(jsonReq("PATCH", { title: "renamed ok" }), idp((await freshActivity(deptB.id)).id))).status));
     currentCookieDepartmentId = null;
 
     // ── Business/ownership rules preserved for a global editor ──
     console.log("\nBusiness and ownership rules are still enforced on top of RBAC ===\n");
-    as(gCustom);
+    as(gScoped);
     const guarded = await freshActivity(deptA.id);
     const inconsistent = await activityRoute.PATCH(jsonReq("PATCH", { isCompleted: true, status: "IN_PROGRESS" }), idp(guarded.id));
     check("status/isCompleted consistency still rejected (400) for a global editor", inconsistent.status === 400 && (await inconsistent.json()).code === "invalid_status_transition");
@@ -308,7 +322,7 @@ async function main() {
     check("...same for an activity", (await activityRoute.PATCH(jsonReq("PATCH", { departmentId: deptB.id }), idp((await freshActivity(deptA.id)).id))).status === 403);
     as(admin);
     check("...ADMIN still may move an entity across departments", ok((await projectRoute.PATCH(jsonReq("PATCH", { departmentId: deptB.id }), idp((await freshProject(deptA.id)).id))).status));
-    as(gCustom);
+    as(gScoped);
     const actX = await freshActivity(deptA.id);
     const actY = await freshActivity(deptA.id);
     const foreign = await prisma.activityAttachment.create({ data: { activityId: actY.id, uploadedById: owner.id, filename: `wp-foreign-${RUN_ID}.txt`, originalName: "foreign.txt", mimeType: "text/plain", size: 5 } });

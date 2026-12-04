@@ -2,7 +2,7 @@ import { formatDateOnly } from "@/lib/utils";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { getAccessibleDepartmentSummaries, hasEffectiveEntityPermission, hasEffectiveModulePermission } from "@/lib/services/department-scope-service";
-import { getActiveWorkspace } from "@/lib/services/workspace-service";
+import { getModuleWorkspace } from "@/lib/services/workspace-service";
 import { getResourcePlanningData } from "@/lib/services/resource-planning-service";
 import { DEPARTMENT_ROLE_LABELS, GLOBAL_ROLE_LABELS } from "@/lib/services/department-role-translation";
 import { redirect } from "next/navigation";
@@ -83,7 +83,7 @@ export default async function ResourcePlanningPage({
     departmentId = undefined; // out-of-scope id in the URL — fall through to a safe default below
   }
   if (!departmentId) {
-    const activeWorkspace = await getActiveWorkspace(session.user.id, session.user.role);
+    const activeWorkspace = await getModuleWorkspace(session.user.id, session.user.role, "resourcePlanning.view");
     departmentId =
       (activeWorkspace.departmentId && accessibleDepartments.some((d) => d.id === activeWorkspace.departmentId)
         ? activeWorkspace.departmentId
