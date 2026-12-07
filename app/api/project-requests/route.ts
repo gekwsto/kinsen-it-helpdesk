@@ -6,6 +6,7 @@ import { apiError, zodErrorResponse, unauthorizedResponse, internalErrorResponse
 import { resolveProjectRequestDestinationDepartment, resolveIntermediateApprovers, notifyIntermediateApprovers, notifyEligibleApproversOfSubmission, notifyEligibleApproversReadyForProjectCreation, nextProjectRequestStatus } from "@/lib/services/project-request-service";
 import { canSkipFinalApproval } from "@/lib/services/project-request-approver-eligibility-service";
 import { scheduleSetupReminderInTx } from "@/lib/services/project-request-setup-reminder-service";
+import { validateTeamConcernedDepartmentIds } from "@/lib/services/department-service";
 
 // POST — submit a new Project Request. Every trust-sensitive field
 // (requesterId, department membership, status) is resolved/verified
@@ -72,6 +73,15 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    // Team Concerned: any ACTIVE Department in any Company (never membership-
+    // scoped); unknown or inactive ids are rejected, never silently dropped.
+    if (!(await validateTeamConcernedDepartmentIds(data.teamConcernedDepartmentIds))) {
+      return NextResponse.json(
+        apiError("invalid_team_concerned", "One or more selected Team Concerned departments don't exist or are no longer active.", { field: "teamConcernedDepartmentIds" }),
+        { status: 400 }
+      );
+    }
+
     // Intermediate Approval opt-out is available to every requester.
     const intermediateResolution = await resolveIntermediateApprovers(session.user.id, data.intermediateApproverIds, data.skipIntermediateApproval);
     if (!intermediateResolution.ok) {
@@ -122,6 +132,7 @@ export async function POST(req: NextRequest) {
           description: data.description,
           importance: data.importance,
           teamConcerned: data.teamConcerned,
+          teamConcernedDepartments: data.teamConcernedDepartmentIds.length ? { connect: data.teamConcernedDepartmentIds.map((id) => ({ id })) } : undefined,
           expectedBenefits: data.expectedBenefits,
           replacesExisting: data.replacesExisting,
           replacementDescription,

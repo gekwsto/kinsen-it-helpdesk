@@ -1212,6 +1212,18 @@ function optionalTrimmedText(max: number, min?: { length: number; message: strin
 // memberships, never trusted as an authorization decision by itself — the
 // route re-verifies it via resolveDepartmentForRequest before it's ever used.
 
+/**
+ * Project Request "Team Concerned" — Department ids of any Company, optional,
+ * empty by default, no duplicates. Shared by creation and the Administrator's
+ * edit; existence / active status is re-checked server-side
+ * (validateTeamConcernedDepartmentIds).
+ */
+export const teamConcernedDepartmentIdsSchema = z
+  .array(z.string().trim().min(1))
+  .max(100, "Select at most 100 departments")
+  .refine((ids) => new Set(ids).size === ids.length, "The same department was selected more than once")
+  .default([]);
+
 export const createProjectRequestSchema = z
   .object({
     title: z.string().trim().min(3, "Title must be at least 3 characters").max(200),
@@ -1231,6 +1243,10 @@ export const createProjectRequestSchema = z
     // normalized to null (see optionalTrimmedText). A populated value keeps
     // its original minimum/maximum length rules.
     teamConcerned: optionalTrimmedText(200, { length: 2, message: "Team concerned must be at least 2 characters" }),
+    // Team Concerned as Department ids — see teamConcernedDepartmentIdsSchema.
+    // The free-text `teamConcerned` above is kept only for historical rows /
+    // other callers.
+    teamConcernedDepartmentIds: teamConcernedDepartmentIdsSchema,
     expectedBenefits: optionalTrimmedText(5000, { length: 10, message: "Expected benefits must be at least 10 characters" }),
     // businessAssessment is deliberately NOT accepted here — it moved to the
     // approver's decision (see projectRequestApprovalDecisionSchema). Any
@@ -1320,7 +1336,10 @@ export const projectRequestAdminActionSchema = z.discriminatedUnion("action", [
     // or whitespace-only → null; a populated value keeps its length rules.
     description: optionalTrimmedText(5000, { length: 10, message: "Description must be at least 10 characters" }),
     importance: z.number().int().min(1).max(3),
-    teamConcerned: optionalTrimmedText(200, { length: 2, message: "Team concerned must be at least 2 characters" }),
+    // Team Concerned is edited as Departments (same rules as creation); the
+    // historical free-text value is never written here — it stays as stored
+    // and is shown read-only.
+    teamConcernedDepartmentIds: teamConcernedDepartmentIdsSchema,
     expectedBenefits: optionalTrimmedText(5000, { length: 10, message: "Expected benefits must be at least 10 characters" }),
     replacesExisting: z.boolean(),
     replacementDescription: z.string().trim().max(5000).optional(),

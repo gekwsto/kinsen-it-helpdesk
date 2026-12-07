@@ -114,7 +114,21 @@ async function main() {
     const skipFinal = await prisma.permission.findUnique({ where: { key: SKIP_FINAL_APPROVAL_PERMISSION_KEY } });
     check("projectRequest.skipFinalApproval exists, module projectRequests (Project Requests category)", skipFinal?.module === "projectRequests");
     check("...description starts with the display name 'Skip Final Approval' and states the purpose", !!skipFinal?.description?.startsWith("Skip Final Approval — Allows users to bypass the final approval stage when creating a Project Request."));
-    check("...NOT granted to any existing role", (await prisma.rolePermission.count({ where: { permission: { key: SKIP_FINAL_APPROVAL_PERMISSION_KEY } } })) === 0);
+    // Isolated from real/custom role data (an administrator may grant it to
+    // their own roles): neither its migration nor the seed grants it to any
+    // role (ADMIN's seed list is the full catalogue by construction, but the
+    // runtime check uses hasExplicitProjectRequestGrant, never the ADMIN
+    // bypass), and nothing grants it to a freshly created role.
+    {
+      const fs = await import("node:fs");
+      const migrationSql = fs.readFileSync("prisma/migrations/20261127090000_project_request_skip_final_approval/migration.sql", "utf8").replace(/^--.*$/gm, "");
+      const seedSrc = fs.readFileSync("prisma/seed.ts", "utf8");
+      const rolePermsBlock = seedSrc.slice(seedSrc.indexOf("const ROLE_PERMISSIONS"), seedSrc.indexOf("};", seedSrc.indexOf("const ROLE_PERMISSIONS")));
+      const freshRole = await prisma.customRole.create({ data: { key: `OAS_FRESH_${Date.now()}`, name: `OAS fresh ${Date.now()}`, isBuiltIn: false, scope: "GLOBAL" as any, isActive: true } });
+      const freshCount = await prisma.rolePermission.count({ where: { roleKey: freshRole.key, permission: { key: SKIP_FINAL_APPROVAL_PERMISSION_KEY } } });
+      await prisma.customRole.delete({ where: { id: freshRole.id } });
+      check("...NOT granted by its migration, nor named for any role in the seed (only ADMIN's cosmetic one-time full-catalogue bootstrap), nor to a newly created role", !/INSERT INTO "RolePermission"/.test(migrationSql) && !rolePermsBlock.includes(`"${SKIP_FINAL_APPROVAL_PERMISSION_KEY}"`) && freshCount === 0, JSON.stringify({ freshCount }));
+    }
     const retired = await prisma.permission.findUnique({ where: { key: "projectRequest.skipIntermediateApproval" } });
     check("Retired projectRequest.skipIntermediateApproval row kept (non-destructive), described as retired", !!retired && retired.description!.startsWith("Retired"));
     check("Canonical stage machine table", nextProjectRequestStatus("submitted", { intermediateRequired: true, finalRequired: true }) === "PENDING_INTERMEDIATE_APPROVAL" && nextProjectRequestStatus("submitted", { intermediateRequired: false, finalRequired: true }) === "PENDING_APPROVAL" && nextProjectRequestStatus("submitted", { intermediateRequired: true, finalRequired: false }) === "PENDING_INTERMEDIATE_APPROVAL" && nextProjectRequestStatus("submitted", { intermediateRequired: false, finalRequired: false }) === "APPROVED" && nextProjectRequestStatus("intermediate_completed", { intermediateRequired: true, finalRequired: true }) === "PENDING_APPROVAL" && nextProjectRequestStatus("intermediate_completed", { intermediateRequired: true, finalRequired: false }) === "APPROVED");

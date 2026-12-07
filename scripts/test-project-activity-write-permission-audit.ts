@@ -346,10 +346,10 @@ async function main() {
     // hasEffectiveEntityPermission); a standalone Activity's business
     // Department still resolves through resolveDepartmentForCreate.
     const authzSrcR = strip(await fs.readFile("lib/services/workspace-authorization-service.ts", "utf8"));
-    check("R1. project/activity CREATE are gated per selected Workspace (*.create in every one); standalone Activity business Department via resolveDepartmentForCreate",
-      /canCreateProjectInWorkspaces\(/.test(projectsCreate) && /canCreateActivityInWorkspaces\(/.test(activitiesCreate) &&
+    check("R1. Project CREATE is gated by project.create in the destination (Department Belongs to) — never in the implementing Departments; Activity CREATE by activity.create in every selected Workspace; standalone Activity business Department via resolveDepartmentForCreate",
+      /canCreateProjectInDepartment\([^)]*belongsTo\.id\)/.test(projectsCreate) && !/canCreateProjectInWorkspaces/.test(projectsCreate) && /canCreateActivityInWorkspaces\(/.test(activitiesCreate) &&
       /resolveDepartmentForCreate\([^)]*"activity\.create"/.test(activitiesCreate) &&
-      /canCreateProjectInWorkspaces[\s\S]*?permAt\(a, d, "project\.create"\)/.test(authzSrcR) && /canCreateActivityInWorkspaces[\s\S]*?permAt\(a, d, "activity\.create"\)/.test(authzSrcR));
+      /canCreateProjectInDepartment = \(a: Actor, departmentId: string\) => permAt\(a, departmentId, "project\.create"\)/.test(authzSrcR) && /canCreateActivityInWorkspaces[\s\S]*?permAt\(a, d, "activity\.create"\)/.test(authzSrcR));
     // R2: the Project move target check now lives in the canonical
     // Workspace transfer service but keeps the PREVIOUS semantics exactly:
     // ADMIN exception, otherwise hasDepartmentPermission on the target

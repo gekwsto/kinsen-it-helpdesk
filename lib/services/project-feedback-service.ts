@@ -684,12 +684,53 @@ function buildProjectFeedbackCompletionEmailHtml(params: { projectTitle: string;
  * into an error response, and never rolls back the completion or the
  * persisted obligations.
  */
+/** Always copied (CC) on every Project Feedback request email. */
+export const PROJECT_FEEDBACK_REQUEST_FIXED_CC = "Aliki.Skrekou@saracakis.gr";
+
+const EMAIL_SHAPE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+type MailRecipient = { emailAddress: { address: string; name?: string } };
+
+/**
+ * CC for a Project Feedback request email: every CURRENT Project Owner
+ * (primary `owner` + every additional `owners` row) that is active and has a
+ * valid email address, plus PROJECT_FEEDBACK_REQUEST_FIXED_CC — deduplicated
+ * case-insensitively, minus any address already in To. Never BCC.
+ */
+export function buildProjectFeedbackRequestCc(
+  owners: { email: string | null; name: string | null; isActive: boolean }[],
+  toAddresses: string[]
+): MailRecipient[] {
+  const seen = new Set(toAddresses.map((a) => a.trim().toLowerCase()));
+  const cc: MailRecipient[] = [];
+  const add = (address: string | null | undefined, name?: string | null) => {
+    const trimmed = address?.trim();
+    if (!trimmed || !EMAIL_SHAPE.test(trimmed)) return;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    cc.push({ emailAddress: { address: trimmed, ...(name ? { name } : {}) } });
+  };
+  for (const o of owners) if (o.isActive) add(o.email, o.name);
+  add(PROJECT_FEEDBACK_REQUEST_FIXED_CC);
+  return cc;
+}
+
 export async function notifyNewProjectFeedbackObligations(project: { id: string; title: string }, userIds: string[]): Promise<void> {
   if (userIds.length === 0) return;
   const recipients = await prisma.user.findMany({
     where: { id: { in: userIds }, isActive: true },
     select: { id: true, name: true, email: true },
   });
+
+  // Current ownership, resolved at send time: the primary Owner and every
+  // additional Owner (CC on the email only — never an in-app notification,
+  // never a Feedback obligation).
+  const ownership = await prisma.project.findUnique({
+    where: { id: project.id },
+    select: { owner: { select: { email: true, name: true, isActive: true } }, owners: { select: { email: true, name: true, isActive: true } } },
+  });
+  const owners = ownership ? [ownership.owner, ...ownership.owners] : [];
 
   const feedbackUrl = `/projects/${project.id}/feedback`;
   for (const recipient of recipients) {
@@ -700,9 +741,11 @@ export async function notifyNewProjectFeedbackObligations(project: { id: string;
       link: feedbackUrl,
     });
 
+    const cc = buildProjectFeedbackRequestCc(owners, [recipient.email]);
     try {
       await microsoftGraph.sendMail({
         message: {
+          ...(cc.length > 0 ? { ccRecipients: cc } : {}),
           subject: `Project Completed – Feedback Requested: ${project.title}`,
           body: {
             contentType: "HTML",

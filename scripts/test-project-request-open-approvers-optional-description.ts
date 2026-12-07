@@ -145,13 +145,13 @@ async function main() {
     check("Duplicate selection → rejected", dup.status === 400 || dup.status === 422);
     check("...none of these created a request", (await prisma.projectRequest.count({ where: { requesterId: requester.id } })) === before);
 
-    // ═══ 5b. Default selection = verified direct manager (form default; removable / replaceable) ═══
-    console.log("\n=== 5b. Default Intermediate Approver selection ===\n");
-    const { defaultIntermediateApproverIds } = await import("@/lib/project-request-approver-defaults");
-    check("Verified manager chain → the DIRECT manager (level 1) is pre-selected; higher levels are not", JSON.stringify(defaultIntermediateApproverIds("has_candidates", [{ id: "m1", level: 1 }, { id: "m2", level: 2 }])) === JSON.stringify(["m1"]));
-    check("No manager / unverifiable chain → nothing pre-selected", defaultIntermediateApproverIds("no_manager", []).length === 0 && defaultIntermediateApproverIds("unresolved", []).length === 0);
-    // Removing / replacing the default is just a different submitted selection — the server
-    // accepts ANY active non-self user set and never forces the manager back in (section 2).
+    // ═══ 5b. No automatic Intermediate Approver pre-selection ═══
+    console.log("\n=== 5b. Default Intermediate Approver selection (empty) ===\n");
+    const formSrc = (await import("fs")).readFileSync("components/project-requests/project-request-form.tsx", "utf8");
+    check("The form initializes intermediateApproverIds as an EMPTY array (no automatic manager pre-selection)", /intermediateApproverIds: \[\],/.test(formSrc) && !/defaultIntermediateApproverIds/.test(formSrc));
+    check("Verified managers stay listed first and identified (\"Your manager\" / \"Manager · level n\")", /managerLevelById\.get\(a\.id\) \?\? 99/.test(formSrc) && /"Your manager"/.test(formSrc) && /Manager · level/.test(formSrc));
+    // Any selection is just a submitted set — the server accepts ANY active non-self user set
+    // and never forces the manager in (section 2).
 
     // ═══ 6. ADMIN edit with an empty description ═══
     console.log("\n=== 6. ADMIN management with an empty description ===\n");

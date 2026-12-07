@@ -2,7 +2,7 @@ import { resolveProjectStatusWrite, type ProjectStatusWriteError } from "@/lib/s
 import { prisma } from "@/lib/prisma";
 import { getUserDepartmentMemberships } from "@/lib/services/department-membership-service";
 import { hasDepartmentPermission, canViewAllDepartments } from "@/lib/permissions";
-import { coversAllDepartments, hasEffectiveEntityPermission, hasEffectiveProjectPermission, getAccessibleDepartmentSummaries } from "@/lib/services/department-scope-service";
+import { coversAllDepartments, hasEffectiveEntityPermission, hasEffectiveProjectPermission } from "@/lib/services/department-scope-service";
 import { userHasAssignablePermissionForEntity } from "@/lib/services/assignment-eligibility-service";
 import { validateSubDepartmentInDepartment } from "@/lib/services/sub-department-service";
 import { listAccessibleWorkspaces, isAccessibleDepartment } from "@/lib/services/workspace-service";
@@ -892,39 +892,27 @@ export async function createProjectFromApprovedRequest(
   const allowed = await hasEffectiveEntityPermission(userId, role, customRoleId, existing.departmentId, APPROVE_PERMISSION_KEY);
   if (!allowed) return { ok: false, error: { code: "forbidden" } };
 
-  // Destination Workspace. SOURCE authority is unchanged: projectRequest.approve
-  // in the request's own department (checked just above). The request's own
-  // department is always a valid destination (the previous behaviour, which
-  // deliberately never required a separate project.create there). A
-  // DIFFERENT destination additionally requires the standard Project-creation
-  // right there — exactly the Workspaces the New Project picker offers
-  // (getAccessibleDepartmentSummaries(…, "project.create"): active
-  // departments; ADMIN all). The Project Request itself is never modified,
-  // and no approval step is repeated.
-  // Multi-Workspace (approved):
-  //  - "Department Belongs to" (departmentId): defaults to the Project
-  //    Request's own Department; may be changed to ANY active Department
-  //    (business ownership is not implementation authority). The Project
-  //    Request, its approvals and obligations are never modified.
-  //  - "Implemented by" (implementationWorkspaces): explicit and REQUIRED
-  //    (never defaulted from the request). EVERY selected Workspace needs
-  //    project.create there — including the request's own Department
-  //    (Decision 2: Project Request approval authority never grants
-  //    implementation authority). Same resolver as the New Project picker
-  //    (getAccessibleDepartmentSummaries(…, "project.create")), so global
-  //    ADMIN / Director semantics are unchanged.
+  // SOURCE authority is unchanged: projectRequest.approve in the request's
+  // own Department (checked just above). The Project Request itself is
+  // never modified, and no approval step is repeated.
+  // Project Creation authorization (consistent with POST /api/projects):
+  //  - "Department Belongs to" = the destination. The request's own
+  //    Department is covered by the projectRequest.approve authority checked
+  //    above (unchanged: an approver is never blocked from completing setup);
+  //    ANY OTHER Department needs project.create there (permAt — global
+  //    scope / ADMIN / DIRECTOR rules included).
+  //  - "Implemented by": any ACTIVE Department of any Company, no
+  //    project.create there (same rule as Project Edit); inactive or unknown
+  //    Departments are rejected by initializeProjectWorkspaces.
   const destinationDepartmentId = data.departmentId ?? existing.departmentId;
   if (destinationDepartmentId !== existing.departmentId) {
     const belongsTo = await prisma.department.findUnique({ where: { id: destinationDepartmentId }, select: { isActive: true } });
     if (!belongsTo?.isActive) return { ok: false, error: { code: "invalid_department" } };
+    if (!(await hasEffectiveEntityPermission(userId, role, customRoleId, destinationDepartmentId, "project.create"))) return { ok: false, error: { code: "forbidden_destination" } };
   }
   const requestedWorkspaces = data.implementationWorkspaces ?? [];
   if (requestedWorkspaces.length === 0) return { ok: false, error: { code: "workspace_required" } };
   const workspaceIds = requestedWorkspaces.map((w) => w.departmentId);
-  const creatable = new Set((await getAccessibleDepartmentSummaries(userId, role, "project.create")).map((d) => d.id));
-  for (const w of workspaceIds) {
-    if (!creatable.has(w)) return { ok: false, error: { code: "forbidden_workspace", departmentId: w } };
-  }
 
   if (existing.project) {
     return { ok: true, projectId: existing.project.id, alreadyExisted: true };

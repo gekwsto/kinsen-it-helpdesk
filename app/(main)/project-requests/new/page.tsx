@@ -5,6 +5,7 @@ import { getActiveWorkspace } from "@/lib/services/workspace-service";
 import { resolveIntermediateApproverCandidates } from "@/lib/services/project-request-service";
 import { listSkipFinalApprovalDepartmentIds } from "@/lib/services/project-request-approver-eligibility-service";
 import { listProjectRequestDestinationDepartments } from "@/lib/services/project-request-service";
+import { listActiveDepartmentPickerOptions } from "@/lib/services/department-service";
 import { ProjectRequestForm } from "@/components/project-requests/project-request-form";
 import { FileText } from "lucide-react";
 
@@ -99,6 +100,7 @@ export default async function NewProjectRequestPage() {
           managerStatus={candidateResolution.status}
           managerUnavailableMessage={candidateResolution.status === "unresolved" ? SQLGENERAL_IDENTITY_UNAVAILABLE_MESSAGE : undefined}
           skipFinalDepartmentIds={skipFinalDepartmentIds}
+          teamConcernedOptions={await listActiveDepartmentPickerOptions()}
         />
       )}
     </div>

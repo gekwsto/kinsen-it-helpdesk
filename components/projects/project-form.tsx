@@ -110,6 +110,14 @@ interface ProjectFormProps {
    */
   businessDepartments?: WorkspaceMultiSelectOption[];
   /**
+   * "Implemented by" candidates: every ACTIVE Department of every Company
+   * (listActiveDepartmentPickerOptions) — implementation needs no
+   * project.create (POST /api/projects and Project setup re-check only that
+   * each is an active Department). When omitted (inline dialogs) the same
+   * list is fetched from GET /api/departments.
+   */
+  implementationOptions?: WorkspaceMultiSelectOption[];
+  /**
    * Inline mode only — whether the current user holds effective
    * project.edit (global grant OR `fixedDepartmentId`'s own grant,
    * computed server-side by the caller via hasEffectiveEntityPermission —
@@ -148,32 +156,41 @@ interface ProjectFormProps {
    * decides what the form OFFERS.
    */
   facilitiesServicesDepartmentId?: string | null;
+  /**
+   * fromRequest only — the Project Request's Team Concerned Departments that
+   * the user may implement in (a subset of `departments`): the initial
+   * "Implemented by" selection, still editable. Empty/omitted keeps the
+   * previous behaviour (starts empty).
+   */
+  initialImplementedBy?: string[];
+  /** fromRequest only — Team Concerned Departments NOT pre-selected because they are no longer active (display labels); kept on the request, never silently dropped. */
+  teamConcernedNotSelectable?: string[];
 }
 
-export function ProjectForm({ departments, editableDepartmentIds, defaultDepartmentId, mode = "standalone", fixedDepartmentId, fixedDepartmentName, inlineCanUploadAttachments = false, fromRequestId, fromRequestPrefill, onLockChange, onCreated, onCancel, facilitiesServicesDepartmentId, businessDepartments }: ProjectFormProps) {
-  // "Implemented by" — explicit, starts EMPTY in every mode (never copied
-  // from "Department Belongs to" or the Project Request).
-  const [implementedBy, setImplementedBy] = useState<string[]>([]);
+export function ProjectForm({ departments, editableDepartmentIds, defaultDepartmentId, mode = "standalone", fixedDepartmentId, fixedDepartmentName, inlineCanUploadAttachments = false, fromRequestId, fromRequestPrefill, onLockChange, onCreated, onCancel, facilitiesServicesDepartmentId, businessDepartments, implementationOptions, initialImplementedBy, teamConcernedNotSelectable }: ProjectFormProps) {
+  // "Implemented by" — explicit; never copied from "Department Belongs to".
+  // Request-origin setup starts from the request's Team Concerned
+  // Departments (initialImplementedBy, editable); every other mode starts EMPTY.
+  const [implementedBy, setImplementedBy] = useState<string[]>(() => (mode === "fromRequest" && initialImplementedBy ? initialImplementedBy : []));
   const [implementedByError, setImplementedByError] = useState<string | null>(null);
   const router = useRouter();
   const inline = mode === "inline";
-  // Inline creation (ticket / Activity "+ New Project" dialogs) gets no
-  // `departments` list from its parent — the "Implemented by" candidates are
-  // then the Departments where the caller holds project.create (server-
-  // resolved; POST /api/projects re-validates every selected Workspace).
-  const [fetchedImplementationOptions, setFetchedImplementationOptions] = useState<{ id: string; name: string }[]>([]);
+  // "Implemented by" candidates: every active Department of every Company.
+  // Pages pass them (implementationOptions); inline dialogs fetch the same
+  // list from GET /api/departments.
+  const [fetchedImplementationOptions, setFetchedImplementationOptions] = useState<WorkspaceMultiSelectOption[]>([]);
   useEffect(() => {
-    if (departments.length > 0) return;
+    if (implementationOptions) return;
     let cancelled = false;
-    fetch("/api/departments?permission=project.create")
+    fetch("/api/departments")
       .then((r) => (r.ok ? r.json() : []))
       .then((d) => !cancelled && setFetchedImplementationOptions(Array.isArray(d) ? d : []))
       .catch(() => !cancelled && setFetchedImplementationOptions([]));
     return () => {
       cancelled = true;
     };
-  }, [departments.length]);
-  const implementationCandidates = departments.length > 0 ? departments : fetchedImplementationOptions;
+  }, [implementationOptions]);
+  const implementationCandidates: WorkspaceMultiSelectOption[] = implementationOptions ?? fetchedImplementationOptions;
   const fromRequest = mode === "fromRequest";
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [assignableUsers, setAssignableUsers] = useState<AssignableUser[]>([]);
@@ -820,7 +837,8 @@ export function ProjectForm({ departments, editableDepartmentIds, defaultDepartm
             </Label>
             <WorkspaceMultiSelect
               id="project-implemented-by"
-              options={implementationCandidates.map((d) => ({ id: d.id, name: d.name, companyName: (d as { companyName?: string | null }).companyName ?? null }))}
+              options={implementationCandidates.map((d) => ({ id: d.id, name: d.name, companyName: d.companyName ?? null }))}
+              alwaysShowCompany
               value={implementedBy}
               onChange={(ids) => {
                 setImplementedBy(ids);
@@ -831,8 +849,15 @@ export function ProjectForm({ departments, editableDepartmentIds, defaultDepartm
               aria-describedby="project-implemented-by-help"
             />
             <p id="project-implemented-by-help" className={implementedByError ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
-              {implementedByError ?? "Select the department(s) responsible for implementing this project."}
+              {implementedByError ?? (fromRequest && initialImplementedBy && initialImplementedBy.length > 0
+                ? "Pre-filled from the request's Team Concerned — add or remove departments before creating the Project."
+                : "Select the department(s) responsible for implementing this project.")}
             </p>
+            {fromRequest && teamConcernedNotSelectable && teamConcernedNotSelectable.length > 0 && (
+              <p className="text-xs text-amber-700 dark:text-amber-400" data-testid="team-concerned-not-selectable">
+                Also in the request&apos;s Team Concerned, but no longer active and therefore not added: {teamConcernedNotSelectable.join(", ")}.
+              </p>
+            )}
           </div>
 
           {subDepartments.length > 0 && (

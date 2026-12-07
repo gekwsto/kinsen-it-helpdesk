@@ -137,7 +137,7 @@ async function main() {
     await selectDepartmentIfNeeded(requesterPage);
     // Project Type was removed from the Project Request Form entirely —
     // see TaskType in prisma/schema.prisma. No field to interact with here.
-    await requesterPage.fill("#teamConcerned", "Engineering");
+    // Team Concerned is an optional Department multi-select now — left empty.
     await requesterPage.fill("#expectedBenefits", "Benefits text that is definitely long enough for validation.");
     check("Create form has NO Business Assessment field at all", (await requesterPage.locator("#businessAssessment").count()) === 0);
     // This suite exercises the FINAL stage's inline actions. Under the
@@ -161,7 +161,7 @@ async function main() {
     await requesterPage.fill("#title", `BV List Reject Target ${RUN_ID}`);
     await requesterPage.fill("#description", "A description that is definitely long enough for validation.");
     await selectDepartmentIfNeeded(requesterPage);
-    await requesterPage.fill("#teamConcerned", "Engineering");
+    // Team Concerned is an optional Department multi-select now — left empty.
     await requesterPage.fill("#expectedBenefits", "Benefits text that is definitely long enough for validation.");
     await requesterPage.check("#skipIntermediateApproval");
     const [rejectTargetRes] = await Promise.all([

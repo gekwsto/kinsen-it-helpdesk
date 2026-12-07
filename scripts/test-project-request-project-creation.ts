@@ -436,9 +436,12 @@ async function main() {
     check("10. The REQUESTER (who holds no approve permission at all) attempting setup -> 403", requesterSetupRes.status === 403);
     check("...zero Project rows created by the requester's forbidden attempt", (await prisma.project.count({ where: { projectRequestId: authRequest.id } })) === 0);
 
+    // Creation rule: project.create in the DESTINATION (Department Belongs
+    // to). The request's own Department is covered by the approve authority;
+    // another destination needs project.create there. Implementation needs none.
     currentSession = { user: { id: approveOnlyUser.id, role: Role.USER, customRoleId: null } };
-    const approveOnlyRes = await setupPOST(jsonReq(validSetupPayload()), { params: Promise.resolve({ id: authRequest.id }) });
-    check("7a. A user with projectRequest.approve but NO project.create in the implementing Department -> 403 forbidden_workspace (Decision 2)", approveOnlyRes.status === 403 && (await approveOnlyRes.json()).code === "forbidden_workspace");
+    const approveOnlyRes = await setupPOST(jsonReq({ ...validSetupPayload(), departmentId: otherDept.id }), { params: Promise.resolve({ id: authRequest.id }) });
+    check("7a. A user with projectRequest.approve but NO project.create in another destination Department -> 403 (can't create a Project in the selected Department)", approveOnlyRes.status === 403 && /can't create a Project in the selected Department/.test((await approveOnlyRes.json()).error ?? ""));
     check("...nothing created by the approve-only attempt", (await prisma.project.count({ where: { projectRequestId: authRequest.id } })) === 0);
 
     currentSession = { user: { id: unrelatedApprover.id, role: Role.USER, customRoleId: null } };

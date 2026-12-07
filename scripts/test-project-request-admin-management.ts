@@ -148,24 +148,28 @@ async function main() {
 
     // Director: read-all History (canReadAllProjectRequests — global Department
     // visibility is read scope): EVERY request in every status, exactly like
-    // the Administrator's set — but still no admin filters (a status filter
-    // is ignored, so other statuses still appear), no Manage, and no row action.
+    // the Administrator's set — no Manage, and no row action. The shared list
+    // filters now apply to every user (they only narrow the tab's scope).
     {
       as(director);
-      const got = await rows({ tab: "history", status: "PENDING_APPROVAL" });
+      const got = await rows({ tab: "history" });
       const gotFixture = new Set(got.map((r) => r.id));
-      check("H3. Director: History reads every request (incl. pending intermediate and the import) — admin filters ignored, no Manage, no decide/setup action",
-        all.every((id) => gotFixture.has(id)) && got.some((r) => r.status !== "PENDING_APPROVAL") && got.every((r) => !r.canManage && !r.canDecideNow && !r.canCompleteSetup),
+      check("H3. Director: History reads every request (incl. pending intermediate and the import) — no Manage, no decide/setup action",
+        all.every((id) => gotFixture.has(id)) && got.every((r) => !r.canManage && !r.canDecideNow && !r.canCompleteSetup),
         { missing: all.filter((id) => !gotFixture.has(id)) });
+      const filtered = await rows({ tab: "history", status: "PENDING_APPROVAL" });
+      const pendingFixture = (await prisma.projectRequest.findMany({ where: { id: { in: all }, status: "PENDING_APPROVAL" }, select: { id: true } })).map((r) => r.id);
+      check("H3-b. Director: the shared Status filter narrows the same read-all scope (every fixture pending final approval, nothing else)",
+        filtered.every((r) => r.status === "PENDING_APPROVAL") && pendingFixture.every((id) => filtered.some((r) => r.id === id)));
     }
     for (const [label, u] of [["Department Manager", manager], ["requester", requester]] as const) {
       as(u);
       const scope = await resolveApprovalScope(u.id, u.role, null);
       const expected = await prisma.projectRequest.findMany({ where: buildHistoryWhere(u.id, scope), select: { id: true } });
-      const got = await rows({ tab: "history", status: "PENDING_APPROVAL" }); // admin filters must be ignored
+      const got = await rows({ tab: "history" }); // unfiltered: exactly the existing scope
       const expectedFixture = expected.map((e) => e.id).filter((id) => all.includes(id)).sort();
       const gotFixture = got.map((r) => r.id).filter((id: string) => all.includes(id)).sort();
-      check(`H3. ${label}: History unchanged (same rows as the existing involvement/scope query; admin filters ignored; no Manage)`,
+      check(`H3. ${label}: History unchanged (same rows as the existing involvement/scope query; no Manage)`,
         JSON.stringify(gotFixture) === JSON.stringify(expectedFixture) && got.every((r) => !r.canManage) && !gotFixture.includes(r1.id), { gotFixture, expectedFixture });
     }
 

@@ -1,4 +1,6 @@
 import { auth } from "@/lib/auth";
+import { listActiveDepartmentPickerOptions } from "@/lib/services/department-service";
+import { TEAM_CONCERNED_DEPARTMENTS_SELECT, teamConcernedDepartmentLabel } from "@/lib/project-request-team-concerned";
 import { prisma } from "@/lib/prisma";
 import { redirect } from "next/navigation";
 import { getAccessibleDepartmentSummaries, getNavVisibilityFlags, hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
@@ -6,7 +8,6 @@ import { getModuleWorkspace } from "@/lib/services/workspace-service";
 import { getFacilitiesServicesDepartmentId } from "@/lib/services/project-facilities-service";
 import { Button } from "@/components/ui/button";
 import { ProjectForm } from "@/components/projects/project-form";
-import { listProjectRequestDestinationDepartments } from "@/lib/services/project-request-service";
 import { ChevronLeft } from "lucide-react";
 import Link from "next/link";
 
@@ -43,6 +44,7 @@ export default async function NewProjectPage({
         departmentId: true,
         department: { select: { id: true, name: true } },
         project: { select: { id: true } },
+        teamConcernedDepartments: TEAM_CONCERNED_DEPARTMENTS_SELECT,
       },
     });
 
@@ -74,11 +76,24 @@ export default async function NewProjectPage({
       getFacilitiesServicesDepartmentId(),
       getAccessibleDepartmentSummaries(session.user.id, session.user.role, "project.create"),
     ]);
-    // "Implemented by" options: ONLY Departments where the user holds
-    // project.create (Decision 2 — the request's own Department is not
-    // exempt; request approval authority never grants implementation
-    // authority). Server-enforced again in createProjectFromApprovedRequest.
     const setupDepartments = creatableDepartments.map((d) => ({ id: d.id, name: d.name }));
+    // "Department Belongs to" (the destination): the request's own Department
+    // (projectRequest.approve authority) plus every Department where the user
+    // holds project.create — the same rule createProjectFromApprovedRequest
+    // enforces. "Implemented by": every ACTIVE Department of every Company
+    // (implementation needs no project.create).
+    const belongsToOptions = [
+      { id: request.department.id, name: request.department.name },
+      ...setupDepartments.filter((d) => d.id !== request.department!.id),
+    ];
+    const implementationOptions = await listActiveDepartmentPickerOptions();
+    // Team Concerned -> initial "Implemented by" (editable): EVERY active Team
+    // Concerned Department, regardless of the user's memberships or
+    // permissions. A since-deactivated one can't be newly implemented by
+    // (server rule) — it stays on the request and is named, never dropped.
+    const activeIds = new Set(implementationOptions.map((d) => d.id));
+    const initialImplementedBy = request.teamConcernedDepartments.filter((d) => activeIds.has(d.id)).map((d) => d.id);
+    const teamConcernedNotSelectable = request.teamConcernedDepartments.filter((d) => !activeIds.has(d.id)).map(teamConcernedDepartmentLabel);
 
     return (
       // No max-width cap (previously max-w-2xl, then max-w-4xl) — a fixed
@@ -109,7 +124,8 @@ export default async function NewProjectPage({
             back to, never a fabricated historical fact. */}
         <ProjectForm
           departments={setupDepartments}
-          businessDepartments={await listProjectRequestDestinationDepartments()}
+          businessDepartments={belongsToOptions}
+          implementationOptions={implementationOptions}
           editableDepartmentIds={[]}
           mode="fromRequest"
           fromRequestId={request.id}
@@ -117,6 +133,8 @@ export default async function NewProjectPage({
           fixedDepartmentName={request.department.name}
           fromRequestPrefill={{ title: request.title, description: request.description, priority: request.importance ?? 2 }}
           facilitiesServicesDepartmentId={facilitiesServicesDepartmentId}
+          initialImplementedBy={initialImplementedBy}
+          teamConcernedNotSelectable={teamConcernedNotSelectable}
         />
       </div>
     );
@@ -197,7 +215,10 @@ export default async function NewProjectPage({
 
       <ProjectForm
         departments={departments}
-        businessDepartments={await listProjectRequestDestinationDepartments()}
+        // Belongs to = the destination: only Departments where the user may
+        // create Projects (POST /api/projects re-checks project.create there).
+        businessDepartments={departments}
+        implementationOptions={await listActiveDepartmentPickerOptions()}
         editableDepartmentIds={editableDepartmentIds}
         defaultDepartmentId={defaultDepartmentId}
         facilitiesServicesDepartmentId={facilitiesServicesDepartmentId}

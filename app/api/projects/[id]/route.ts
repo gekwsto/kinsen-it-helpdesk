@@ -1,9 +1,10 @@
 import { resolveProjectStatusWrite } from "@/lib/services/project-status-service";
+import { listActiveDepartmentPickerOptions } from "@/lib/services/department-service";
 import type { Role } from "@prisma/client";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/permissions";
-import { hasEffectiveProjectPermission, getAccessibleDepartmentSummaries } from "@/lib/services/department-scope-service";
+import { hasEffectiveProjectPermission } from "@/lib/services/department-scope-service";
 import { canDeleteProject, canEditProjectFields, canChangeProjectBusinessDepartment, canAddProjectWorkspace, canRemoveProjectWorkspace, canEditProjectWorkspaceSubDepartment, getProjectWorkspaceIds } from "@/lib/services/workspace-authorization-service";
 import { changeProjectBusinessDepartment, diffProjectWorkspaces, setProjectWorkspaces, auditActorFor, WorkspaceRuleError, previewProjectBusinessDepartmentChange, lockProject } from "@/lib/services/workspace-assignment-service";
 
@@ -186,7 +187,12 @@ export async function GET(
     // there — the server re-checks business-Department authority too), and how many
     // of the Project's Activities reference each current Workspace (those can't be
     // removed until the Activities are reassigned).
-    const implementationOptions = (await getAccessibleDepartmentSummaries(session.user.id, session.user.role, "project.create")).map((d) => ({ id: d.id, name: d.name }));
+    // "Implemented by" options for editors: every ACTIVE Department in every
+    // Company (Department · Company). Choosing one grants nothing in that
+    // Department; managing a Project's implementation Workspaces is a
+    // Project-management action (project.edit where the Project belongs —
+    // see canAddProjectWorkspace), re-checked on PATCH.
+    const implementationOptions = canEditProject ? await listActiveDepartmentPickerOptions() : [];
     // Editors only: it explains which Workspaces can't be removed yet (a
     // Project-editing business rule); a read-only viewer gets no counts.
     const workspaceActivityCounts = canEditProject
@@ -727,9 +733,9 @@ export async function PATCH(
         const { diff } = await diffProjectWorkspaces(tx, id, requestedWorkspaces);
         const lockedIds = (await tx.projectImplementationWorkspace.findMany({ where: { projectId: id }, select: { departmentId: true } })).map((w) => w.departmentId);
         const lockedRef = { id, departmentId: current.departmentId, workspaceIds: lockedIds };
-        for (const a of diff.added) if (!(await canAddProjectWorkspace(actorRef, lockedRef, a.departmentId))) throw new WorkspaceAuthorizationError("Adding an implementing department requires project edit rights in the department the project belongs to and project creation rights in the added department.");
-        for (const r of diff.removed) if (!(await canRemoveProjectWorkspace(actorRef, lockedRef, r))) throw new WorkspaceAuthorizationError("Removing an implementing department requires project edit rights in that department.");
-        for (const c of diff.subDepartmentChanged) if (!(await canEditProjectWorkspaceSubDepartment(actorRef, lockedRef, c.departmentId))) throw new WorkspaceAuthorizationError("Changing an implementation sub-department requires project edit rights in that department.");
+        for (const a of diff.added) if (!(await canAddProjectWorkspace(actorRef, lockedRef, a.departmentId))) throw new WorkspaceAuthorizationError("Changing the implementing departments requires project edit rights in the department the project belongs to.");
+        for (const r of diff.removed) if (!(await canRemoveProjectWorkspace(actorRef, lockedRef, r))) throw new WorkspaceAuthorizationError("Changing the implementing departments requires project edit rights in the department the project belongs to.");
+        for (const c of diff.subDepartmentChanged) if (!(await canEditProjectWorkspaceSubDepartment(actorRef, lockedRef, c.departmentId))) throw new WorkspaceAuthorizationError("Changing an implementation sub-department requires project edit rights in the department the project belongs to.");
         await setProjectWorkspaces(tx, { id, title: updated.title }, requestedWorkspaces, actor);
       }
       // Persisted Feedback obligations — atomic with the completion itself

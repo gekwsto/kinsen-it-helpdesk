@@ -1,4 +1,5 @@
 import { auth } from "@/lib/auth";
+import { formatTeamConcerned, TEAM_CONCERNED_DEPARTMENTS_SELECT } from "@/lib/project-request-team-concerned";
 import { prisma } from "@/lib/prisma";
 import { redirect } from "next/navigation";
 import Link from "next/link";
@@ -7,8 +8,10 @@ import { Plus } from "lucide-react";
 import { parsePageParam, parsePageSizeParam, computePagination } from "@/lib/pagination";
 import { resolveApprovalScope, buildAwaitingMyApprovalWhere, buildAwaitingMyIntermediateApprovalWhere, buildHistoryWhere } from "@/lib/services/project-request-service";
 import { ProjectRequestTable } from "@/components/project-requests/project-request-table";
-import { AdminHistoryFilters } from "@/components/project-requests/admin-history-filters";
-import { isActiveGlobalAdmin, parseAdminHistoryFilters, buildAdminHistoryWhere, getAdminHistoryFilterOptions } from "@/lib/services/project-request-admin-service";
+import { ProjectRequestFilters } from "@/components/project-requests/project-request-filters";
+import { AdminHistoryIndicator } from "@/components/project-requests/admin-history-indicator";
+import { isActiveGlobalAdmin } from "@/lib/services/project-request-admin-service";
+import { parseProjectRequestListFilters, applyProjectRequestFilters, getProjectRequestFilterOptions, sanitizeProjectRequestListFilters, projectRequestFilterQuery } from "@/lib/services/project-request-list-filters";
 import { hasExplicitGlobalGrant, APPROVE_PERMISSION_KEY } from "@/lib/services/project-request-approver-eligibility-service";
 import { Role } from "@prisma/client";
 import { cn } from "@/lib/utils";
@@ -30,7 +33,7 @@ interface SearchParams {
   tab?: string;
   page?: string;
   pageSize?: string;
-  // Administrator History filters (ignored for everyone else).
+  // List filters — every tab, every user; they only narrow the tab's scope.
   companyId?: string;
   departmentId?: string;
   status?: string;
@@ -64,7 +67,6 @@ export default async function ProjectRequestsPage({
   // History and the Manage entry point; every other user's tabs are
   // computed exactly as before.
   const isAdmin = await isActiveGlobalAdmin(session.user.id);
-  const adminFilters = parseAdminHistoryFilters(params as Record<string, string | undefined>);
   const adminHistory = isAdmin && tab === "history";
   // ADMIN's ORDINARY final-approval entitlement (explicit global grant, or a
   // membership grant — scope.approveDepartmentIds comes from memberships, no
@@ -72,20 +74,29 @@ export default async function ProjectRequestsPage({
   // be an audited Administrative Override from the request's page.
   const adminOrdinaryGlobalApprove = session.user.role === Role.ADMIN ? await hasExplicitGlobalGrant(session.user.role, session.user.customRoleId, APPROVE_PERMISSION_KEY) : true;
 
-  let where: Prisma.ProjectRequestWhereInput;
+  // Each tab's authorized record scope — unchanged. ADMIN History is every
+  // Project Request; everyone else's History is buildHistoryWhere.
+  let scopeWhere: Prisma.ProjectRequestWhereInput;
   if (tab === "mine") {
-    where = { requesterId: session.user.id };
+    scopeWhere = { requesterId: session.user.id };
   } else if (tab === "awaitingIntermediate") {
-    where = buildAwaitingMyIntermediateApprovalWhere(session.user.id);
+    scopeWhere = buildAwaitingMyIntermediateApprovalWhere(session.user.id);
   } else if (tab === "awaiting") {
-    where = buildAwaitingMyApprovalWhere(session.user.id, scope);
+    scopeWhere = buildAwaitingMyApprovalWhere(session.user.id, scope);
   } else if (adminHistory) {
-    where = buildAdminHistoryWhere(adminFilters);
+    scopeWhere = {};
   } else {
-    where = buildHistoryWhere(session.user.id, scope);
+    scopeWhere = buildHistoryWhere(session.user.id, scope);
   }
 
-  const [requests, total, filterOptions] = await Promise.all([
+  // Shared filters (every tab, every user): options come only from records
+  // inside this tab's scope; submitted values outside them are dropped; the
+  // filters are AND-ed onto the scope server-side, before pagination.
+  const filterOptions = await getProjectRequestFilterOptions(scopeWhere);
+  const filters = sanitizeProjectRequestListFilters(parseProjectRequestListFilters(params as Record<string, string | undefined>), filterOptions);
+  const where = applyProjectRequestFilters(scopeWhere, filters);
+
+  const [requests, total] = await Promise.all([
     prisma.projectRequest.findMany({
       where,
       skip,
@@ -102,6 +113,7 @@ export default async function ProjectRequestsPage({
           orderBy: { createdAt: "asc" },
         },
         project: { select: { id: true, title: true } },
+        teamConcernedDepartments: TEAM_CONCERNED_DEPARTMENTS_SELECT,
         // The administrator who rejected by Administrative Override (if any) —
         // so the preview never shows such a rejection as "Not recorded".
         auditEvents: {
@@ -112,17 +124,15 @@ export default async function ProjectRequestsPage({
       },
     }),
     prisma.projectRequest.count({ where }),
-    adminHistory ? getAdminHistoryFilterOptions() : Promise.resolve(null),
   ]);
 
   const pagination = computePagination(total, requestedPage, pageSize);
 
-  const tabHref = (key: TabKey) => `/project-requests?tab=${key}`;
-  const pageHref = (page: number) => {
-    const q = new URLSearchParams({ tab, page: String(page) });
-    if (adminHistory) for (const [k, v] of Object.entries(adminFilters)) if (v) q.set(k, v);
-    return `/project-requests?${q.toString()}`;
-  };
+  // Tab links carry the current filters (the target tab keeps those that
+  // apply to it — sanitizeProjectRequestListFilters); page links keep them.
+  const filterQuery = projectRequestFilterQuery(filters);
+  const tabHref = (key: TabKey) => `/project-requests?${new URLSearchParams([["tab", key], ...filterQuery]).toString()}`;
+  const pageHref = (page: number) => `/project-requests?${new URLSearchParams([["tab", tab], ["page", String(page)], ...filterQuery]).toString()}`;
 
   // Per-row canDecideNow from the SAME scope already resolved above for the
   // "awaiting"/"history" where-clauses — zero additional queries (no
@@ -136,6 +146,9 @@ export default async function ProjectRequestsPage({
   const inApproveScope = (departmentId: string | null) => departmentId !== null && scope.approveDepartmentIds.includes(departmentId);
   const rowsWithActions = requests.map((r) => ({
     ...r,
+    // Preview display value: the Departments (Department · Company) or the
+    // historical free text — see lib/project-request-team-concerned.ts.
+    teamConcerned: formatTeamConcerned(r.teamConcernedDepartments, r.teamConcerned),
     canDecideNow:
       r.status === "PENDING_APPROVAL" &&
       (scope.hasGlobalApprove || inApproveScope(r.departmentId)) &&
@@ -192,27 +205,28 @@ export default async function ProjectRequestsPage({
         ))}
       </div>
 
-      {adminHistory && filterOptions && (
-        <AdminHistoryFilters
-          companies={filterOptions.companies}
-          departments={filterOptions.departments}
-          requesters={filterOptions.requesters}
-          approvers={filterOptions.approvers}
-          values={adminFilters}
-        />
-      )}
+      {adminHistory && <AdminHistoryIndicator />}
+
+      <ProjectRequestFilters
+        companies={filterOptions.companies}
+        departments={filterOptions.departments}
+        statuses={filterOptions.statuses}
+        requesters={filterOptions.requesters}
+        approvers={filterOptions.approvers}
+        values={filters}
+      />
 
       <ProjectRequestTable
         requests={rowsWithActions}
         emptyMessage={
-          tab === "mine"
+          filterQuery.length > 0
+            ? "No Project Requests match these filters."
+            : tab === "mine"
             ? "You haven't submitted any Project Requests yet."
             : tab === "awaitingIntermediate"
             ? "Nothing is awaiting your intermediate approval."
             : tab === "awaiting"
             ? "Nothing is awaiting your approval."
-            : adminHistory
-            ? "No Project Requests match these filters."
             : "No decided requests to show."
         }
       />

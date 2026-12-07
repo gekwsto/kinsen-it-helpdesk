@@ -12,14 +12,22 @@
  * DepartmentMembership in D whose role grants the permission.
  *
  * Projects                                  Activities (independent)
+ *  create        project.create@B            create        activity.create@every selected W
+ *                (W: any active Department)
  *  view          project.view@B or @any W    view          activity.view@B or @any of ITS W
- *                + audience / request-owner  create        activity.create@every selected W
+ *                + audience / request-owner
  *  shared fields project.edit@B              edit/complete activity.edit@B or @any of its W
  *  financial     project.edit@B              cost drivers  activity.edit@any of its W
  *  change B      project.edit@B + create@B'  add W X       edit + activity.create@X
- *  add W X       project.edit@B + create@X   remove W X    activity.edit@X
- *  remove W X    project.edit@X              impl. sub X   activity.edit@X
- *  impl. sub X   project.edit@X              assign user   activity.edit@W' where user is assignable@W'
+ *  add W X       project.edit@B              remove W X    activity.edit@X
+ *  remove W X    project.edit@B              impl. sub X   activity.edit@X
+ *  impl. sub X   project.edit@B              assign user   activity.edit@W' where user is assignable@W'
+ *
+ * Project "Implemented by" is managed with the Project's own management
+ * permission (project.edit@B), any active Department in any Company: it
+ * grants nothing inside X (no project.create, no project.edit, no view
+ * there). Inactive Departments can't be newly added and Workspaces still used
+ * by Activities can't be removed (workspace-assignment-service, unchanged).
  *  delete        project.delete@B            delete        activity.delete@B
  *
  * `perm@D` never includes a plain global action grant for these keys: a
@@ -94,17 +102,20 @@ export const canDeleteProject = (a: Actor, p: ProjectRef) => projectPermAt(a, p.
 export async function canChangeProjectBusinessDepartment(a: Actor, p: ProjectRef, newDepartmentId: string): Promise<boolean> {
   return (await projectPermAt(a, p.departmentId, "project.edit")) && (await canTransferProjectToDepartment(a.userId, a.role, newDepartmentId));
 }
-export async function canAddProjectWorkspace(a: Actor, p: ProjectRef, departmentId: string): Promise<boolean> {
-  return (await projectPermAt(a, p.departmentId, "project.edit")) && (await permAt(a, departmentId, "project.create"));
-}
-export const canRemoveProjectWorkspace = (a: Actor, _p: ProjectRef, departmentId: string) => permAt(a, departmentId, "project.edit");
-export const canEditProjectWorkspaceSubDepartment = (a: Actor, _p: ProjectRef, departmentId: string) => permAt(a, departmentId, "project.edit");
+/** Managing a Project's implementation Workspaces = Project management: project.edit where the Project belongs (never project.create/edit in the added/removed Department). */
+export const canAddProjectWorkspace = (a: Actor, p: ProjectRef, _departmentId: string) => canEditProjectFields(a, p);
+export const canRemoveProjectWorkspace = (a: Actor, p: ProjectRef, _departmentId: string) => canEditProjectFields(a, p);
+export const canEditProjectWorkspaceSubDepartment = (a: Actor, p: ProjectRef, _departmentId: string) => canEditProjectFields(a, p);
 
-/** Creating a Project: implementation requires project.create in EVERY selected Workspace (Department Belongs to may be any active Department — approved). */
-export async function canCreateProjectInWorkspaces(a: Actor, workspaceIds: string[]): Promise<{ ok: true } | { ok: false; departmentId: string }> {
-  for (const d of new Set(workspaceIds)) if (!(await permAt(a, d, "project.create"))) return { ok: false, departmentId: d };
-  return { ok: true };
-}
+/**
+ * Creating a Project: project.create in the Department it BELONGS TO (the
+ * destination) — permAt, so organization-wide scope, ADMIN and DIRECTOR
+ * rules apply exactly as everywhere else. "Implemented by" may be any ACTIVE
+ * Department of any Company and needs no project.create there — the same
+ * rule Project Edit applies (canAddProjectWorkspace): choosing an
+ * implementing Department grants the creator nothing in it.
+ */
+export const canCreateProjectInDepartment = (a: Actor, departmentId: string) => permAt(a, departmentId, "project.create");
 
 // ─── Activities ─────────────────────────────────────────────────────────────
 

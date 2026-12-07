@@ -12,6 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Loader2, ShieldCheck, Pencil, Users, Check, X, SkipForward } from "lucide-react";
 import { PROJECT_PRIORITY_LABEL } from "@/lib/project-priority";
+import { WorkspaceMultiSelect, type WorkspaceMultiSelectOption } from "@/components/projects/workspace-multi-select";
 
 type ActionKey = "edit" | "reassign_intermediate" | "override_approve" | "override_reject" | "skip_intermediate" | "skip_final" | "final_override_approve" | "final_override_reject";
 
@@ -30,13 +31,22 @@ export interface AdminManagementPanelProps {
     title: string;
     description: string;
     importance: number;
-    teamConcerned: string;
+    /** Team Concerned Departments (ids) — edited with the same multi-select as creation. */
+    teamConcernedDepartmentIds: string[];
     expectedBenefits: string;
     replacesExisting: boolean;
     replacementDescription: string;
     departmentId: string;
   };
   departments: { id: string; name: string }[];
+  /**
+   * Team Concerned options: every active Department of every Company, plus
+   * any of the request's current Departments that have since been
+   * deactivated (flagged inactive — kept, never newly selectable).
+   */
+  teamConcernedOptions: WorkspaceMultiSelectOption[];
+  /** Historical free-text Team Concerned (requests submitted before Departments were used) — read-only. */
+  legacyTeamConcerned?: string | null;
   /** Outstanding (PENDING) intermediate approvers — the reassignment's starting selection. */
   pendingApproverIds: string[];
   /** Approvers who already decided — shown as locked (decisions are preserved). */
@@ -147,7 +157,7 @@ export function AdminManagementPanel(props: AdminManagementPanelProps) {
           title: form.title,
           description: form.description,
           importance: form.importance,
-          teamConcerned: form.teamConcerned,
+          teamConcernedDepartmentIds: form.teamConcernedDepartmentIds,
           expectedBenefits: form.expectedBenefits,
           replacesExisting: form.replacesExisting,
           replacementDescription: form.replacesExisting ? form.replacementDescription : undefined,
@@ -336,7 +346,20 @@ export function AdminManagementPanel(props: AdminManagementPanelProps) {
                   </div>
                   <div className="space-y-1">
                     <Label htmlFor="pr-admin-team">Team concerned</Label>
-                    <Input id="pr-admin-team" value={form.teamConcerned} onChange={(e) => setForm({ ...form, teamConcerned: e.target.value })} disabled={submitting} />
+                    <WorkspaceMultiSelect
+                      id="pr-admin-team"
+                      options={props.teamConcernedOptions}
+                      value={form.teamConcernedDepartmentIds}
+                      onChange={(ids) => setForm({ ...form, teamConcernedDepartmentIds: ids })}
+                      placeholder="Select the department(s) this affects"
+                      alwaysShowCompany
+                      disabled={submitting}
+                    />
+                    {props.legacyTeamConcerned && (
+                      <p className="text-xs text-muted-foreground" data-testid="pr-admin-team-legacy">
+                        Recorded as text before departments were used (read-only): &ldquo;{props.legacyTeamConcerned}&rdquo;
+                      </p>
+                    )}
                   </div>
                 </div>
                 <div className="space-y-1">

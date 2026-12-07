@@ -67,7 +67,7 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
   // locked (the server refuses removing them anyway).
   const [persistedWorkspaces, setPersistedWorkspaces] = useState<{ departmentId: string; subDepartmentId: string | null; name: string; companyName: string | null; inactive: boolean }[]>([]);
   const [selectedWorkspaceIds, setSelectedWorkspaceIds] = useState<string[]>([]);
-  const [implementationOptions, setImplementationOptions] = useState<{ id: string; name: string }[]>([]);
+  const [implementationOptions, setImplementationOptions] = useState<{ id: string; name: string; companyName?: string | null }[]>([]);
   const [workspaceActivityCounts, setWorkspaceActivityCounts] = useState<Record<string, number>>({});
   const [facilitiesServicesDepartmentId, setFacilitiesServicesDepartmentId] = useState<string | null>(null);
   const [businessChangePreview, setBusinessChangePreview] = useState<{ follow: { id: string; title: string; clearsSubDepartment: string | null; subDepartmentDepartmentId?: string | null }[]; kept: { id: string; title: string }[] } | null>(null);
@@ -653,6 +653,7 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
                 ]}
                 value={selectedWorkspaceIds}
                 onChange={setSelectedWorkspaceIds}
+                alwaysShowCompany
                 disabled={saving}
                 lockedIds={Object.fromEntries(Object.entries(workspaceActivityCounts).filter(([, n]) => n > 0).map(([d, n]) => [d, `${n} activit${n === 1 ? "y is" : "ies are"} implemented by this department — reassign ${n === 1 ? "it" : "them"} first`]))}
                 invalid={selectedWorkspaceIds.length === 0}

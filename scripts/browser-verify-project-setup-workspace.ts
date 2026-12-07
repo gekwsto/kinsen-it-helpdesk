@@ -1,11 +1,14 @@
 /**
- * Real-browser acceptance: editable Workspace on the Project Setup form
+ * Real-browser acceptance: the Project Setup form
  * (/projects/new?projectRequestId=…).
- *  - Defaults to the approved request's Workspace.
- *  - The setup user can choose another Workspace where they may create
- *    Projects; the Project is created there.
+ *  - "Department Belongs to" defaults to the approved request's Department;
+ *    its options are the request's Department + Departments where the user
+ *    may create Projects. Choosing B creates the Project there.
+ *  - "Implemented by" offers every active Department (any Company): the
+ *    user implements in B and in C, where they hold no permission at all.
  *  - The Project Request is unchanged (department, status, requester, approver).
- *  - After reload, the Project lists under the NEW Workspace's scope only.
+ *  - After reload, the Project lists under its implementing Workspace (B),
+ *    not under the request's Department (A).
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-project-setup-workspace.ts
  */
@@ -30,7 +33,8 @@ async function main() {
   try {
     const deptA = await createDepartment({ name: `BV SetupWs A ${RUN_ID}`, slug: `bv-setupws-a-${RUN_ID}` });
     const deptB = await createDepartment({ name: `BV SetupWs B ${RUN_ID}`, slug: `bv-setupws-b-${RUN_ID}` });
-    ids.depts.push(deptA.id, deptB.id);
+    const deptC = await createDepartment({ name: `BV SetupWs C ${RUN_ID}`, slug: `bv-setupws-c-${RUN_ID}` }); // no rights there
+    ids.depts.push(deptA.id, deptB.id, deptC.id);
     const bcrypt = await import("bcryptjs");
     const hash = await bcrypt.hash(PASSWORD, 10);
     const mkRole = async (tag: string, keys: string[]) => {
@@ -61,15 +65,21 @@ async function main() {
     console.log("\n=== Project Setup Workspace ===\n");
     await page.goto(`${BASE_URL}/projects/new?projectRequestId=${request.id}`);
     await page.waitForSelector("#expected-start", { timeout: 60000 });
-    const wsField = page.locator("label", { hasText: /^Workspace/ }).locator("xpath=..");
-    const wsCombo = wsField.getByRole("combobox");
-    check("Workspace selector shown on the setup form, preselected to the request's Workspace", (await wsCombo.innerText()).includes(deptA.name) && (await wsField.getByText("Defaults to the Project Request's Workspace").count()) === 1);
+    const wsCombo = page.locator("#project-belongs-to");
+    check("Department Belongs to shown on the setup form, preselected to the request's Department (A)", (await wsCombo.innerText()).includes(deptA.name));
     await wsCombo.click();
-    const options = page.getByRole("option");
-    const optionTexts = await options.allInnerTexts();
-    check("Options = the request's Workspace + Workspaces where the user may create Projects", optionTexts.some((t) => t.includes(deptA.name)) && optionTexts.some((t) => t.includes(deptB.name)), JSON.stringify(optionTexts));
+    const optionTexts = await page.getByRole("listbox").getByRole("option").allInnerTexts();
+    check("Belongs to options = the request's Department (A) + Departments where the user may create Projects (B); not C", optionTexts.some((t) => t.includes(deptA.name)) && optionTexts.some((t) => t.includes(deptB.name)) && !optionTexts.some((t) => t.includes(deptC.name)), JSON.stringify(optionTexts));
     await page.getByRole("option", { name: new RegExp(deptB.name) }).click();
-    check("After choosing B, the field shows B and explains the request itself is unchanged", (await wsCombo.innerText()).includes(deptB.name) && (await wsField.getByText(/Changed from the request's Workspace/).count()) === 1);
+    check("After choosing B, Belongs to shows B", (await wsCombo.innerText()).includes(deptB.name));
+    const impl = page.getByTestId("project-implemented-by-multiselect");
+    await impl.locator("#project-implemented-by").click();
+    await impl.getByLabel("Search departments").fill(`BV SetupWs`);
+    const implOptions = await impl.getByTestId("workspace-option").allInnerTexts();
+    check("Implemented by offers every active Department, incl. C where the user holds no permission", [deptA.name, deptB.name, deptC.name].every((n) => implOptions.some((t) => t.includes(n))), JSON.stringify(implOptions));
+    await impl.getByTestId("workspace-option").filter({ hasText: deptB.name }).click();
+    await impl.getByTestId("workspace-option").filter({ hasText: deptC.name }).click();
+    await impl.getByLabel("Search departments").press("Escape");
 
     await page.locator('input[placeholder="Search by name or email…"]').first().fill(setupUser.email);
     await page.locator("#project-owners").getByRole("checkbox").first().check();
@@ -84,7 +94,9 @@ async function main() {
     check("Setup POST carries the chosen destination departmentId (B)", (setupReq.postDataJSON() as Record<string, unknown>).departmentId === deptB.id);
     await page.waitForURL(/\/projects\/[a-z0-9]+$/, { timeout: 30000 });
     const project = await prisma.project.findFirst({ where: { projectRequestId: request.id } });
-    check("Project created in the chosen Workspace (B) and linked to the request", !!project && project.departmentId === deptB.id);
+    check("Project created belonging to B and linked to the request", !!project && project.departmentId === deptB.id);
+    const implemented = project ? (await prisma.projectImplementationWorkspace.findMany({ where: { projectId: project.id }, select: { departmentId: true } })).map((w) => w.departmentId).sort().join() : "";
+    check("...implemented by B and C (no project.create needed in C)", implemented === [deptB.id, deptC.id].sort().join(), implemented);
     const after = await prisma.projectRequest.findUniqueOrThrow({ where: { id: request.id }, select: { departmentId: true, status: true, requesterId: true, approverId: true, approvedAt: true } });
     check("The Project Request is unchanged (department A, status, requester, approver, approval time)", JSON.stringify(after) === JSON.stringify(before));
 
@@ -96,7 +108,7 @@ async function main() {
     await page.goto(`${BASE_URL}/projects?departmentId=${deptA.id}`);
     await page.getByRole("heading", { name: /Projects/ }).first().waitFor({ timeout: 60000 });
     const inA = (await page.getByText(project?.title ?? "∅").count()) > 0;
-    check("After reload: the Project lists under Workspace B and not under the request's Workspace A", inB && !inA, JSON.stringify({ inB, inA }));
+    check("After reload: the Project lists under implementing Workspace B and not under the request's Department A", inB && !inA, JSON.stringify({ inB, inA }));
   } finally {
     await browser.close();
     const steps: [string, () => Promise<unknown>][] = [

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getCreatableDepartmentOptions } from "@/lib/services/department-scope-service";
+import { listActiveDepartmentPickerOptions } from "@/lib/services/department-service";
 import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/permissions";
 import { unauthorizedResponse, internalErrorResponse } from "@/lib/api-errors";
@@ -36,12 +37,10 @@ export async function GET(req: NextRequest) {
       // {id, name, companyName} — companyName lets the shared pickers disambiguate same-named Departments.
       return NextResponse.json(await getCreatableDepartmentOptions(session.user.id, session.user.role, permission));
     }
-    const departments = await prisma.department.findMany({
-      where: { isActive: true },
-      select: { id: true, name: true },
-      orderBy: { name: "asc" },
-    });
-    return NextResponse.json(departments);
+    // Every active Department of every Company, with its Company name
+    // ({ id, name, companyName }) — also the "Implemented by" candidates of
+    // the inline Project dialog (implementation needs no project.create).
+    return NextResponse.json(await listActiveDepartmentPickerOptions());
   } catch (error: any) {
     if (error.message === "Unauthorized") return unauthorizedResponse();
     return internalErrorResponse();

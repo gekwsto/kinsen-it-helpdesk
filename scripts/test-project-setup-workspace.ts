@@ -6,7 +6,8 @@
  *  - A different Workspace where the user may create Projects → the Project
  *    is created there; the Project Request (department, status, approver,
  *    requester) is unchanged and no approval step is repeated.
- *  - A Workspace without project.create → 403 forbidden_destination, nothing created.
+ *  - A destination (Belongs to) without project.create → 403 forbidden_destination, nothing created.
+ *  - "Implemented by" may be any active Department (no project.create needed).
  *  - Source authority unchanged: projectRequest.approve in the REQUEST's
  *    department is still required (project.create elsewhere isn't enough).
  *  - Destination-dependent checks follow the destination: Members must be
@@ -100,14 +101,13 @@ async function main() {
     console.log("\n=== Destination Workspace ===\n");
     as(setupUser);
     const r1 = await mkRequest("default");
-    // Decision 2: request approval authority never grants implementation
-    // authority — "Implemented by" the request's own Department (A) needs
-    // project.create in A, which setupUser does not hold.
-    const s1denied = await setup(r1.id, { implementationWorkspaces: [{ departmentId: deptA.id }] });
-    check("Implemented by the request's Department without project.create there → 403 forbidden_workspace, nothing created", s1denied.status === 403 && s1denied.json.code === "forbidden_workspace" && (await prisma.project.count({ where: { projectRequestId: r1.id } })) === 0, JSON.stringify(s1denied));
-    const s1 = await setup(r1.id, { implementationWorkspaces: [{ departmentId: deptB.id }] });
+    // Creation rule: project.create in the DESTINATION (Department Belongs
+    // to); the request's own Department is covered by the approve authority.
+    // "Implemented by" needs no project.create — here A and C, where
+    // setupUser holds no project.create at all.
+    const s1 = await setup(r1.id, { implementationWorkspaces: [{ departmentId: deptA.id }, { departmentId: deptC.id }] });
     const p1 = s1.json.id ? await prisma.project.findUniqueOrThrow({ where: { id: s1.json.id } }) : null;
-    check("No departmentId → Project belongs to the request's Department (A), implemented by B (project.create there)", s1.status === 201 && p1?.departmentId === deptA.id && p1?.projectRequestId === r1.id && (await prisma.projectImplementationWorkspace.count({ where: { projectId: p1!.id, departmentId: deptB.id } })) === 1);
+    check("No departmentId → Project belongs to the request's Department (A), implemented by A and C (no project.create needed there)", s1.status === 201 && p1?.departmentId === deptA.id && p1?.projectRequestId === r1.id && (await prisma.projectImplementationWorkspace.count({ where: { projectId: p1!.id, departmentId: { in: [deptA.id, deptC.id] } } })) === 2, JSON.stringify(s1));
 
     const r2 = await mkRequest("moved");
     const before2 = await snapshot(r2.id);

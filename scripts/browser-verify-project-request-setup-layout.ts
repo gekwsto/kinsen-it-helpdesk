@@ -369,9 +369,12 @@ async function main() {
         expectedBenefits: "Benefits text long enough for validation.",
         replacesExisting: false,
         intermediateApproverIds: [admin.id],
+        // The destination Department is required (createProjectRequestSchema).
+        departmentId: dept.id,
       })
     );
     const submitted = await submitRes.json();
+    if (submitRes.status !== 201) throw new Error(`Fixture setup failed: request submission returned ${submitRes.status} ${JSON.stringify(submitted)}`);
     requestIds.push(submitted.id);
 
     fixtureSession = { user: { id: admin.id, role: Role.ADMIN, customRoleId: null } };

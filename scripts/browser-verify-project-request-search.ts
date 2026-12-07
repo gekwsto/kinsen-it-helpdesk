@@ -168,7 +168,7 @@ async function main() {
     await page.fill("#description", "A description that is definitely long enough for validation.");
     await page.locator("#importance").click();
     await page.getByRole("option", { name: /medium/i }).click();
-    await page.fill("#teamConcerned", "Engineering");
+    // Team Concerned is an optional Department multi-select now — left empty.
     await page.fill("#expectedBenefits", "Benefits text that is definitely long enough for validation.");
 
     const [submitResponse] = await Promise.all([

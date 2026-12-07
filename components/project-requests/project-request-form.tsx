@@ -20,9 +20,9 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { WorkspaceCombobox } from "@/components/projects/workspace-combobox";
+import { WorkspaceMultiSelect, type WorkspaceMultiSelectOption } from "@/components/projects/workspace-multi-select";
 import { Loader2 } from "lucide-react";
 import { PROJECT_PRIORITY_LABEL } from "@/lib/project-priority";
-import { defaultIntermediateApproverIds } from "@/lib/project-request-approver-defaults";
 
 interface DepartmentOption {
   id: string;
@@ -80,14 +80,21 @@ interface ProjectRequestFormProps {
    * one of these; POST /api/project-requests re-checks it authoritatively.
    */
   skipFinalDepartmentIds: string[];
+  /**
+   * "Team Concerned" options: every ACTIVE Department in every Company
+   * (listActiveDepartmentPickerOptions), independent of the requester's
+   * memberships and active Department. POST /api/project-requests re-checks
+   * every selected id.
+   */
+  teamConcernedOptions: WorkspaceMultiSelectOption[];
 }
 
 const IMPORTANCE_LEVELS = [1, 2, 3] as const;
 
-export function ProjectRequestForm({ departments, defaultDepartmentId, intermediateApproverOptions, approverUsers, managerStatus, managerUnavailableMessage, skipFinalDepartmentIds }: ProjectRequestFormProps) {
-  // Default selection: the verified DIRECT manager(s) (level 1), when
-  // available — removable / replaceable like any other selection.
-  const defaultApproverIds = defaultIntermediateApproverIds(managerStatus, intermediateApproverOptions);
+export function ProjectRequestForm({ departments, defaultDepartmentId, intermediateApproverOptions, approverUsers, managerStatus, managerUnavailableMessage, skipFinalDepartmentIds, teamConcernedOptions }: ProjectRequestFormProps) {
+  // No automatic pre-selection: Intermediate Approver(s) always start EMPTY.
+  // Verified managers stay identified ("Your manager" / "Manager · level n")
+  // and listed first among the available users.
   const managerLevelById = new Map(intermediateApproverOptions.map((u) => [u.id, u.level]));
   const router = useRouter();
   const [submitting, setSubmitting] = useState(false);
@@ -106,7 +113,8 @@ export function ProjectRequestForm({ departments, defaultDepartmentId, intermedi
       importance: 2,
       replacesExisting: false,
       departmentId: defaultDepartmentId,
-      intermediateApproverIds: defaultApproverIds,
+      teamConcernedDepartmentIds: [],
+      intermediateApproverIds: [],
       skipIntermediateApproval: false,
       skipFinalApproval: false,
     },
@@ -116,6 +124,7 @@ export function ProjectRequestForm({ departments, defaultDepartmentId, intermedi
   const departmentId = watch("departmentId");
   const replacesExisting = watch("replacesExisting");
   const intermediateApproverIds = watch("intermediateApproverIds") ?? [];
+  const teamConcernedDepartmentIds = watch("teamConcernedDepartmentIds") ?? [];
   const skipIntermediateApproval = !!watch("skipIntermediateApproval");
   const skipFinalApproval = !!watch("skipFinalApproval");
   // Skip Final Approval eligibility follows the SELECTED department — re-
@@ -268,11 +277,23 @@ export function ProjectRequestForm({ departments, defaultDepartmentId, intermedi
           </div>
 
           <div className="space-y-2">
-            <Label htmlFor="teamConcerned">
+            <Label htmlFor="teamConcernedDepartmentIds">
               Team concerned <span className="text-xs font-normal text-muted-foreground">(optional)</span>
             </Label>
-            <Input id="teamConcerned" placeholder="Which team(s) this affects" {...register("teamConcerned")} />
-            {errors.teamConcerned && <p className="text-xs text-destructive">{errors.teamConcerned.message}</p>}
+            <WorkspaceMultiSelect
+              id="teamConcernedDepartmentIds"
+              options={teamConcernedOptions}
+              value={teamConcernedDepartmentIds}
+              onChange={(ids) => setValue("teamConcernedDepartmentIds", ids, { shouldValidate: true })}
+              placeholder="Select the department(s) this affects"
+              alwaysShowCompany
+              aria-describedby="teamConcernedDepartmentIds-helper"
+              invalid={!!errors.teamConcernedDepartmentIds}
+            />
+            <p id="teamConcernedDepartmentIds-helper" className="text-xs text-muted-foreground">
+              Any department in any company. They become the Project&apos;s &quot;Implemented by&quot; departments when it is set up (editable then).
+            </p>
+            {errors.teamConcernedDepartmentIds && <p className="text-xs text-destructive">{errors.teamConcernedDepartmentIds.message as string}</p>}
           </div>
 
           <div className="space-y-2">
@@ -309,7 +330,7 @@ export function ProjectRequestForm({ departments, defaultDepartmentId, intermedi
               </Label>
               <p id="intermediateApproverIds-helper" className="text-xs text-muted-foreground">
                 {managerStatus === "has_candidates"
-                  ? "Your manager is selected by default. You can remove them or choose any other active user(s) — all selected must approve before it goes to final approval."
+                  ? "Select who must intermediate-approve this request — your manager is listed first and marked. You can choose any active user(s); all selected must approve before it goes to final approval."
                   : managerStatus === "no_manager"
                     ? "You have no manager on record. Select any active user(s) to intermediate-approve this request, or leave it empty to skip Intermediate Approval."
                     : `${managerUnavailableMessage ?? "Your manager could not be verified."} Select any active user(s) to intermediate-approve this request, or tick Skip Intermediate Approval.`}

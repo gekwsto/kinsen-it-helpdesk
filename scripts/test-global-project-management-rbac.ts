@@ -355,8 +355,22 @@ async function main() {
     const duList = await scope.buildProjectListWhere(deptUser.id, deptUser.role);
     check("10h. department user: own Department's Project only", (await countProjects(duList)) === 1 && (await scope.canActOnEntity(deptUser.id, deptUser.role, deptA.id, "project.edit")) && !(await scope.canActOnEntity(deptUser.id, deptUser.role, deptB.id, "project.edit")));
     check("10i. department user: unchanged membership workspace", (await workspace.resolveActiveWorkspace(deptUser.id, deptUser.role, null)).departmentId === deptA.id);
-    const unaffectedRoles = await prisma.rolePermission.count({ where: { roleKey: { notIn: ["ADMIN", ...roleKeys] }, permission: { key: { in: ["project.scope.all", "activity.scope.all", "projectRequest.scope.all"] } } } });
-    check("10j. no pre-existing role holds a scope key (migration granted none)", unaffectedRoles === 0, `found ${unaffectedRoles}`);
+    // Isolated from real/custom role data (an administrator may legitimately
+    // grant scope keys to their own roles): the MIGRATION and the SEED grant
+    // the scope keys to no role but ADMIN, and a freshly created role holds none.
+    {
+      const fs = await import("node:fs");
+      const SCOPE_KEYS = ["project.scope.all", "activity.scope.all", "projectRequest.scope.all"];
+      const migrationSql = fs.readFileSync("prisma/migrations/20261214090000_global_project_management_scope_permissions/migration.sql", "utf8").replace(/^--.*$/gm, "");
+      const grantedRoleKeys = Array.from(migrationSql.matchAll(/INSERT INTO "RolePermission"[\s\S]*?SELECT '([A-Z_]+)'/g)).map((m) => m[1]);
+      const seedSrc = fs.readFileSync("prisma/seed.ts", "utf8");
+      const rolePermsBlock = seedSrc.slice(seedSrc.indexOf("const ROLE_PERMISSIONS"), seedSrc.indexOf("};", seedSrc.indexOf("const ROLE_PERMISSIONS")));
+      const fresh = await makeRole("FRESH_NO_GRANTS", RoleScope.GLOBAL, []);
+      const freshScope = await prisma.rolePermission.count({ where: { roleKey: fresh.key, permission: { key: { in: SCOPE_KEYS } } } });
+      check("10j. scope keys are auto-granted to no role but ADMIN: migration grants ADMIN only, the seed names them for no role, a new role holds none",
+        JSON.stringify(grantedRoleKeys) === JSON.stringify(["ADMIN"]) && !SCOPE_KEYS.some((k) => rolePermsBlock.includes(`"${k}"`)) && /ADMIN: PERMISSIONS\.map\(\(p\) => p\.key\)/.test(rolePermsBlock) && freshScope === 0,
+        JSON.stringify({ grantedRoleKeys, freshScope }));
+    }
   } finally {
     console.log("\nCleaning up test data...\n");
     const steps: Array<[string, () => Promise<unknown>]> = [

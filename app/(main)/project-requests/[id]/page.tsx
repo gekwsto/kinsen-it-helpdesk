@@ -1,4 +1,6 @@
 import { formatDateTime } from "@/lib/utils";
+import { listActiveDepartmentPickerOptions } from "@/lib/services/department-service";
+import { formatTeamConcerned, TEAM_CONCERNED_DEPARTMENTS_SELECT } from "@/lib/project-request-team-concerned";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { redirect, notFound } from "next/navigation";
@@ -40,6 +42,7 @@ export default async function ProjectRequestDetailPage({
         orderBy: { createdAt: "asc" },
       },
       project: { select: { id: true, title: true } },
+      teamConcernedDepartments: TEAM_CONCERNED_DEPARTMENTS_SELECT,
     },
   });
   if (!request) notFound();
@@ -148,7 +151,7 @@ export default async function ProjectRequestDetailPage({
             title: request.title,
             description: request.description ?? "",
             importance: request.importance ?? 2,
-            teamConcerned: request.teamConcerned ?? "",
+            teamConcernedDepartmentIds: request.teamConcernedDepartments.map((d) => d.id),
             expectedBenefits: request.expectedBenefits ?? "",
             replacesExisting: request.replacesExisting,
             replacementDescription: request.replacementDescription ?? "",
@@ -159,6 +162,15 @@ export default async function ProjectRequestDetailPage({
               ? destinationDepartments
               : [{ id: request.department.id, name: `${request.department.name} (inactive)` }, ...destinationDepartments]
           }
+          teamConcernedOptions={[
+            ...(await listActiveDepartmentPickerOptions()),
+            // Current selections whose Department has since been deactivated:
+            // kept (labelled inactive), never newly selectable.
+            ...request.teamConcernedDepartments
+              .filter((d) => !d.isActive)
+              .map((d) => ({ id: d.id, name: d.name, companyName: d.company?.name ?? d.businessUnit?.company?.name ?? null, inactive: true })),
+          ]}
+          legacyTeamConcerned={request.teamConcerned}
           pendingApproverIds={request.intermediateApprovers.filter((a) => a.status === "PENDING").map((a) => a.approver.id)}
           decidedApprovers={request.intermediateApprovers.filter((a) => a.status === "APPROVED" || a.status === "REJECTED").map((a) => a.approver)}
           candidateUsers={candidateUsers}
@@ -178,7 +190,7 @@ export default async function ProjectRequestDetailPage({
           label="Importance level"
           value={request.importance != null ? PROJECT_PRIORITY_LABEL[request.importance] ?? String(request.importance) : "Not recorded"}
         />
-        <Field label="Team concerned" value={request.teamConcerned ?? "Not recorded"} />
+        <Field label="Team concerned" value={formatTeamConcerned(request.teamConcernedDepartments, request.teamConcerned)} />
         <Field label="Expected benefits" value={request.expectedBenefits ?? "Not recorded"} multiline />
         <Field label="Replaces an existing solution/project" value={request.replacesExisting ? "Yes" : "No"} />
         {request.replacesExisting && request.replacementDescription && (

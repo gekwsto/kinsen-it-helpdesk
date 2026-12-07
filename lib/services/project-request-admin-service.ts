@@ -26,6 +26,7 @@
  * APPROVED/REJECTED decisions are never modified. Nothing is impersonated:
  * an override never marks an approver's row APPROVED. No deletion exists.
  */
+import { validateTeamConcernedDepartmentIds } from "@/lib/services/department-service";
 import { prisma } from "@/lib/prisma";
 import { Role, type Prisma, type ProjectRequestStatus, type ProjectRequestAuditAction, type IntermediateApprovalStatus } from "@prisma/client";
 import { createInAppNotification, dispatchCreatedNotification } from "@/lib/notifications/create-notification";
@@ -106,77 +107,9 @@ export function adminActionAvailability(r: AdminLifecycleInput, adminId: string)
 }
 
 // ─── History (all requests) ─────────────────────────────────────────────────
-
-export interface AdminHistoryFilters {
-  companyId?: string;
-  departmentId?: string;
-  status?: ProjectRequestStatus;
-  requesterId?: string;
-  approverId?: string;
-}
-
-const STATUSES: ProjectRequestStatus[] = ["PENDING_INTERMEDIATE_APPROVAL", "PENDING_APPROVAL", "APPROVED", "REJECTED", "IMPORTED"];
-
-export function parseAdminHistoryFilters(params: Record<string, string | undefined>): AdminHistoryFilters {
-  const clean = (v: string | undefined) => (v && v.trim() ? v.trim() : undefined);
-  const status = clean(params.status);
-  return {
-    companyId: clean(params.companyId),
-    departmentId: clean(params.departmentId),
-    status: status && (STATUSES as string[]).includes(status) ? (status as ProjectRequestStatus) : undefined,
-    requesterId: clean(params.requesterId),
-    approverId: clean(params.approverId),
-  };
-}
-
-/**
- * The ADMIN History query: EVERY Project Request (all statuses, all
- * companies/departments, converted or not) — independent of the active
- * workspace, memberships and involvement — narrowed only by the explicit
- * filters. Company matches a department placed directly in the company or
- * through one of its Business Units. Approver matches the final approver or
- * any intermediate approver assignment (whatever its state).
- */
-export function buildAdminHistoryWhere(f: AdminHistoryFilters): Prisma.ProjectRequestWhereInput {
-  const and: Prisma.ProjectRequestWhereInput[] = [];
-  if (f.companyId) and.push({ department: { OR: [{ companyId: f.companyId }, { businessUnit: { companyId: f.companyId } }] } });
-  if (f.departmentId) and.push({ departmentId: f.departmentId });
-  if (f.status) and.push({ status: f.status });
-  if (f.requesterId) and.push({ requesterId: f.requesterId });
-  if (f.approverId) and.push({ OR: [{ approverId: f.approverId }, { intermediateApprovers: { some: { approverId: f.approverId } } }] });
-  return and.length > 0 ? { AND: and } : {};
-}
-
-export interface AdminHistoryFilterOptions {
-  companies: { id: string; name: string }[];
-  departments: { id: string; name: string; companyId: string | null; isActive: boolean }[];
-  requesters: { id: string; name: string | null; email: string }[];
-  approvers: { id: string; name: string | null; email: string }[];
-}
-
-export async function getAdminHistoryFilterOptions(): Promise<AdminHistoryFilterOptions> {
-  const userSelect = { id: true, name: true, email: true } as const;
-  const [companies, departments, requesters, approvers] = await Promise.all([
-    prisma.company.findMany({ select: { id: true, name: true }, orderBy: { name: "asc" } }),
-    prisma.department.findMany({
-      where: { projectRequests: { some: {} } },
-      select: { id: true, name: true, isActive: true, companyId: true, businessUnit: { select: { companyId: true } } },
-      orderBy: { name: "asc" },
-    }),
-    prisma.user.findMany({ where: { projectRequestsSubmitted: { some: {} } }, select: userSelect, orderBy: { name: "asc" } }),
-    prisma.user.findMany({
-      where: { OR: [{ projectRequestsApproved: { some: {} } }, { projectRequestIntermediateApprovals: { some: {} } }] },
-      select: userSelect,
-      orderBy: { name: "asc" },
-    }),
-  ]);
-  return {
-    companies,
-    departments: departments.map((d) => ({ id: d.id, name: d.name, isActive: d.isActive, companyId: d.companyId ?? d.businessUnit?.companyId ?? null })),
-    requesters,
-    approvers,
-  };
-}
+// The Administrator's History scope is every Project Request; its filters are
+// the shared list filters (lib/services/project-request-list-filters.ts),
+// used by every tab and every user.
 
 // ─── Audit read ─────────────────────────────────────────────────────────────
 
@@ -214,6 +147,7 @@ const lockedSelect = {
   description: true,
   importance: true,
   teamConcerned: true,
+  teamConcernedDepartments: { select: { id: true } },
   expectedBenefits: true,
   replacesExisting: true,
   replacementDescription: true,
@@ -261,6 +195,7 @@ function detailState(r: LockedRequest) {
     description: r.description,
     importance: r.importance,
     teamConcerned: r.teamConcerned,
+    teamConcernedDepartmentIds: r.teamConcernedDepartments.map((d) => d.id).sort(),
     expectedBenefits: r.expectedBenefits,
     replacesExisting: r.replacesExisting,
     replacementDescription: r.replacementDescription,
@@ -374,11 +309,19 @@ export async function adminEditProjectRequest(
   return runAdminAction(requestId, adminId, async (tx) => {
     const r = await lockAndLoad(tx, requestId);
     requireStage(adminActionAvailability(r, adminId).edit, r, "This request can no longer be edited (it is rejected, imported or already converted into a Project).");
+    // Team Concerned: same rules as creation; Departments already on the
+    // request may stay even if since deactivated (never silently lost).
+    const currentTeamIds = r.teamConcernedDepartments.map((d) => d.id);
+    if (!(await validateTeamConcernedDepartmentIds(input.teamConcernedDepartmentIds, currentTeamIds))) {
+      throw new AdminAbort({ code: "invalid_input", field: "teamConcernedDepartmentIds", message: "One or more selected Team Concerned departments don't exist or are no longer active." });
+    }
     const next = {
       title: input.title,
       description: input.description,
       importance: input.importance,
-      teamConcerned: input.teamConcerned,
+      // The historical free text is never edited here — carried over as is.
+      teamConcerned: r.teamConcerned,
+      teamConcernedDepartmentIds: [...input.teamConcernedDepartmentIds].sort(),
       expectedBenefits: input.expectedBenefits,
       replacesExisting: input.replacesExisting,
       replacementDescription: input.replacesExisting ? input.replacementDescription ?? null : null,
@@ -443,10 +386,14 @@ export async function adminEditProjectRequest(
         });
       }
     }
-    const detailsChanged = (Object.keys(next) as (keyof typeof next)[]).some((k) => next[k] !== before[k]);
+    const detailsChanged = (Object.keys(next) as (keyof typeof next)[]).some((k) => JSON.stringify(next[k]) !== JSON.stringify(before[k]));
     if (!departmentChanged && !detailsChanged) throw new AdminAbort({ code: "no_changes" });
 
-    await tx.projectRequest.update({ where: { id: requestId }, data: { ...next, departmentId: dept.departmentId } });
+    const { teamConcernedDepartmentIds: nextTeamIds, ...nextColumns } = next;
+    await tx.projectRequest.update({
+      where: { id: requestId },
+      data: { ...nextColumns, departmentId: dept.departmentId, teamConcernedDepartments: { set: nextTeamIds.map((id) => ({ id })) } },
+    });
     // The final decision (if any) is carried over UNCHANGED — recorded on
     // both sides so the trail shows it was made under the previous department.
     const finalDecision = { approverId: r.approverId, approvedAt: r.approvedAt?.toISOString() ?? null };

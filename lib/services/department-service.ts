@@ -186,3 +186,43 @@ export const getDefaultLegacyDepartmentId = cache(async (): Promise<string | nul
   });
   return department?.id ?? null;
 });
+
+
+export interface DepartmentPickerOption {
+  id: string;
+  name: string;
+  /** The Department's Company (directly, or through its Business Unit); null when it has none. */
+  companyName: string | null;
+}
+
+/**
+ * Every ACTIVE Department in every Company, alphabetical, with its Company
+ * name — independent of the caller's memberships, active Department or
+ * permissions. For pickers whose choice grants nothing by itself (Project
+ * Request "Team Concerned", a Project's "Implemented by" in Project Edit):
+ * every write that uses the choice is re-validated server-side.
+ */
+export async function listActiveDepartmentPickerOptions(): Promise<DepartmentPickerOption[]> {
+  const rows = await prisma.department.findMany({
+    where: { isActive: true },
+    select: { id: true, name: true, company: { select: { name: true } }, businessUnit: { select: { company: { select: { name: true } } } } },
+  });
+  return rows
+    .map((d) => ({ id: d.id, name: d.name, companyName: d.company?.name ?? d.businessUnit?.company?.name ?? null }))
+    .sort((a, b) => a.name.localeCompare(b.name, "el", { sensitivity: "base" }) || (a.companyName ?? "").localeCompare(b.companyName ?? "", "el", { sensitivity: "base" }));
+}
+
+/**
+ * Project Request Team Concerned ids: every id must be an existing
+ * Department; a NEWLY added one must be ACTIVE. Ids in `keepIds` (already on
+ * the request) may stay even if their Department has since been deactivated
+ * — a historical selection is never silently lost on an edit.
+ */
+export async function validateTeamConcernedDepartmentIds(ids: string[], keepIds: string[] = []): Promise<boolean> {
+  const unique = Array.from(new Set(ids));
+  if (unique.length === 0) return true;
+  const rows = await prisma.department.findMany({ where: { id: { in: unique } }, select: { id: true, isActive: true } });
+  if (rows.length !== unique.length) return false;
+  const kept = new Set(keepIds);
+  return rows.every((d) => d.isActive || kept.has(d.id));
+}

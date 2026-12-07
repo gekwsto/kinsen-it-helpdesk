@@ -137,8 +137,8 @@ async function main() {
       return { status: res.status(), id: body.id as string };
     }
     await page.goto(`${BASE_URL}/project-requests/new`);
-    await page.waitForSelector("#teamConcerned", { timeout: 30000 });
-    const teamLabel = (await page.locator('label[for="teamConcerned"]').innerText()).trim();
+    await page.waitForSelector("#teamConcernedDepartmentIds", { timeout: 30000 });
+    const teamLabel = (await page.locator('label[for="teamConcernedDepartmentIds"]').innerText()).trim();
     const benefitsLabel = (await page.locator('label[for="expectedBenefits"]').innerText()).trim();
     check("Team Concerned label shows (optional), no required asterisk", /\(optional\)/.test(teamLabel) && !teamLabel.includes("*"), teamLabel);
     check("Expected Benefits label shows (optional), no required asterisk", /\(optional\)/.test(benefitsLabel) && !benefitsLabel.includes("*"), benefitsLabel);
@@ -149,7 +149,7 @@ async function main() {
     const pr2 = await submitRequest(`BV Dur Reject ${RUN_ID}`);
     check("Second submission (reject target) -> 201", pr2.status === 201);
     const pr1Row = await prisma.projectRequest.findUniqueOrThrow({ where: { id: pr1.id } });
-    check("...Team Concerned and Expected Benefits persisted as null", pr1Row.teamConcerned === null && pr1Row.expectedBenefits === null);
+    check("...Team Concerned (no Departments, no text) and Expected Benefits persisted empty", pr1Row.teamConcerned === null && pr1Row.expectedBenefits === null && (await prisma.projectRequest.findUniqueOrThrow({ where: { id: pr1.id }, select: { _count: { select: { teamConcernedDepartments: true } } } }))._count.teamConcernedDepartments === 0);
     check("...request is awaiting FINAL approval (intermediate stage skipped by the requester)", pr1Row.status === "PENDING_APPROVAL" && pr1Row.intermediateApprovalSkipReason === "REQUESTER_OPTED_OUT");
 
     // ══════════════════════ 2. Final approval (detail) + rejection (list) without Business Assessment ══════════════════════

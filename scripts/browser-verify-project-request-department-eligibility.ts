@@ -22,11 +22,16 @@
 import { chromium, type Page, type ConsoleMessage } from "playwright";
 import { prisma } from "@/lib/prisma";
 import { createDepartment } from "@/lib/services/department-service";
+import bcrypt from "bcryptjs";
+import { AuthProvider, Role } from "@prisma/client";
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:3000";
-const ADMIN_EMAIL = process.env.VERIFY_EMAIL || "admin@kinsen.gr";
-const ADMIN_PASSWORD = process.env.VERIFY_PASSWORD || "Kinsen123!";
 const RUN_ID = Date.now();
+// Isolated fixture (never the real System Administrator account, whose
+// memberships are real data): a synthetic global ADMIN with ZERO
+// DepartmentMembership rows — the exact reported reproduction.
+const ADMIN_EMAIL = `bv-elig-admin-${RUN_ID}@kinsen.gr`;
+const ADMIN_PASSWORD = "BvEligAdmin123!";
 
 let passed = 0;
 let failed = 0;
@@ -89,6 +94,7 @@ async function main() {
   });
 
   const deptIds: string[] = [];
+  const fixtureUserIds: string[] = [];
   const typeIds: string[] = [];
   const requestIds: string[] = [];
   const browser = await chromium.launch();
@@ -96,9 +102,10 @@ async function main() {
   const failedRequests: string[] = [];
 
   try {
-    const admin = await prisma.user.findFirstOrThrow({ where: { email: ADMIN_EMAIL } });
+    const admin = await prisma.user.create({ data: { email: ADMIN_EMAIL, name: `BV Elig Admin ${RUN_ID}`, role: Role.ADMIN, authProvider: AuthProvider.CREDENTIALS, isActive: true, passwordHash: await bcrypt.hash(ADMIN_PASSWORD, 10) } });
+    fixtureUserIds.push(admin.id);
     const directMembershipCount = await prisma.departmentMembership.count({ where: { userId: admin.id } });
-    check("Fixture (real dev DB, not synthetic): the System Administrator account genuinely has ZERO direct DepartmentMembership rows — the exact reported reproduction", directMembershipCount === 0);
+    check("Fixture: a global System Administrator with ZERO direct DepartmentMembership rows — the exact reported reproduction", directMembershipCount === 0);
 
     const targetDept = await createDepartment({ name: `DRC Manual Primary Dept ${RUN_ID}`, slug: `drc-manual-primary-${RUN_ID}` });
     deptIds.push(targetDept.id);
@@ -146,7 +153,10 @@ async function main() {
     // Project Type was removed from the Project Request Form entirely — see
     // TaskType in prisma/schema.prisma, which moved this classification to
     // Activity instead. No field/selection to interact with here any more.
-    await page.fill("#teamConcerned", "Engineering");
+    // Team Concerned is an optional Department multi-select now — left empty.
+    // Intermediate Approver(s) start EMPTY (no automatic manager pre-selection):
+    // this flow has no manager stage, so the requester skips it explicitly.
+    await page.locator("#skipIntermediateApproval").check();
     await page.fill("#expectedBenefits", "Benefits text that is definitely long enough for validation.");
     const [submitResponse] = await Promise.all([
       page.waitForResponse((res) => res.url().endsWith("/api/project-requests") && res.request().method() === "POST", { timeout: 10000 }),
@@ -179,6 +189,10 @@ async function main() {
         teamConcerned: "Engineering",
         expectedBenefits: "Benefits text that is definitely long enough for validation.",
         replacesExisting: false,
+        // Complete, otherwise-valid body — so the 400 is the inactive
+        // department, not a missing required field.
+        intermediateApproverIds: [],
+        skipIntermediateApproval: true,
         departmentId: otherDept.id,
       },
     });
@@ -201,6 +215,9 @@ async function main() {
       // by link, not by an enumerated recipient list.
       ["notifications (by request link)", () => prisma.notification.deleteMany({ where: { link: { in: requestIds.map((id) => `/project-requests/${id}`) } } })],
       ["project requests", () => prisma.projectRequest.deleteMany({ where: { id: { in: requestIds } } })],
+      ["fixture notifications", () => prisma.notification.deleteMany({ where: { userId: { in: fixtureUserIds } } })],
+      ["fixture memberships", () => prisma.departmentMembership.deleteMany({ where: { userId: { in: fixtureUserIds } } })],
+      ["fixture admin", () => prisma.user.deleteMany({ where: { id: { in: fixtureUserIds } } })],
       ["project request types", () => prisma.taskType.deleteMany({ where: { id: { in: typeIds } } })],
       ...deptIds.flatMap((deptId): [string, () => Promise<unknown>][] => [
         [`ticket categories (${deptId})`, () => prisma.ticketCategory.deleteMany({ where: { departmentId: deptId } })],

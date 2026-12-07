@@ -1,6 +1,6 @@
 import { resolveProjectStatusWrite } from "@/lib/services/project-status-service";
 import { NextRequest, NextResponse } from "next/server";
-import { canCreateProjectInWorkspaces } from "@/lib/services/workspace-authorization-service";
+import { canCreateProjectInDepartment } from "@/lib/services/workspace-authorization-service";
 import { initializeProjectWorkspaces, auditActorFor, WorkspaceRuleError } from "@/lib/services/workspace-assignment-service";
 import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/permissions";
@@ -106,11 +106,12 @@ export async function POST(req: NextRequest) {
     const { memberEligibilitySource } = createProjectMemberEligibilitySchema.parse(body);
 
     // Multi-Workspace: two independent, REQUIRED concepts —
-    //  - "Department Belongs to" (departmentId): any ACTIVE Department
-    //    (approved; business ownership is not implementation authority);
-    //  - "Implemented by" (implementationWorkspaces): explicit, >= 1; the
-    //    caller needs project.create in EVERY selected Workspace
-    //    (workspace-authorization-service). Neither is derived from the other.
+    //  - "Department Belongs to" (departmentId): the destination; the caller
+    //    needs project.create there (canCreateProjectInDepartment — global
+    //    scope / ADMIN / DIRECTOR rules included);
+    //  - "Implemented by" (implementationWorkspaces): explicit, >= 1, any
+    //    ACTIVE Department of any Company; no project.create needed there
+    //    (same rule as Project Edit). Neither is derived from the other.
     if (!data.departmentId) {
       return NextResponse.json({ error: "Select the department this project belongs to.", code: "department_required", field: "departmentId" }, { status: 400 });
     }
@@ -122,9 +123,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Select an active department this project belongs to.", code: "invalid_department", field: "departmentId" }, { status: 400 });
     }
     const workspaceIds = data.implementationWorkspaces.map((w) => w.departmentId);
-    const createAuth = await canCreateProjectInWorkspaces({ userId: session.user.id, role: session.user.role, customRoleId: session.user.customRoleId }, workspaceIds);
-    if (!createAuth.ok) {
-      return NextResponse.json({ error: "You can't create projects implemented by one of the selected departments.", code: "forbidden_workspace", field: "implementationWorkspaces" }, { status: 403 });
+    if (!(await canCreateProjectInDepartment({ userId: session.user.id, role: session.user.role, customRoleId: session.user.customRoleId }, belongsTo.id))) {
+      return NextResponse.json({ error: "You can't create projects in the department this project belongs to.", code: "forbidden_department", field: "departmentId" }, { status: 403 });
     }
     const deptResolution = { departmentId: belongsTo.id };
 

@@ -5,10 +5,14 @@
  * global Activity progress row that section 12 edits and restores).
  *
  *  1. Creation requires "Implemented by"; duplicates rejected; create needs
- *     project.create in EVERY selected Workspace; associations + audit.
+ *     project.create in the Department the Project BELONGS TO (destination),
+ *     never in the implementing Workspaces (any active Department);
+ *     associations + audit.
  *  2. Project view: B or any W; unrelated users denied.
  *  3. Shared fields: project.edit@B only (a W-only editor is refused).
- *  4. Add/remove Workspace authorization (edit@B + create@X / edit@X);
+ *  4. Add/remove Workspace + implementation sub-department: project.edit@B
+ *     (Project management permission) — never create/edit in the added or
+ *     removed Department, and adding one grants nothing there;
  *     at least one Workspace; removal blocked while an Activity uses it.
  *  5. Activities: create in every selected W; inherit B; subset rule.
  *  6. Activity view/edit/cost drivers/delete/assign matrix.
@@ -74,7 +78,7 @@ async function main() {
   const progressRoute = await import("@/app/api/admin/activity-progress/route");
   const statusesRoute = await import("@/app/api/admin/activity-statuses/route");
   const { buildResourcePlanningActivityWhere } = await import("@/lib/services/resource-planning-service");
-  const { buildProjectListWhere, buildActivityListWhere } = await import("@/lib/services/department-scope-service");
+  const { buildProjectListWhere, buildActivityListWhere, resolveDepartmentForCreate } = await import("@/lib/services/department-scope-service");
   const authz = await import("@/lib/services/workspace-authorization-service");
 
   const deptIds: string[] = [];
@@ -140,11 +144,16 @@ async function main() {
     const dup = await projectsPOST(req({ title: `MWS dup ${RUN_ID}`, departmentId: B.id, ownerIds: [pmBX.id], implementationWorkspaces: ws(X.id, X.id) }));
     check("Duplicate Workspaces -> rejected by validation (422)", dup.status === 422 || dup.status === 400, String(dup.status));
     as(pmB);
-    const noCreateX = await projectsPOST(req({ title: `MWS noX ${RUN_ID}`, departmentId: B.id, ownerIds: [pmB.id], implementationWorkspaces: ws(X.id) }));
-    check("project.create missing in a selected Workspace -> 403", noCreateX.status === 403);
+    const implOnlyX = await projectsPOST(req({ title: `MWS implX ${RUN_ID}`, departmentId: B.id, ownerIds: [pmB.id], implementationWorkspaces: ws(X.id) }));
+    check("project.create in the destination (B) only, implemented by X (no rights there) -> 201", implOnlyX.status === 201, String(implOnlyX.status));
+    if (implOnlyX.status === 201) projectIds.push((await implOnlyX.json()).id);
+    check("...and creating it granted pmB nothing in X (still no project.create there)", "denied" in (await resolveDepartmentForCreate(pmB.id, Role.USER, X.id, "project.create")));
+    as(pmX);
+    const noCreateDest = await projectsPOST(req({ title: `MWS noDest ${RUN_ID}`, departmentId: Y.id, ownerIds: [pmX.id], implementationWorkspaces: ws(X.id) }));
+    check("project.create missing in the destination (Belongs to Y) -> 403 forbidden_department, even when implemented by the creator's own X", noCreateDest.status === 403 && (await noCreateDest.json()).code === "forbidden_department");
     as(pmBX);
     const created = await projectsPOST(req({ title: `MWS Shared ${RUN_ID}`, departmentId: B.id, ownerIds: [pmBX.id], implementationWorkspaces: ws(B.id, X.id) }));
-    check("project.create in every Workspace -> 201", created.status === 201, String(created.status));
+    check("project.create in the destination (B), implemented by B and X -> 201", created.status === 201, String(created.status));
     const projectId: string = (await created.json()).id;
     projectIds.push(projectId);
     const assoc = await prisma.projectImplementationWorkspace.findMany({ where: { projectId } });
@@ -155,10 +164,11 @@ async function main() {
     const initAudit = await prisma.workspaceAssignmentAuditEvent.findMany({ where: { entityType: "PROJECT", entityId: projectId } });
     check("WORKSPACES_INITIALIZED audit written in the same transaction", initAudit.some((e) => e.action === "WORKSPACES_INITIALIZED"));
 
-    // Business department may be one where the creator holds nothing (approved: any active Department)
-    as(pmX);
+    // A Project belonging to Y, implemented by X — created by someone allowed
+    // to create in Y (ADMIN), for the cross-Department visibility checks below.
+    as(admin, Role.ADMIN);
     const foreignB = await projectsPOST(req({ title: `MWS ForeignB ${RUN_ID}`, departmentId: Y.id, ownerIds: [pmX.id], implementationWorkspaces: ws(X.id) }));
-    check("Belongs to any active Department, implemented by an authorized Workspace -> 201", foreignB.status === 201, String(foreignB.status));
+    check("ADMIN: belongs to Y, implemented by X -> 201", foreignB.status === 201, String(foreignB.status));
     const foreignProjectId: string = (await foreignB.json()).id;
     projectIds.push(foreignProjectId);
 
@@ -183,12 +193,21 @@ async function main() {
 
     // ═══ 4. Workspace management ═══
     console.log("\n=== 4. Workspace add/remove ===\n");
-    as(pmB);
-    check("Add Y without project.create@Y -> 403", (await projectRoute.PATCH(req({ implementationWorkspaces: ws(B.id, X.id, Y.id) }, "PATCH"), ctx(projectId))).status === 403);
-    check("Remove X without project.edit@X -> 403", (await projectRoute.PATCH(req({ implementationWorkspaces: ws(B.id) }, "PATCH"), ctx(projectId))).status === 403);
     as(pmX);
-    check("Implementation sub-department on X by project.edit@X -> 200", (await projectRoute.PATCH(req({ implementationWorkspaces: [{ departmentId: B.id }, { departmentId: X.id, subDepartmentId: xSub.id }] }, "PATCH"), ctx(projectId))).status === 200);
+    check("project.edit only in implementing X (not @B): adding Y -> 403", (await projectRoute.PATCH(req({ implementationWorkspaces: ws(B.id, X.id, Y.id) }, "PATCH"), ctx(projectId))).status === 403);
+    check("...removing X -> 403", (await projectRoute.PATCH(req({ implementationWorkspaces: ws(B.id) }, "PATCH"), ctx(projectId))).status === 403);
+    check("...implementation sub-department on X -> 403", (await projectRoute.PATCH(req({ implementationWorkspaces: [{ departmentId: B.id }, { departmentId: X.id, subDepartmentId: xSub.id }] }, "PATCH"), ctx(projectId))).status === 403);
+    as(pmB);
+    const addY = await projectRoute.PATCH(req({ implementationWorkspaces: ws(B.id, X.id, Y.id) }, "PATCH"), ctx(projectId));
+    check("project.edit@B adds Y (no project.create@Y needed) -> 200", addY.status === 200, String(addY.status));
+    check("...and gains nothing in Y: still can't create Projects there, Y isn't in their Project list scope", "denied" in (await resolveDepartmentForCreate(pmB.id, Role.USER, Y.id, "project.create")) && "denied" in (await buildProjectListWhere(pmB.id, Role.USER, Y.id)));
+    check("project.edit@B removes Y again -> 200", (await projectRoute.PATCH(req({ implementationWorkspaces: ws(B.id, X.id) }, "PATCH"), ctx(projectId))).status === 200);
+    check("project.edit@B sets the implementation sub-department on X -> 200", (await projectRoute.PATCH(req({ implementationWorkspaces: [{ departmentId: B.id }, { departmentId: X.id, subDepartmentId: xSub.id }] }, "PATCH"), ctx(projectId))).status === 200);
     check("...stored on the X association", (await prisma.projectImplementationWorkspace.findUnique({ where: { projectId_departmentId: { projectId, departmentId: X.id } } }))?.subDepartmentId === xSub.id);
+    await prisma.department.update({ where: { id: Y.id }, data: { isActive: false } });
+    const addInactive = await projectRoute.PATCH(req({ implementationWorkspaces: ws(B.id, X.id, Y.id) }, "PATCH"), ctx(projectId));
+    check("An INACTIVE Department still can't be newly added (400)", addInactive.status === 400, String(addInactive.status));
+    await prisma.department.update({ where: { id: Y.id }, data: { isActive: true } });
     as(pmB);
     check("Sub-department of another department's Workspace -> 400", (await projectRoute.PATCH(req({ implementationWorkspaces: [{ departmentId: B.id, subDepartmentId: xSub.id }, { departmentId: X.id, subDepartmentId: xSub.id }] }, "PATCH"), ctx(projectId))).status >= 400);
     as(admin, Role.ADMIN);
@@ -222,9 +241,12 @@ async function main() {
     const mismatch = await activitiesPOST(req({ ...T, title: `MWS A mismatch ${RUN_ID}`, projectId, departmentId: Y.id, implementationWorkspaces: ws(X.id) }));
     check("Project Activity with a different business Department -> 400", mismatch.status === 400);
 
-    as(pmX);
+    // The user AUTHORIZED to manage Workspaces (project.edit@B) still can't
+    // remove one an Activity uses — the business rule, not authorization.
+    as(pmB);
     const blocked = await projectRoute.PATCH(req({ implementationWorkspaces: ws(B.id) }, "PATCH"), ctx(projectId));
-    check("Removing a Project Workspace still used by an Activity -> 409 workspace_in_use", blocked.status === 409);
+    check("Removing a Project Workspace still used by an Activity -> 409 workspace_in_use (even for project.edit@B)", blocked.status === 409);
+    check("...and the X association is kept", (await prisma.projectImplementationWorkspace.count({ where: { projectId, departmentId: X.id } })) === 1);
 
     // ═══ 6. Activity matrix ═══
     console.log("\n=== 6. Activity authorization matrix ===\n");

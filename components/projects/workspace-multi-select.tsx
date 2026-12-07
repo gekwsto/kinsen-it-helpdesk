@@ -26,6 +26,8 @@ interface WorkspaceMultiSelectProps {
   lockedIds?: Record<string, string>;
   "aria-describedby"?: string;
   invalid?: boolean;
+  /** Always label options as "Department · Company" (default: only when two Departments share a name). */
+  alwaysShowCompany?: boolean;
 }
 
 /**
@@ -36,7 +38,7 @@ interface WorkspaceMultiSelectProps {
  * disambiguated by Company. The candidate list is server-resolved and
  * permission-scoped by the caller; this component never decides eligibility.
  */
-export function WorkspaceMultiSelect({ id, options, value, onChange, disabled, placeholder = "Select departments", lockedIds = {}, invalid, ...rest }: WorkspaceMultiSelectProps) {
+export function WorkspaceMultiSelect({ id, options, value, onChange, disabled, placeholder = "Select departments", lockedIds = {}, invalid, alwaysShowCompany = false, ...rest }: WorkspaceMultiSelectProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const containerRef = useRef<HTMLDivElement>(null);
@@ -49,7 +51,7 @@ export function WorkspaceMultiSelect({ id, options, value, onChange, disabled, p
     return counts;
   }, [options]);
   const label = (o: WorkspaceMultiSelectOption) =>
-    (duplicateNames.get(o.name.trim().toLowerCase()) ?? 0) > 1 && o.companyName ? `${o.name} · ${o.companyName}` : o.name;
+    (alwaysShowCompany || (duplicateNames.get(o.name.trim().toLowerCase()) ?? 0) > 1) && o.companyName ? `${o.name} · ${o.companyName}` : o.name;
   const byId = useMemo(() => new Map(options.map((o) => [o.id, o])), [options]);
   // Selected options FIRST (their given order), then the available ones —
   // shared rule (lib/selection-order.ts); search over name and Company.
@@ -57,16 +59,29 @@ export function WorkspaceMultiSelect({ id, options, value, onChange, disabled, p
     const matching = options.filter((o) => (!o.inactive || value.includes(o.id)) && matchesSearch(query, [o.name, o.companyName, label(o)]));
     return orderSelectedFirst(matching, (o) => value.includes(o.id)).ordered;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [options, query, value, duplicateNames]);
+  }, [options, query, value, duplicateNames, alwaysShowCompany]);
 
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) setOpen(false);
     };
+    // Escape closes only this dropdown — never an enclosing dialog (e.g. the
+    // Project Request admin edit dialog). Radix dialogs listen for Escape on
+    // the document in the CAPTURE phase, so it is intercepted one level
+    // earlier, on window (capture), while the dropdown is open.
+    const onEscape = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      setOpen(false);
+    };
     document.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onEscape, true);
     setTimeout(() => searchRef.current?.focus(), 0);
-    return () => document.removeEventListener("mousedown", onDown);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onEscape, true);
+    };
   }, [open]);
 
   const toggle = (optionId: string) => {

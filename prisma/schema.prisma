@@ -371,6 +371,8 @@ model Department {
   // Back-relation for the Organizational Audience extension — see
   // Project.audienceDepartments' own doc comment.
   audienceOfProjects      Project[]                    @relation("ProjectAudienceDepartments")
+  // Back-relation for ProjectRequest.teamConcernedDepartments.
+  teamConcernedInProjectRequests ProjectRequest[]      @relation("ProjectRequestTeamConcerned")
   activities              ProjectActivity[]
   // Named to disambiguate from requesterDepartmentProjectRequests below —
   // two independent relations to ProjectRequest now exist (target
@@ -2698,6 +2700,12 @@ model ProjectRequest {
   // boundary — createProjectRequestSchema is unchanged). Render as "Not
   // recorded" wherever shown when null — never a fabricated placeholder.
   teamConcerned                     String?
+  // Team Concerned as real Department relations (any active Department in
+  // any Company) — the structured successor of the free-text
+  // `teamConcerned` above, which is kept, untouched, for historical rows.
+  // Pre-populates the Project's "Implemented by" Workspaces at Project
+  // setup (editable there); never related to Department Belongs to.
+  teamConcernedDepartments          Department[] @relation("ProjectRequestTeamConcerned")
   expectedBenefits                  String? @db.Text
   // Legacy only — this was the requester-filled "Business Assessment" field
   // from the original form. The requester no longer fills ANY business

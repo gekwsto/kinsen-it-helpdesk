@@ -51,6 +51,8 @@ interface SendMailPayload {
     subject: string;
     body: { contentType: "HTML" | "Text"; content: string };
     toRecipients: Array<{ emailAddress: { address: string; name?: string } }>;
+    /** Optional, Microsoft Graph's native field; omitted (as before) by every caller that doesn't set it. */
+    ccRecipients?: Array<{ emailAddress: { address: string; name?: string } }>;
     replyTo?: Array<{ emailAddress: { address: string; name?: string } }>;
     internetMessageHeaders?: Array<{ name: string; value: string }>;
   };
@@ -201,7 +203,11 @@ function readAndValidateGraphCredentials(): GraphCredentials {
  * preview of the body (never the full page, never a token or secret).
  */
 async function readJsonResponse<T>(response: Response, requestedUrl: string): Promise<T> {
-  const text = await response.text();
+  return parseJsonBody<T>(await response.text(), response, requestedUrl);
+}
+
+/** readJsonResponse's parsing, for a body that was already read. */
+function parseJsonBody<T>(text: string, response: Response, requestedUrl: string): T {
   const contentType = response.headers.get("content-type") ?? "(none)";
   const looksLikeJson = contentType.toLowerCase().includes("application/json");
 
@@ -282,9 +288,23 @@ async function getAccessToken(): Promise<string> {
   return data.access_token;
 }
 
-async function graphRequest<T>(
+/**
+ * What a successful Graph response is expected to contain:
+ *  - "json" (default): a JSON body. 204 No Content returns undefined (as
+ *    before); any other empty or malformed body throws — an endpoint that
+ *    must return data never silently resolves with nothing.
+ *  - "noContent": an action endpoint with no response body, e.g. sendMail,
+ *    which Graph v1.0 answers with 202 Accepted and an EMPTY body. 202 or 204
+ *    with an empty body returns undefined; a body that is present must still
+ *    be valid JSON (and is returned parsed).
+ */
+export type GraphResponseExpectation = "json" | "noContent";
+
+/** Exported for the regression tests (scripts/test-microsoft-graph-response-handling.ts); app code uses `microsoftGraph`. */
+export async function graphRequest<T>(
   path: string,
-  options: RequestInit = {}
+  options: RequestInit = {},
+  expect: GraphResponseExpectation = "json"
 ): Promise<T> {
   const token = await getAccessToken();
   const baseUrl = "https://graph.microsoft.com/v1.0";
@@ -316,6 +336,11 @@ async function graphRequest<T>(
   }
 
   if (response.status === 204) return undefined as T;
+  if (expect === "noContent" && response.status === 202) {
+    const text = await response.text();
+    if (text.trim() === "") return undefined as T;
+    return parseJsonBody<T>(text, response, requestUrl);
+  }
   return readJsonResponse<T>(response, requestUrl);
 }
 
@@ -415,10 +440,16 @@ export const microsoftGraph = {
    * or an individual's personal mailbox.
    */
   async sendMail(payload: SendMailPayload): Promise<void> {
-    await graphRequest(`/users/${encodeURIComponent(getCentralMailbox())}/sendMail`, {
-      method: "POST",
-      body: JSON.stringify({ ...payload, saveToSentItems: true }),
-    });
+    // Graph v1.0 sendMail answers 202 Accepted with an EMPTY body (one
+    // request, no retry — a send is never repeated here).
+    await graphRequest(
+      `/users/${encodeURIComponent(getCentralMailbox())}/sendMail`,
+      {
+        method: "POST",
+        body: JSON.stringify({ ...payload, saveToSentItems: true }),
+      },
+      "noContent"
+    );
   },
 
   /**

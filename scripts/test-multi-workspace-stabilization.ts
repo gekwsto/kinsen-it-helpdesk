@@ -155,19 +155,26 @@ async function main() {
       ids.requests.push(pr.id);
       return pr;
     };
-    const setup = async (u: { id: string }, roleOf: any, pr: { id: string }, ws: string[]) => {
+    const setup = async (u: { id: string }, roleOf: any, pr: { id: string }, ws: string[], extra: Record<string, unknown> = {}) => {
       as(u, roleOf);
-      const res = await setupPOST(req({ title: `MWSS Setup ${RUN_ID}`, ownerIds: [u.id], expectedStartDate: "2027-01-04", expectedFinishDate: "2027-01-15", expenseTypeId: expense.id, implementationWorkspaces: ws.map((d) => ({ departmentId: d })) }, "POST"), ctx(pr.id));
+      const res = await setupPOST(req({ title: `MWSS Setup ${RUN_ID}`, ownerIds: [u.id], expectedStartDate: "2027-01-04", expectedFinishDate: "2027-01-15", expenseTypeId: expense.id, implementationWorkspaces: ws.map((d) => ({ departmentId: d })), ...extra }, "POST"), ctx(pr.id));
       const body = await res.json().catch(() => ({}));
       if (body.id) ids.projects.push(body.id);
       return { status: res.status, body };
     };
+    // Creation rule: project.create in the DESTINATION (Department Belongs
+    // to) — for request-origin setup the request's own Department is covered
+    // by the approval authority; "Implemented by" needs no project.create.
     const pr1 = await mkRequest("d2a");
-    let s = await setup(approverB, Role.USER, pr1, [B.id]);
-    check("Approver WITHOUT project.create in the request's own Department → 403 forbidden_workspace (approval ≠ implementation authority)", s.status === 403 && s.body.code === "forbidden_workspace", JSON.stringify(s));
+    let s = await setup(approverB, Role.USER, pr1, [X.id], { departmentId: X.id });
+    check("Approver choosing ANOTHER destination (X) without project.create there → 403 (can't create a Project in the selected Department)", s.status === 403 && /can't create a Project in the selected Department/.test(s.body.error ?? ""), JSON.stringify(s));
     check("...nothing created", (await prisma.project.count({ where: { projectRequestId: pr1.id } })) === 0);
-    s = await setup(approverCreatorB, Role.USER, pr1, [B.id]);
-    check("Approver WITH project.create in that Department → 201", s.status === 201, JSON.stringify(s));
+    s = await setup(approverB, Role.USER, pr1, [B.id, X.id]);
+    check("Approver (no project.create anywhere) → request's own Department as destination, implemented by B and X → 201", s.status === 201, JSON.stringify(s));
+    check("...implemented by exactly B and X", s.status === 201 && (await prisma.projectImplementationWorkspace.count({ where: { projectId: s.body.id } })) === 2);
+    const pr1b = await mkRequest("d2a2");
+    s = await setup(approverCreatorB, Role.USER, pr1b, [Y.id]);
+    check("Approver WITH project.create → 201 (implemented by Y, no rights there needed)", s.status === 201, JSON.stringify(s));
     const pr2 = await mkRequest("d2b");
     s = await setup(admin, Role.ADMIN, pr2, [X.id]);
     check("Global ADMIN semantics preserved → 201", s.status === 201, JSON.stringify(s));
