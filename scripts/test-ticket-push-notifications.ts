@@ -410,7 +410,7 @@ async function main() {
       check("12. Title is propagated correctly", shown?.title === pushData.title);
       check("   Body is propagated correctly", shown?.options.body === pushData.body);
       check("13. Notification data carries the /tickets/{id} link", shown?.options.data?.link === "/tickets/abc123");
-      check("   icon/badge point to a real branding asset (not the previously-missing /favicon.ico)", shown?.options.icon === "/kinsen_vertical.webp" && shown?.options.badge === "/kinsen_vertical.webp");
+      check("   icon/badge point to a real branding asset (not the previously-missing /favicon.ico)", shown?.options.icon === "/saracakis-emblem.png" && shown?.options.badge === "/saracakis-emblem.png" && fs.existsSync(path.join(process.cwd(), "public/saracakis-emblem.png")));
       check("   tag is set (stable per-link, so repeat pushes for the same ticket replace rather than pile up) and renotify is true", shown?.options.tag === pushData.link && shown?.options.renotify === true);
       check("   timestamp is a real epoch-ms number", typeof shown?.options.timestamp === "number" && shown!.options.timestamp > 0);
     }

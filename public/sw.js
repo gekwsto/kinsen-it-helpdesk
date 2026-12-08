@@ -4,8 +4,8 @@ self.addEventListener("push", (event) => {
   event.waitUntil(
     self.registration.showNotification(data.title || "IT Helpdesk" /* = APP_NAME, lib/branding.ts */, {
       body: data.body || "",
-      icon: "/kinsen_vertical.webp",
-      badge: "/kinsen_vertical.webp",
+      icon: "/saracakis-emblem.png", // Saracakis emblem (public/saracakis-emblem.png)
+      badge: "/saracakis-emblem.png",
       // Same-link pushes replace each other in the notification center
       // instead of piling up (e.g. a rapid pair of replies on the same
       // ticket) — renotify:true still alerts the user on the replacement,

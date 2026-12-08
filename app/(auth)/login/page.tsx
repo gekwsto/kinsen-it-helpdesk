@@ -5,7 +5,7 @@ import { auth, signIn, signOut } from "@/lib/auth";
 import { readRawSessionExpiryState } from "@/lib/session-expiry";
 import { sanitizeInternalDestination } from "@/lib/safe-redirect";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { CredentialsLoginForm } from "@/components/auth/credentials-login-form";
 
@@ -52,10 +52,13 @@ export default async function LoginPage({
       {/* Logo/Brand */}
       <div className="text-center mb-8">
         <div className="flex justify-center mb-4">
+          {/* Saracakis emblem only (no wordmark text), cut unchanged from the official logo. */}
           <img
-            src="/kinsen_logo_white.webp"
-            alt="Kinsen logo"
-            className="h-36 w-auto object-contain"
+            src="/saracakis-emblem.png"
+            alt="Saracakis Group of Companies"
+            width={310}
+            height={255}
+            className="h-28 sm:h-32 w-auto object-contain"
           />
         </div>
         <h1 className="text-2xl font-bold text-white tracking-tight">{APP_NAME}</h1>
@@ -74,13 +77,7 @@ export default async function LoginPage({
             "0 0 0 1px rgba(255,255,255,0.05), 0 24px 64px -12px rgba(0,0,0,0.7), 0 0 40px rgba(57,191,194,0.06)",
         }}
       >
-        <CardHeader className="text-center pb-4">
-          <CardTitle className="text-xl text-white">Welcome back</CardTitle>
-          <CardDescription className="text-slate-400">
-            Sign in with your Microsoft account to continue.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-5">
+        <CardContent className="space-y-5 pt-6">
           {message === "password_changed" && (
             <div className="rounded-md border border-green-500/30 bg-green-500/10 px-3 py-2.5 text-sm text-green-400">
               Password changed. Please sign in with your new password.

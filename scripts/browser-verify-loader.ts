@@ -148,7 +148,7 @@ async function main() {
     const page = await context.newPage();
     attachCapture(page, consoleErrors, failedRequests);
     page.on("response", (res) => {
-      if (res.url().includes("kinsen_vertical")) webpRequests.push({ url: res.url(), status: res.status() });
+      if (res.url().includes("saracakis-emblem")) webpRequests.push({ url: res.url(), status: res.status() });
     });
 
     console.log("\nLogging in as admin...\n");
@@ -380,8 +380,8 @@ async function main() {
     check("Overlay hidden after mobile navigation settles", (await overlaySettlesHidden(page)));
     await page.setViewportSize({ width: 1440, height: 900 });
 
-    // ── kinsen_vertical.webp asset check ──
-    console.log("\nkinsen_vertical.webp asset requests...\n");
+    // ── saracakis-emblem.png asset check ──
+    console.log("\nsaracakis-emblem.png asset requests...\n");
     // Force the slow-page scenario once more so the image is guaranteed to have rendered at least once.
     await page.goto(`${BASE_URL}/dashboard`);
     await waitForAppReady(page);
@@ -392,8 +392,8 @@ async function main() {
     await clickSidebarLink(page, { parentLabel: "Tickets", href: "/tickets" });
     await waitForAppReady(page);
     await context.unrouteAll({ behavior: "wait" }); // same in-flight-handler race as above
-    check("At least one request for kinsen_vertical.webp was made once the loader actually rendered", webpRequests.length > 0);
-    check("Every kinsen_vertical.webp request succeeded (2xx/3xx, no 404s)", webpRequests.every((r) => r.status < 400));
+    check("At least one request for saracakis-emblem.png was made once the loader actually rendered", webpRequests.length > 0);
+    check("Every saracakis-emblem.png request succeeded (2xx/3xx, no 404s)", webpRequests.every((r) => r.status < 400));
 
     // ── Number inputs ──
     console.log("\nNumber input spinner removal (goals/new)...\n");

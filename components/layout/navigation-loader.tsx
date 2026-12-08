@@ -232,10 +232,10 @@ function NavigationLoaderInner() {
     >
       <div className="flex flex-col items-center gap-3">
         <Image
-          src="/kinsen_vertical.webp"
+          src="/saracakis-emblem.png"
           alt=""
-          width={512}
-          height={512}
+          width={310}
+          height={255}
           className="h-16 w-16 object-contain animate-pulse motion-reduce:animate-none"
         />
         {visible && <span className="sr-only">Loading page…</span>}
