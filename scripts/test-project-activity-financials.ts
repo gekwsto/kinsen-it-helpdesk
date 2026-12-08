@@ -97,6 +97,7 @@ async function main() {
   const approvalPOST = (await import("@/app/api/project-requests/[id]/approval/route")).POST;
   const setupPOST = withImplementedBy("setup", (await import("@/app/api/project-requests/[id]/project/route")).POST);
   const taskTypesAdminPOST = (await import("@/app/api/admin/task-sub-types/route")).POST;
+  const taskTypesAdminPATCH = (await import("@/app/api/admin/task-sub-types/[id]/route")).PATCH;
   const { computeProjectFinancials } = await import("@/lib/services/project-financials-service");
 
   const deptIds: string[] = [];
@@ -450,11 +451,17 @@ async function main() {
     projGet = await (await projectsGET(jsonReq(undefined, "GET"), { params: Promise.resolve({ id: project.id }) })).json();
     check("...Project total reflects the new snapshot immediately: 1500 + 600 = 2100", projGet.estimatedCost === "2100");
 
-    // 37: a MASTER Task Type cost change must NEVER retroactively alter an
-    // existing Activity's snapshot or the Project total.
-    await prisma.taskSubType.update({ where: { id: taskTypeA.id }, data: { cost: 9999 } });
+    // 37: a MASTER Task Type cost change re-prices only OPEN Activities
+    // (lib/services/task-sub-type-cost-service.ts). Act1 — TaskTypeA's only
+    // Activity here — is COMPLETED, so its historical snapshot is preserved
+    // and the Project total must not move.
+    const sessionBeforeMasterBump = currentSession;
+    currentSession = { user: { id: adminUser.id, role: Role.ADMIN, customRoleId: null } };
+    const masterBumpRes = await taskTypesAdminPATCH(jsonReq({ cost: 9999 }, "PATCH"), { params: Promise.resolve({ id: taskTypeA.id }) });
+    currentSession = sessionBeforeMasterBump;
+    check("(fixture) Admin raises TaskTypeA's MASTER cost to 9999 through the admin route", masterBumpRes.status === 200);
     projGet = await (await projectsGET(jsonReq(undefined, "GET"), { params: Promise.resolve({ id: project.id }) })).json();
-    check("37. Bumping TaskTypeA's MASTER cost to 9999 does NOT change the Project total — still '2100', the frozen snapshot wins", projGet.estimatedCost === "2100");
+    check("37. Bumping TaskTypeA's MASTER cost to 9999 does NOT change the Project total — still '2100' (Act1 is COMPLETED: historical snapshot preserved)", projGet.estimatedCost === "2100");
 
     // 38: isolation — the manual Project's own aggregation is untouched by
     // anything happening on the request-origin Project.

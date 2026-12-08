@@ -136,7 +136,7 @@ async function main() {
     await login(page);
 
     console.log(`\n1. Open /projects/gantt -> today is immediately in the visible viewport (no click) ===\n`);
-    await page.goto(`${BASE_URL}/projects/gantt?departmentId=${dept.id}`);
+    await page.goto(`${BASE_URL}/projects/gantt?departmentId=${dept.id}&timeline=actual`);
     await page.waitForSelector('button:has-text("Today")', { timeout: 15000 });
     // Deterministic readiness (networkidle never settles: the header keeps a
     // persistent realtime EventSource open): the chart has rendered its
@@ -186,7 +186,7 @@ async function main() {
 
     console.log("\n5. Activities Gantt (/activities/gantt) also opens positioned on today ===\n");
     const page2 = await context.newPage();
-    await page2.goto(`${BASE_URL}/activities/gantt?departmentId=${dept.id}`);
+    await page2.goto(`${BASE_URL}/activities/gantt?departmentId=${dept.id}&timeline=actual`);
     await page2.waitForSelector('button:has-text("Today")', { timeout: 15000 });
     await waitForGanttReady(page2);
     await page2.waitForTimeout(200);

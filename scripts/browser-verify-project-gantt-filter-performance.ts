@@ -78,7 +78,7 @@ async function main() {
       { predecessorId: a10.id, successorId: a20.id, type: "FINISH_TO_START" },
     ],
   });
-  const ganttUrl = `${BASE}/projects/gantt?departmentId=${dept.id}`;
+  const ganttUrl = `${BASE}/projects/gantt?departmentId=${dept.id}&timeline=actual`;
 
   const browser = await chromium.launch();
   try {
@@ -236,13 +236,14 @@ async function main() {
     const priorityLabel = await pick("gantt-filter-priority-card", 1);
     const shownWhilePending = { status: (await page.locator("#gantt-filter-activity-status-card").innerText()).trim(), priority: (await page.locator("#gantt-filter-priority-card").innerText()).trim() };
     const bothKept = await page.waitForURL((u) => u.searchParams.has("activityStatus") && u.searchParams.has("priority"), { timeout: 30000 }).then(() => true).catch(() => false);
-    await page.unroute("**/projects/gantt?**");
+    await page.unrouteAll({ behavior: "wait" });
     await page.waitForFunction(() => !document.querySelector('[aria-busy="true"]'), null, { timeout: 30000 });
     const trig = async (id: string) => (await page.locator(`button[role="combobox"][id="${id}"]`).innerText()).trim();
     check("F0. while a filter navigation is pending: no full-screen loader, Gantt visible, in-page 'Updating…' shown", overlayOpacity === "0" && ganttVisible && updatingShown, { overlayOpacity, ganttVisible, updatingShown });
     check("F1a. 2nd filter chosen while the 1st navigation was still pending → BOTH kept in the final URL", bothKept && !committedEarly, { committedEarly, url: page.url() });
     check("F1c. while pending, both Selects already show the chosen values (no snap-back)", shownWhilePending.status === statusLabel && shownWhilePending.priority === priorityLabel, shownWhilePending);
-    check("F1b. both Selects show the chosen values", (await trig("gantt-filter-activity-status-card")) === statusLabel && (await trig("gantt-filter-priority-card")) === priorityLabel, { statusLabel, priorityLabel });
+    const finalShown = { status: await trig("gantt-filter-activity-status-card"), priority: await trig("gantt-filter-priority-card"), url: page.url() };
+    check("F1b. both Selects show the chosen values", finalShown.status === statusLabel && finalShown.priority === priorityLabel, { statusLabel, priorityLabel, finalShown });
     check("F2. the Gantt stayed mounted (no loading skeleton) and settled", (await page.evaluate(() => (window as any).__lostGantt)) === 0 && (await page.getByTestId("gantt-scroll").isVisible()));
     await page.getByTestId("gantt-clear-filters").first().click();
     await page.waitForURL((u) => !u.searchParams.has("activityStatus") && !u.searchParams.has("priority"), { timeout: 30000 });

@@ -2312,11 +2312,12 @@ model ProjectActivity {
   // completely unchanged by this rename.
   taskSubType              TaskSubType?                      @relation(fields: [taskSubTypeId], references: [id])
   taskSubTypeId            String?
-  // A HISTORICAL SNAPSHOT of taskSubType.cost at the moment it was set on
-  // this Activity (at creation, or whenever Task Sub Type is CHANGED
-  // during edit) — never recalculated just because the admin later
-  // changes the Task Sub Type's own current cost (renamed from
-  // taskTypeCost, same values, same semantics). When the selected Task
+  // A SNAPSHOT of taskSubType.cost, set at creation and whenever Task Sub
+  // Type is CHANGED during edit. While the Activity is OPEN (non-terminal,
+  // and its Project, if any, non-terminal) a later change of the master cost
+  // re-prices it, and reopening adopts the current master cost; once the
+  // Activity or its Project is terminal the snapshot is HISTORICAL and never
+  // re-priced (lib/services/task-sub-type-cost-service.ts). When the selected Task
   // Sub Type has NO configured cost (cost = null), this snapshot is also
   // null — NEVER coerced to 0; see
   // lib/services/project-financials-service.ts for how financial totals

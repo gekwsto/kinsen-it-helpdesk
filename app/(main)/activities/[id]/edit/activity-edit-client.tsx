@@ -107,6 +107,8 @@ interface ActivityDetailResponse {
   estimatedCost?: string | number | null;
   /** Server-derived — taskSubTypeCost × actualDays (0 unless currently COMPLETED). Never stored, never editable. */
   actualCost?: string | number | null;
+  /** Server-derived — the Activity or its Project is terminal: taskSubTypeCost is historical and never refreshed from the master cost by a save. */
+  costSnapshotFrozen?: boolean;
 }
 
 interface Props {
@@ -197,6 +199,9 @@ export function ActivityEditClient({ id, belongsToDepartments = [] }: Props) {
   // user switches Task Sub Type in this form, so a stale value never
   // silently carries over to a different subtype.
   const [manualEstimatedCost, setManualEstimatedCost] = useState("");
+  // Closed work: the stored (historical) cost snapshot for the Activity's own
+  // Task Sub Type — shown instead of that Sub Type's CURRENT master cost.
+  const [historicalCost, setHistoricalCost] = useState<{ taskSubTypeId: string; cost: number } | null>(null);
   // Expected Days — every Activity, same semantics as the Project-level
   // Expected Total Initial Days (shared ProjectDurationField): automatic =
   // working days of the Expected dates; manual = an override kept across
@@ -251,6 +256,11 @@ export function ActivityEditClient({ id, belongsToDepartments = [] }: Props) {
           setOwnerId(activity.ownerId ?? "");
           setTaskTypeId(activity.taskTypeId ?? "");
           setTaskSubTypeId(activity.taskSubTypeId ?? "");
+          setHistoricalCost(
+            activity.costSnapshotFrozen && activity.taskSubTypeId && activity.taskSubTypeCost !== null && activity.taskSubTypeCost !== undefined
+              ? { taskSubTypeId: activity.taskSubTypeId, cost: Number(activity.taskSubTypeCost) }
+              : null
+          );
           setExpectedDays(typeof activity.expectedDays === "number" ? activity.expectedDays : null);
           setExpectedDaysOverridden(!!activity.expectedDaysOverridden);
           setExpectedDaysManualText(activity.expectedDaysOverridden ? (typeof activity.expectedDays === "number" ? String(activity.expectedDays) : "") : null);
@@ -913,8 +923,14 @@ export function ActivityEditClient({ id, belongsToDepartments = [] }: Props) {
                         if this Activity is saved — never the authoritative
                         value; the server independently re-derives it from
                         the database. */}
-                    {selectedTaskSubType && selectedTaskSubType.cost !== null && (
-                      <p className="text-xs text-muted-foreground">Cost: {selectedTaskSubType.cost.toFixed(2)} EUR</p>
+                    {historicalCost && historicalCost.taskSubTypeId === taskSubTypeId ? (
+                      <p className="text-xs text-muted-foreground" data-testid="activity-task-sub-type-cost">
+                        Cost: {historicalCost.cost.toFixed(2)} EUR (historical — closed work keeps its cost)
+                      </p>
+                    ) : (
+                      selectedTaskSubType && selectedTaskSubType.cost !== null && (
+                        <p className="text-xs text-muted-foreground" data-testid="activity-task-sub-type-cost">Cost: {selectedTaskSubType.cost.toFixed(2)} EUR</p>
+                      )
                     )}
                     {taskSubTypeNeedsManualCost && (
                       <div className="space-y-2 pt-1">

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { lockTaskSubTypeCostShared } from "@/lib/services/task-sub-type-cost-service";
 import { loadWorkingCalendar } from "@/lib/services/working-calendar-service";
 import { areActiveRelatedUsers, canCreateActivityInDepartment, isAssignableInAnyWorkspace } from "@/lib/services/workspace-authorization-service";
 import { initializeActivityWorkspaces, auditActorFor, WorkspaceRuleError } from "@/lib/services/workspace-assignment-service";
@@ -365,6 +366,11 @@ export async function POST(req: NextRequest) {
     // at all (stays null, exactly like today).
     const actor = await auditActorFor(session.user.id);
     const activity = await prisma.$transaction(async (tx) => {
+      // Lock order: TaskSubType (shared) → Project → Activity. The configured
+      // cost is re-read under the lock, so a master cost change committing
+      // concurrently is never missed (lib/services/task-sub-type-cost-service.ts).
+      const lockedMaster = taskSubTypeId ? (await lockTaskSubTypeCostShared(tx, [taskSubTypeId])).get(taskSubTypeId) : undefined;
+      const costSnapshot = lockedMaster !== null && lockedMaster !== undefined ? lockedMaster : taskSubTypeCostSnapshot;
       const sequence = isRequestOriginProject && data.projectId ? await getAppendSequenceLocked(tx, data.projectId) : undefined;
       const created = await tx.projectActivity.create({
         data: {
@@ -377,7 +383,7 @@ export async function POST(req: NextRequest) {
           ownerId: ownerId || undefined,
           taskTypeId,
           taskSubTypeId: taskSubTypeId || undefined,
-          taskSubTypeCost: taskSubTypeCostSnapshot,
+          taskSubTypeCost: costSnapshot,
           expectedStartDate: expectedStartDate ? new Date(expectedStartDate) : undefined,
           expectedFinishDate: expectedFinishDate ? new Date(expectedFinishDate) : undefined,
           expectedDays,

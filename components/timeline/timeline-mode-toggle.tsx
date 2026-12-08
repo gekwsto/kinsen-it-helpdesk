@@ -18,11 +18,11 @@ interface TimelineModeToggleProps {
 }
 
 /**
- * Actual / Expected timeline switch, shared by Project Gantt and Resource
- * Planning. URL-driven (`?timeline=expected`; the default, Actual, is the
- * absence of the param) so the server re-resolves dates AND its date-range
- * filtering for the selected mode. Every other search param (filters,
- * department, view, from/to) is carried over untouched.
+ * Actual / Expected timeline switch, shared by Project Gantt, Activity Gantt
+ * and Resource Planning. URL-driven (`?timeline=actual`; the default,
+ * Expected, is the absence of the param) so the server re-resolves dates
+ * AND its date-range filtering for the selected mode. Every other search
+ * param (filters, department, view, from/to) is carried over untouched.
  */
 export function TimelineModeToggle({ mode, className }: TimelineModeToggleProps) {
   const router = useRouter();

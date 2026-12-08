@@ -1,3 +1,4 @@
+import { APP_NAME } from "@/lib/branding";
 import type { Metadata } from "next";
 import { Inter } from "next/font/google";
 import "./globals.css";
@@ -10,7 +11,7 @@ import { THEME_INIT_SCRIPT } from "@/components/theme/theme-script";
 const inter = Inter({ subsets: ["latin"] });
 
 export const metadata: Metadata = {
-  title: "Kinsen IT Helpdesk",
+  title: APP_NAME,
   description: "Internal IT Support Ticketing System",
 };
 

@@ -123,9 +123,13 @@ export function TaskSubTypeManagement({ types: initialTypes }: TaskSubTypeManage
         const err = await res.json();
         throw new Error(err.message ?? err.error ?? "Failed to update Task Sub Type");
       }
-      const updated = await res.json();
+      const { costPropagation, ...updated } = await res.json();
       setTypes((prev) => prev.map((t) => (t.id === updated.id ? { ...t, ...updated } : t)));
-      toast.success("Task Sub Type updated");
+      toast.success(
+        costPropagation
+          ? `Task Sub Type updated — ${costPropagation.updated} open Activit${costPropagation.updated === 1 ? "y" : "ies"} re-priced; closed work keeps its historical cost.`
+          : "Task Sub Type updated"
+      );
       setEditTarget(null);
       router.refresh();
     } catch (error: any) {
@@ -300,8 +304,9 @@ export function TaskSubTypeManagement({ types: initialTypes }: TaskSubTypeManage
             <div className="space-y-2">
               <Label htmlFor="edit-tasksubtype-cost">Cost (EUR)</Label>
               <p className="text-xs text-muted-foreground">
-                Optional — clear it for no fixed cost. Changing this does NOT affect Activities already created with this Task Sub
-                Type — they keep their own historical cost snapshot.
+                Optional — clear it for no fixed cost. A new cost also applies to open Activities using this Task Sub Type.
+                Completed or cancelled Activities, and every Activity of a completed or cancelled Project, keep their historical
+                cost. Clearing the cost leaves existing Activities unchanged.
               </p>
               <div className="relative">
                 <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-muted-foreground">€</span>

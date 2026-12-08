@@ -2,7 +2,7 @@ self.addEventListener("push", (event) => {
   const data = event.data ? event.data.json() : {};
   const link = data.link || "/";
   event.waitUntil(
-    self.registration.showNotification(data.title || "Kinsen IT Helpdesk", {
+    self.registration.showNotification(data.title || "IT Helpdesk" /* = APP_NAME, lib/branding.ts */, {
       body: data.body || "",
       icon: "/kinsen_vertical.webp",
       badge: "/kinsen_vertical.webp",

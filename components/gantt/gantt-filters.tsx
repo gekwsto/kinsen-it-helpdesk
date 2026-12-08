@@ -44,6 +44,8 @@ interface GanttFiltersProps {
   selectedParticipantId?: string;
   selectedPriority?: string;
   priorityOptions?: PriorityFilterOption[];
+  /** canonicalQuery() of the search params this server render was produced for (see useUrlFilterNavigation). */
+  renderedQuery?: string;
 }
 
 /**
@@ -66,13 +68,14 @@ export function GanttFilters({
   selectedParticipantId: serverParticipantId,
   selectedPriority: serverPriority,
   priorityOptions = CANONICAL_PRIORITY_OPTIONS,
+  renderedQuery,
 }: GanttFiltersProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const hydrated = useHydrated();
   // Shared optimistic URL-filter navigation (hooks/use-url-filter-navigation.ts):
   // pending choices compose and stay displayed; the current Gantt stays
   // visible (no global loader) while this card shows "Updating…".
-  const { push, shown, pending, isPending, searchParams } = useUrlFilterNavigation();
+  const { push, shown, pending, isPending, searchParams } = useUrlFilterNavigation({ renderedQuery });
   const selectedCompanyId = shown("companyId", serverCompanyId);
   // A cleared department falls back to the workspace default, which only the
   // server knows — keep showing the current one until it answers.

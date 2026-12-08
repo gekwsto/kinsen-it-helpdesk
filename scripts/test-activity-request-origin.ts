@@ -373,7 +373,7 @@ async function main() {
     check("20. Completing again -> Actual Days is recomputed (non-null) from the NEW completion date", typeof recompletedActivity.actualDays === "number");
 
     // ══════════════════════ 24-29. Task Type snapshot semantics ══════════════════════
-    console.log("\n=== 24-29. Task Type cost snapshot: frozen at the moment it's set, never retroactively rewritten ═��═\n");
+    console.log("\n=== 24-29. Task Type cost snapshot: open work follows the master cost, closed work keeps its historical cost ═��═\n");
     check("24. Activity snapshots the CURRENT Task Type cost at creation (100)", twelveDaysActivity.taskSubTypeCost !== null && Number(twelveDaysActivity.taskSubTypeCost) === 100);
 
     currentSession = { user: { id: adminUser.id, role: Role.ADMIN, customRoleId: null } };
@@ -382,7 +382,7 @@ async function main() {
 
     const rereadOldActivityRes = await activitiesGET(jsonReq(undefined, "GET"), { params: Promise.resolve({ id: twelveDaysActivity.id }) });
     const rereadOldActivity = await rereadOldActivityRes.json();
-    check("25. The EXISTING Activity's snapshot is STILL 100 — not retroactively rewritten to 150", Number(rereadOldActivity.taskSubTypeCost) === 100);
+    check("25. The EXISTING (COMPLETED) Activity's snapshot is STILL 100 — closed work is never re-priced to 150", Number(rereadOldActivity.taskSubTypeCost) === 100);
 
     currentSession = { user: { id: worker1.id, role: Role.USER, customRoleId: null } };
     const newActivityAfterBumpRes = await activitiesPOST(jsonReq({ ...validRequestOriginPayload(), title: `${TAG} AfterBump` }));

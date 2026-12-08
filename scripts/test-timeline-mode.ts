@@ -59,7 +59,8 @@ async function main() {
   const tm = await import("@/lib/timeline-mode");
 
   console.log("\n=== 1. Shared timeline mode (pure) ===\n");
-  check("Default mode is actual; only exactly 'expected' switches", tm.DEFAULT_TIMELINE_MODE === "actual" && tm.parseTimelineMode(undefined) === "actual" && tm.parseTimelineMode("") === "actual" && tm.parseTimelineMode("EXPECTED") === "actual" && tm.parseTimelineMode("bogus") === "actual" && tm.parseTimelineMode("expected") === "expected" && tm.parseTimelineMode(["expected"]) === "expected");
+  check("Default mode is expected; explicit 'actual' / 'expected' honoured, anything else → expected", tm.DEFAULT_TIMELINE_MODE === "expected" && tm.parseTimelineMode(undefined) === "expected" && tm.parseTimelineMode("") === "expected" && tm.parseTimelineMode("ACTUAL") === "expected" && tm.parseTimelineMode("bogus") === "expected" && tm.parseTimelineMode("actual") === "actual" && tm.parseTimelineMode(["actual"]) === "actual" && tm.parseTimelineMode("expected") === "expected" && tm.parseTimelineMode(["expected"]) === "expected");
+  check("Internal callers that pass no mode keep the Actual dates (UNSPECIFIED_TIMELINE_MODE)", tm.UNSPECIFIED_TIMELINE_MODE === "actual");
   const proj = { startDate: D("2027-01-04"), endDate: D("2027-01-10"), expectedStartDate: D("2027-03-01"), expectedFinishDate: D("2027-03-07") };
   check("Project: actual → startDate/endDate, expected → expectedStart/expectedFinish", +tm.resolveProjectTimelineDates(proj, "actual").start! === +proj.startDate && +tm.resolveProjectTimelineDates(proj, "expected").end! === +proj.expectedFinishDate);
   const projNoExp = { ...proj, expectedStartDate: null, expectedFinishDate: null };
@@ -224,11 +225,13 @@ async function main() {
       const el = await ProjectGanttPage({ searchParams: Promise.resolve({ departmentId: dept.id, ...sp }) });
       return findAll(el, (n) => Array.isArray(n.props?.groups))[0]?.props;
     };
-    const ga = await gantt({});
+    const gd = await gantt({});
+    const ga = await gantt({ timeline: "actual" });
     const ge = await gantt({ timeline: "expected" });
+    check("Gantt default (no timeline param): timelineMode='expected', same groups as explicit Expected", gd.timelineMode === "expected" && JSON.stringify(gd.groups) === JSON.stringify(ge.groups));
     const g1a = ga.groups.find((g: any) => g.id === p1.id), g1e = ge.groups.find((g: any) => g.id === p1.id);
     const child = (g: any, id: string) => g.children.find((c: any) => c.id === id);
-    check("Gantt Actual (default): timelineMode='actual', canEdit kept, Project at Actual dates", ga.timelineMode === "actual" && ga.canEdit === true && g1a.startDate === iso("2027-01-04") && g1a.endDate === iso("2027-01-24"));
+    check("Gantt explicit Actual: timelineMode='actual', canEdit kept, Project at Actual dates", ga.timelineMode === "actual" && ga.canEdit === true && g1a.startDate === iso("2027-01-04") && g1a.endDate === iso("2027-01-24"));
     check("Gantt Actual: activity/milestone dates unchanged (A1 startDate→dueDate, M1 point at dueDate)", child(g1a, a1.id).startDate === iso("2027-01-04") && child(g1a, a1.id).endDate === iso("2027-01-06") && child(g1a, m1.id).startDate === iso("2027-01-09") && child(g1a, m1.id).endDate === iso("2027-01-09"));
     check("Gantt Expected: timelineMode='expected' and the SAME edit permission as Actual (canEdit=true for an editor)", ge.timelineMode === "expected" && ge.canEdit === true);
     check("Gantt Expected: Project P1 at its Expected dates", g1e.startDate === iso("2027-03-01") && g1e.endDate === iso("2027-03-14"));
@@ -245,23 +248,23 @@ async function main() {
     check("Gantt: dependencies identical in both modes", ga.dependencies.some((d: any) => d.id === dep.id) && JSON.stringify(ga.dependencies) === JSON.stringify(ge.dependencies));
     check("Gantt: status/overdue unchanged between modes", g1a.status === g1e.status && g1a.overdue === g1e.overdue && child(g1a, a1.id).statusColor === child(g1e, a1.id).statusColor);
     const ids_ = (p: any) => p.groups.map((g: any) => g.id).filter((id: string) => [p1.id, p2.id, p3.id].includes(id)).sort();
-    const marchA = await gantt({ from: "2027-03-01", to: "2027-03-31" });
+    const marchA = await gantt({ from: "2027-03-01", to: "2027-03-31", timeline: "actual" });
     const marchE = await gantt({ from: "2027-03-01", to: "2027-03-31", timeline: "expected" });
     check("Gantt range filter, Actual March: only P2 (Actual in March)", JSON.stringify(ids_(marchA)) === JSON.stringify([p2.id]));
     check("Gantt range filter, Expected March: only P1 (Expected in March), never P2 via Actual dates", JSON.stringify(ids_(marchE)) === JSON.stringify([p1.id]));
     const janE = await gantt({ from: "2027-01-01", to: "2027-01-31", timeline: "expected" });
     check("Gantt range filter, Expected January: no project (January dates are ACTUAL only)", ids_(janE).length === 0);
-    const spanA = await gantt({ from: "2027-01-10", to: "2027-01-12" });
+    const spanA = await gantt({ from: "2027-01-10", to: "2027-01-12", timeline: "actual" });
     check("Overlap, Actual: P1 (Jan 4–24) SPANNING the whole Jan 10–12 range is included", JSON.stringify(ids_(spanA)) === JSON.stringify([p1.id]));
     const spanE = await gantt({ from: "2027-03-05", to: "2027-03-06", timeline: "expected" });
     check("Overlap, Expected: P1 (Expected Mar 1–14) spanning Mar 5–6 is included; half-dated P3 is not", JSON.stringify(ids_(spanE)) === JSON.stringify([p1.id]));
     const p1InSpan = spanE.groups.find((g: any) => g.id === p1.id);
     check("Overlap, Expected: the matching Project's milestone still renders (point at Expected Finish)", p1InSpan?.children.find((c: any) => c.id === m1.id)?.startDate === iso("2027-03-06"));
-    const edgeA = await gantt({ from: "2027-01-24", to: "2027-01-24" });
+    const edgeA = await gantt({ from: "2027-01-24", to: "2027-01-24", timeline: "actual" });
     check("Overlap is inclusive at the boundary (range = P1's own end day)", JSON.stringify(ids_(edgeA)) === JSON.stringify([p1.id]));
-    const fromOnly = await gantt({ from: "2027-03-16" });
+    const fromOnly = await gantt({ from: "2027-03-16", timeline: "actual" });
     check("Open-ended from only (Actual): P2 (ends Mar 20) included, P1 (ended Jan 24) and half-dated P3 excluded", JSON.stringify(ids_(fromOnly)) === JSON.stringify([p2.id]));
-    const toOnly = await gantt({ to: "2027-01-05" });
+    const toOnly = await gantt({ to: "2027-01-05", timeline: "actual" });
     check("Open-ended to only (Actual): P1 (starts Jan 4) included, P2 (starts Mar 15) and half-dated P3 excluded", JSON.stringify(ids_(toOnly)) === JSON.stringify([p1.id]));
     const toOnlyE = await gantt({ to: "2027-03-31", timeline: "expected" });
     check("Open-ended to only (Expected): only P1 — P2 has no Expected dates, P3 only an Expected Start", JSON.stringify(ids_(toOnlyE)) === JSON.stringify([p1.id]));
@@ -276,9 +279,11 @@ async function main() {
         unscheduled: findAll(el, (n) => Array.isArray(n.props?.unscheduled) && !("selectedDepartmentId" in n.props))[0]?.props,
       };
     };
-    const rpa = await rp({});
+    const rpd = await rp({});
+    const rpa = await rp({ timeline: "actual" });
     const rpe = await rp({ timeline: "expected" });
-    check("RP page Actual (default): toolbar/timeline in actual, editing kept; nothing in the Mar week", rpa.toolbar?.timelineMode === "actual" && rpa.timeline?.timelineMode === "actual" && rpa.timeline?.canEdit === true && rpa.timeline.events.length === 0);
+    check("RP page default (no timeline param): toolbar/timeline in expected, same events as explicit Expected", rpd.toolbar?.timelineMode === "expected" && rpd.timeline?.timelineMode === "expected" && JSON.stringify(rpd.timeline.events) === JSON.stringify(rpe.timeline.events));
+    check("RP page explicit Actual: toolbar/timeline in actual, editing kept; nothing in the Mar week", rpa.toolbar?.timelineMode === "actual" && rpa.timeline?.timelineMode === "actual" && rpa.timeline?.canEdit === true && rpa.timeline.events.length === 0);
     check("RP page Expected: toolbar/timeline in expected, editing allowed for an editor, A1/A3/A5 placed", rpe.toolbar?.timelineMode === "expected" && rpe.timeline?.timelineMode === "expected" && rpe.timeline?.canEdit === true && JSON.stringify(rpe.timeline.events.map((e: any) => e.id).sort()) === JSON.stringify([a1.id, a3.id, a5.id].sort()));
     const agentRow = rpe.timeline.resources.find((r: any) => r.id === agent.id);
     check("RP page Expected: agent utilization counted from Expected events (3 scheduled)", agentRow?.utilization.count === 3);
@@ -287,7 +292,7 @@ async function main() {
 
     console.log("\n=== 4. Source-level ===\n");
     const activityGantt = await fs.readFile("app/(main)/activities/gantt/page.tsx", "utf8");
-    check("Standalone Activity Gantt does not opt in (no timelineMode → no toggle, unchanged)", !/timelineMode/.test(activityGantt));
+    check("Activity Gantt opts in: parses ?timeline= (Expected default) and passes timelineMode to the chart (→ toggle)", /parseTimelineMode\(params\.timeline\)/.test(activityGantt) && /timelineMode=\{timelineMode\}/.test(activityGantt));
     const chart = await fs.readFile("components/gantt/gantt-chart.tsx", "utf8");
     const timeline = await fs.readFile("components/resource-planning/resource-timeline.tsx", "utf8");
     const ganttPageSrc = await fs.readFile("app/(main)/projects/gantt/page.tsx", "utf8");
@@ -444,7 +449,7 @@ async function main() {
     const geAfter = await gantt({ timeline: "expected" });
     const g1After = geAfter.groups.find((g: any) => g.id === p1.id);
     check("Project Gantt (Expected) shows the moved Expected dates (P1 Mar 3–16, A1 Mar 8–10, M1 Mar 9)", g1After.startDate === iso("2027-03-03") && g1After.endDate === iso("2027-03-16") && child(g1After, a1.id).startDate === iso("2027-03-08") && child(g1After, m1.id).endDate === iso("2027-03-09"));
-    const gaAfter = await gantt({});
+    const gaAfter = await gantt({ timeline: "actual" });
     check("Project Gantt (Actual) shows the moved Actual dates (A1 Jan 5–7)", child(gaAfter.groups.find((g: any) => g.id === p1.id), a1.id).startDate === iso("2027-01-05"));
     const rpAfter = await getResourcePlanningEvents({ departmentId: dept.id, rangeStart: D("2027-03-08"), rangeEnd: new Date("2027-03-14T23:59:59.999Z"), timelineMode: "expected" });
     const rpA1 = rpAfter.events.find((e) => e.id === a1.id), rpA2 = rpAfter.events.find((e) => e.id === a2.id);

@@ -153,7 +153,7 @@ async function main() {
     // ── 1. The exact reported case: 28/07 -> 05/08, month view (July side) ──
     console.log("\n=== 28/07 -> 05/08 is draggable in July month view ===\n");
     const a1 = await makeActivity(`XMBug ${RUN_ID}`, utcMidnight(2026, 7, 28), utcMidnight(2026, 8, 5));
-    await gotoBoard(page, `${BASE_URL}/projects/resource-planning?departmentId=${dept.id}&view=month&from=2026-07-15`, "XMBug");
+    await gotoBoard(page, `${BASE_URL}/projects/resource-planning?departmentId=${dept.id}&view=month&from=2026-07-15&timeline=actual`, "XMBug");
     const tagJuly = await page.evaluate(() => {
       const span = Array.from(document.querySelectorAll("span")).find((s) => s.textContent?.includes("XMBug"));
       return span?.closest("a, div.absolute")?.tagName;
@@ -183,7 +183,7 @@ async function main() {
     // ── 2. Same bar visible in August month view (continuesBefore side) ──
     console.log("\n=== The same activity is draggable in August month view (continuesBefore side) ===\n");
     await prisma.projectActivity.update({ where: { id: a1.id }, data: { startDate: utcMidnight(2026, 7, 28), dueDate: utcMidnight(2026, 8, 5) } });
-    await gotoBoard(page, `${BASE_URL}/projects/resource-planning?departmentId=${dept.id}&view=month&from=2026-08-15`, "XMBug");
+    await gotoBoard(page, `${BASE_URL}/projects/resource-planning?departmentId=${dept.id}&view=month&from=2026-08-15&timeline=actual`, "XMBug");
     const tagAug = await page.evaluate(() => {
       const span = Array.from(document.querySelectorAll("span")).find((s) => s.textContent?.includes("XMBug"));
       return span?.closest("a, div.absolute")?.tagName;
@@ -199,7 +199,7 @@ async function main() {
     // August month view: this bar is left-clipped only (continuesBefore),
     // so it has full room to move RIGHTWARD (later) — the direction this
     // +3-day test needs.
-    await gotoBoard(page, `${BASE_URL}/projects/resource-planning?departmentId=${dept.id}&view=month&from=2026-08-15`, "XMBug");
+    await gotoBoard(page, `${BASE_URL}/projects/resource-planning?departmentId=${dept.id}&view=month&from=2026-08-15&timeline=actual`, "XMBug");
     // Measure real pxPerDay from the day header cells to drag exactly 3 days.
     const pxPerDay = await page.evaluate(() => {
       const cells = Array.from(document.querySelectorAll(".sticky.top-0 .flex > div")).filter((el) => (el as HTMLElement).style.width);
@@ -216,7 +216,7 @@ async function main() {
     // ── 4. Year boundary: 28/12 -> 05/01 ──
     console.log("\n=== Year-boundary activity (28/12 -> 05/01) is draggable and shifts correctly ===\n");
     const a2 = await makeActivity(`XMYear ${RUN_ID}`, utcMidnight(2026, 12, 28), utcMidnight(2027, 1, 5));
-    await gotoBoard(page, `${BASE_URL}/projects/resource-planning?departmentId=${dept.id}&view=month&from=2026-12-15`, "XMYear");
+    await gotoBoard(page, `${BASE_URL}/projects/resource-planning?departmentId=${dept.id}&view=month&from=2026-12-15&timeline=actual`, "XMYear");
     const tagDec = await page.evaluate(() => {
       const span = Array.from(document.querySelectorAll("span")).find((s) => s.textContent?.includes("XMYear"));
       return span?.closest("a, div.absolute")?.tagName;
@@ -239,7 +239,7 @@ async function main() {
     // ── 4b. Same activity, now dragged FORWARD across the year boundary from January's view ──
     console.log("\n=== Year-boundary activity dragged forward, viewed from January (2027) ===\n");
     await prisma.projectActivity.update({ where: { id: a2.id }, data: { startDate: utcMidnight(2026, 12, 28), dueDate: utcMidnight(2027, 1, 5) } });
-    await gotoBoard(page, `${BASE_URL}/projects/resource-planning?departmentId=${dept.id}&view=month&from=2027-01-15`, "XMYear");
+    await gotoBoard(page, `${BASE_URL}/projects/resource-planning?departmentId=${dept.id}&view=month&from=2027-01-15&timeline=actual`, "XMYear");
     before = patchLog.length;
     await dragBarByText(page, "XMYear", 60);
     check("Forward drag from January's (left-clipped) view fires exactly one successful PATCH", patchLog.length - before === 1 && patchLog[patchLog.length - 1]?.status === 200);
@@ -262,7 +262,7 @@ async function main() {
     // whatever date range is currently loaded). In July's month view this
     // same activity is clipped on the LEFT only (ends the 20th, well
     // before July's end), giving real room to drag right.
-    await gotoBoard(page, `${BASE_URL}/projects/resource-planning?departmentId=${dept.id}&view=month&from=2026-07-15`, "XMonth Agent"); // the agent row (same server render as its bars) — the bar's own presence is asserted just below
+    await gotoBoard(page, `${BASE_URL}/projects/resource-planning?departmentId=${dept.id}&view=month&from=2026-07-15&timeline=actual`, "XMonth Agent"); // the agent row (same server render as its bars) — the bar's own presence is asserted just below
     // gotoBoard only waits for the row to be *attached* (streamed RSC content can sit in a hidden
     // Suspense template before it is swapped in) — wait for the bar to actually become visible.
     const foundBefore = await page.getByText("XMBefore", { exact: false }).first().waitFor({ state: "visible", timeout: 15000 }).then(() => true).catch(() => false);
@@ -280,7 +280,7 @@ async function main() {
     for (let i = 0; i < CROSSMONTH_REPEAT_COUNT; i++) {
       await prisma.projectActivity.update({ where: { id: a1.id }, data: { startDate: utcMidnight(2026, 7, 28), dueDate: utcMidnight(2026, 8, 5) } });
       // August view: left-clipped only, so rightward drag has real room.
-      await gotoBoard(page, `${BASE_URL}/projects/resource-planning?departmentId=${dept.id}&view=month&from=2026-08-15`, "XMBug");
+      await gotoBoard(page, `${BASE_URL}/projects/resource-planning?departmentId=${dept.id}&view=month&from=2026-08-15&timeline=actual`, "XMBug");
       const beforeRep = patchLog.length;
       await dragBarByText(page, "XMBug", 50);
       const newPatches = patchLog.slice(beforeRep);
@@ -293,7 +293,7 @@ async function main() {
     // ── 7. Persistence after full refresh ──
     console.log("\n=== Persistence after full page refresh ===\n");
     await prisma.projectActivity.update({ where: { id: a1.id }, data: { startDate: utcMidnight(2026, 7, 28), dueDate: utcMidnight(2026, 8, 5) } });
-    await gotoBoard(page, `${BASE_URL}/projects/resource-planning?departmentId=${dept.id}&view=month&from=2026-08-15`, "XMBug");
+    await gotoBoard(page, `${BASE_URL}/projects/resource-planning?departmentId=${dept.id}&view=month&from=2026-08-15&timeline=actual`, "XMBug");
     await dragBarByText(page, "XMBug", 60);
     const dbBeforeReload = await prisma.projectActivity.findUnique({ where: { id: a1.id }, select: { startDate: true, dueDate: true } });
     await page.reload();

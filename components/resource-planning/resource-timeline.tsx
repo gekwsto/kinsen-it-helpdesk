@@ -30,7 +30,7 @@ import { shouldKeepLocal, recordConfirmedWrite } from "@/lib/timeline-reconcile"
 import { ACTIVITY_PRIORITY_LABEL } from "@/lib/activity-priority";
 import { STATUS_LABEL, PRIORITY_CLS } from "@/components/gantt/status-colors";
 import { resolveResourcePlanningClassification } from "@/lib/resource-planning-classification";
-import { buildSchedulingPatch, DEFAULT_TIMELINE_MODE, type TimelineMode } from "@/lib/timeline-mode";
+import { buildSchedulingPatch, UNSPECIFIED_TIMELINE_MODE, type TimelineMode } from "@/lib/timeline-mode";
 
 export interface ResourceRow extends ResourcePlanningResource {
   roleLabel: string;
@@ -555,7 +555,7 @@ export function ResourceTimeline({ resources, events, rangeStart, rangeEnd, view
           // Mode-aware (lib/timeline-mode.ts): Actual → startDate/dueDate
           // exactly as before; Expected → expectedStartDate/expectedFinishDate
           // only. Reassignment (assignedUserIds) is identical in both modes.
-          ...buildSchedulingPatch("activity", timelineMode ?? DEFAULT_TIMELINE_MODE, newStart, newEnd),
+          ...buildSchedulingPatch("activity", timelineMode ?? UNSPECIFIED_TIMELINE_MODE, newStart, newEnd),
           ...(newAssignedUserIds && { assignedUserIds: newAssignedUserIds }),
         }),
         signal: abortController.signal,

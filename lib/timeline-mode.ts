@@ -1,6 +1,7 @@
 /**
  * Shared Actual / Expected timeline mode for Project Gantt
- * (/projects/gantt) and Resource Planning (/projects/resource-planning).
+ * (/projects/gantt), Activity Gantt (/activities/gantt) and Resource
+ * Planning (/projects/resource-planning).
  *
  * The single place that decides WHICH stored date fields a timeline reads:
  *   - actual   → Project.startDate/endDate, ProjectActivity.startDate/dueDate
@@ -12,13 +13,22 @@
  * Project's Expected dates from its Activities: a record missing the
  * Expected dates it needs simply resolves to null (→ "unscheduled").
  *
- * The mode travels in the URL (`?timeline=expected`; absent = actual, the
- * default) so the server can apply it to its own date-range filtering.
+ * The mode travels in the URL (`?timeline=actual` / `?timeline=expected`;
+ * absent = the default, Expected) so the server can apply it to its own
+ * date-range filtering.
+ *
+ * DEFAULT_TIMELINE_MODE is what a user sees when they have not chosen a
+ * mode (no / unknown URL value). Code paths that receive NO mode at all
+ * (service callers, a chart rendered without the toggle) keep their
+ * long-standing Actual behaviour via UNSPECIFIED_TIMELINE_MODE — they never
+ * silently follow the user-facing default.
  */
 export type TimelineMode = "actual" | "expected";
 
 export const TIMELINE_MODES: readonly TimelineMode[] = ["actual", "expected"] as const;
-export const DEFAULT_TIMELINE_MODE: TimelineMode = "actual";
+export const DEFAULT_TIMELINE_MODE: TimelineMode = "expected";
+/** Mode assumed by internal callers that pass no mode at all (pre-existing Actual behaviour). */
+export const UNSPECIFIED_TIMELINE_MODE: TimelineMode = "actual";
 /** URL search-param name carrying the mode. */
 export const TIMELINE_MODE_PARAM = "timeline";
 
@@ -27,10 +37,10 @@ export const TIMELINE_MODE_LABEL: Record<TimelineMode, string> = {
   expected: "Expected",
 };
 
-/** Anything other than exactly "expected" is the default (actual) — an unknown value never switches modes. */
+/** Exactly "actual" or "expected" selects that mode; anything else (absent, empty, unknown) is the default (expected). */
 export function parseTimelineMode(value: string | string[] | null | undefined): TimelineMode {
   const v = Array.isArray(value) ? value[0] : value;
-  return v === "expected" ? "expected" : DEFAULT_TIMELINE_MODE;
+  return v === "actual" || v === "expected" ? v : DEFAULT_TIMELINE_MODE;
 }
 
 export interface TimelineDates {

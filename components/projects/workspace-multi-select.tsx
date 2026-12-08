@@ -155,7 +155,11 @@ export function WorkspaceMultiSelect({ id, options, value, onChange, disabled, p
               placeholder="Search departments…"
               className="h-8 w-full bg-transparent text-sm outline-none"
               aria-label="Search departments"
-              onKeyDown={(e) => e.key === "Escape" && setOpen(false)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") setOpen(false);
+                // Never submit the enclosing <form> from the search box.
+                if (e.key === "Enter") e.preventDefault();
+              }}
             />
           </div>
           <ul role="listbox" aria-multiselectable="true" className="max-h-60 overflow-y-auto py-1">

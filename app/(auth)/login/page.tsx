@@ -1,3 +1,4 @@
+import { APP_NAME, BRAND_WORDMARK } from "@/lib/branding";
 import { redirect } from "next/navigation";
 import { headers } from "next/headers";
 import { auth, signIn, signOut } from "@/lib/auth";
@@ -57,7 +58,7 @@ export default async function LoginPage({
             className="h-36 w-auto object-contain"
           />
         </div>
-        <h1 className="text-2xl font-bold text-white tracking-tight">Kinsen IT Helpdesk</h1>
+        <h1 className="text-2xl font-bold text-white tracking-tight">{APP_NAME}</h1>
         <p className="text-slate-400 mt-1 text-sm">Internal IT Support System</p>
       </div>
 
@@ -76,7 +77,7 @@ export default async function LoginPage({
         <CardHeader className="text-center pb-4">
           <CardTitle className="text-xl text-white">Welcome back</CardTitle>
           <CardDescription className="text-slate-400">
-            Sign in with your Kinsen Microsoft account to continue.
+            Sign in with your Microsoft account to continue.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-5">
@@ -123,11 +124,6 @@ export default async function LoginPage({
             </Button>
           </form>
 
-          <p className="text-center text-xs text-slate-500">
-            Access is restricted to{" "}
-            <span className="font-medium text-slate-300">@kinsen.gr</span> accounts only.
-          </p>
-
           {/* Divider */}
           <div className="flex items-center gap-3">
             <Separator className="flex-1 bg-white/10" />
@@ -141,7 +137,7 @@ export default async function LoginPage({
       </Card>
 
       <p className="text-center text-xs text-slate-600 mt-6">
-        © {new Date().getFullYear()} Kinsen. All rights reserved.
+        © {new Date().getFullYear()} {BRAND_WORDMARK}. All rights reserved.
       </p>
     </div>
   );

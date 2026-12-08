@@ -131,7 +131,7 @@ async function main() {
     }
 
     const boardUrl = (mode: "actual" | "expected", extra = "") =>
-      `${BASE_URL}/projects/resource-planning?departmentId=${dept.id}&view=month&from=${mode === "actual" ? actualFrom : "2027-03-01"}${mode === "expected" ? "&timeline=expected" : ""}${extra}`;
+      `${BASE_URL}/projects/resource-planning?departmentId=${dept.id}&view=month&from=${mode === "actual" ? actualFrom : "2027-03-01"}${mode === "expected" ? "&timeline=expected" : "&timeline=actual"}${extra}`;
     const barFor = (page: Page, title: string): Locator => page.locator('[data-testid="rp-activity-bar"]', { hasText: title }).first();
     const bg = (l: Locator) => l.evaluate((el) => getComputedStyle(el).backgroundColor);
     const textColorOf = (l: Locator) => l.locator("span").first().evaluate((el) => getComputedStyle(el).color);

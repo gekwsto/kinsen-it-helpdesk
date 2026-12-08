@@ -1,4 +1,6 @@
 import { resolveProjectStatusWrite } from "@/lib/services/project-status-service";
+import { lockTaskSubTypeCostShared, refreshReopenedProjectCosts } from "@/lib/services/task-sub-type-cost-service";
+import { getProjectTerminalConfigsForDepartments, resolveProjectTerminal } from "@/lib/status-terminal";
 import { loadWorkingCalendar } from "@/lib/services/working-calendar-service";
 import { listActiveDepartmentPickerOptions } from "@/lib/services/department-service";
 import type { Role } from "@prisma/client";
@@ -640,10 +642,18 @@ export async function PATCH(
       return NextResponse.json({ error: statusResolution.error.message, code: statusResolution.error.code }, { status: statusResolution.error.code === "invalid_status_definition" ? 400 : 409 });
     }
     const statusWrite = statusResolution.write;
+    // A status change may REOPEN a terminal Project, whose non-terminal
+    // Activities then adopt the current master costs. Their Task Sub Types
+    // are share-locked FIRST inside the transaction (global lock order:
+    // TaskSubType → Project → Activity, same as the master-cost update).
+    const reopenSubTypeIds = statusWrite
+      ? (await prisma.projectActivity.findMany({ where: { projectId: id, taskSubTypeId: { not: null } }, select: { taskSubTypeId: true }, distinct: ["taskSubTypeId"] })).map((r) => r.taskSubTypeId)
+      : [];
 
     let transferredActivityCount = 0;
     let feedbackNotifyUserIds: string[] = [];
     const project = await prisma.$transaction(async (tx) => {
+      const masterCosts = statusWrite ? await lockTaskSubTypeCostShared(tx, reopenSubTypeIds) : new Map();
       // The Project's status as of THIS transaction, read under a row lock:
       // concurrent PATCHes serialize here, so exactly one of them observes
       // the genuine non-COMPLETED -> COMPLETED transition below.
@@ -732,6 +742,16 @@ export async function PATCH(
         for (const r of diff.removed) if (!(await canRemoveProjectWorkspace(actorRef, lockedRef, r))) throw new WorkspaceAuthorizationError("Changing the implementing departments requires project edit rights in the department the project belongs to.");
         for (const c of diff.subDepartmentChanged) if (!(await canEditProjectWorkspaceSubDepartment(actorRef, lockedRef, c.departmentId))) throw new WorkspaceAuthorizationError("Changing an implementation sub-department requires project edit rights in the department the project belongs to.");
         await setProjectWorkspaces(tx, { id, title: updated.title }, requestedWorkspaces, actor);
+      }
+      // Reopen (terminal → non-terminal, configured flags): non-terminal
+      // Activities adopt the current master costs; terminal ones keep theirs.
+      if (statusWrite && locked && locked.status !== updated.status) {
+        const terminal = await getProjectTerminalConfigsForDepartments(updated.departmentId ? [updated.departmentId] : []);
+        if (resolveProjectTerminal(terminal, updated.departmentId, locked.status as typeof updated.status) && !resolveProjectTerminal(terminal, updated.departmentId, updated.status)) {
+          const refreshed = await refreshReopenedProjectCosts(tx, id, masterCosts);
+          // The response carries the Activities' cost figures — re-read them.
+          if (refreshed.updated > 0) updated.activities = (await tx.project.findUniqueOrThrow({ where: { id }, include: PROJECT_INCLUDE })).activities;
+        }
       }
       // Persisted Feedback obligations — atomic with the completion itself
       // (request-origin Projects only; see recordProjectFeedbackObligationsInTransaction).

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { isCostSnapshotFrozen, lockTaskSubTypeCostShared, reopenedActivityCost } from "@/lib/services/task-sub-type-cost-service";
 import { loadWorkingCalendar } from "@/lib/services/working-calendar-service";
 import { canEditActivity, canEditActivityCostDrivers, canAssignActivityUser, canAddActivityRelatedUser, canAddActivityWorkspace, canRemoveActivityWorkspace, canEditActivityWorkspaceSubDepartment, canViewActivity, canDeleteActivity, getActivityWorkspaceIds, canCreateActivityInDepartment } from "@/lib/services/workspace-authorization-service";
 import { diffActivityWorkspaces, setActivityWorkspaces, linkActivityToProject, auditActorFor, WorkspaceRuleError, lockProject, lockActivity } from "@/lib/services/workspace-assignment-service";
@@ -152,8 +153,11 @@ export async function GET(
     // lib/services/project-financials-service.ts). Harmless for a manual
     // Activity too (naturally €0/€0, since taskSubTypeCost is never set there).
     const { estimatedCost, actualCost } = computeActivityFinancials(activity);
+    // The edit form shows the STORED snapshot (historical cost) for closed
+    // work instead of the current master cost of the Task Sub Type.
+    const costSnapshotFrozen = await isCostSnapshotFrozen(prisma, { departmentId: activity.departmentId, status: activity.status, projectId: activity.projectId });
 
-    return NextResponse.json({ ...activity, estimatedCost: estimatedCost.toString(), actualCost: actualCost.toString(), progress, progressConfigError, statusLabel: statusDisplay.label, statusColor: statusDisplay.color, canCreateProjectInDept, canEditActivity: canEditActivityFlag, canDeleteActivity: canDeleteActivityFlag, effectiveDepartmentId });
+    return NextResponse.json({ ...activity, estimatedCost: estimatedCost.toString(), actualCost: actualCost.toString(), progress, progressConfigError, statusLabel: statusDisplay.label, statusColor: statusDisplay.color, canCreateProjectInDept, canEditActivity: canEditActivityFlag, canDeleteActivity: canDeleteActivityFlag, effectiveDepartmentId, costSnapshotFrozen });
   } catch {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
@@ -590,6 +594,11 @@ export async function PATCH(
     const newSequence: number | null | undefined = !projectChanged ? undefined : targetProjectIsRequestOrigin ? undefined : null;
 
     const activity = await prisma.$transaction(async (tx) => {
+      // Task Sub Type cost: shared lock FIRST (lock order TaskSubType →
+      // Project → Activity, lib/services/task-sub-type-cost-service.ts) on
+      // the current and the effective Sub Type, so a concurrent master cost
+      // change is either already committed (and read below) or waits.
+      const masterCosts = await lockTaskSubTypeCostShared(tx, [existing.taskSubTypeId, effectiveTaskSubTypeId]);
       // Multi-Workspace: lock Project row(s) (id order) → Activity row, then
       // re-authorize against the CURRENT business Department and Workspace
       // associations (the checks above used a pre-transaction read; a
@@ -648,6 +657,34 @@ export async function PATCH(
         const title = data.title ?? (await tx.projectActivity.findUniqueOrThrow({ where: { id }, select: { title: true } })).title;
         linkedBusiness = await linkActivityToProject(tx, { id, title }, data.projectId, rest.subDepartmentId, actor);
       }
+      // Cost snapshot to write (undefined = leave it):
+      //  - Sub Type removed → null;
+      //  - Sub Type changed / manual estimate supplied → the configured cost,
+      //    re-read under the lock (else the validated manual value);
+      //  - reopened (terminal → non-terminal) with a non-terminal Project, if
+      //    any → the CURRENT configured cost (reopenedActivityCost).
+      const lockedRow = await tx.projectActivity.findUniqueOrThrow({ where: { id }, select: { status: true, departmentId: true } });
+      const lockedMaster = effectiveTaskSubTypeId ? masterCosts.get(effectiveTaskSubTypeId) : undefined;
+      let costWrite = taskSubTypeId === null ? null : costResolutionNeeded ? (lockedMaster !== null && lockedMaster !== undefined ? lockedMaster : newTaskSubTypeCost) : undefined;
+      // Historical (frozen) snapshot — the Activity, or its Project, is
+      // terminal after this save (both rows are locked above): an ordinary
+      // save re-sending the unchanged Sub Type (+ the form's manual estimate)
+      // must never pick up the CURRENT master cost. Only an explicit Sub Type
+      // change, or an explicit manual estimate for a Sub Type that has no
+      // configured cost, may write it.
+      if (costWrite !== undefined && costWrite !== null && !taskSubTypeChanging) {
+        const explicitManual = manualEstimatedCost !== undefined && (lockedMaster === null || lockedMaster === undefined);
+        if (!explicitManual && (await isCostSnapshotFrozen(tx, { departmentId: lockedRow.departmentId, status: effectiveStatus, projectId: projectChanged ? (data.projectId ?? null) : existing.projectId }))) {
+          costWrite = undefined;
+        }
+      }
+      if (costWrite === undefined) {
+        costWrite = await reopenedActivityCost(
+          tx,
+          { departmentId: lockedRow.departmentId, fromStatus: lockedRow.status, toStatus: effectiveStatus, projectId: projectChanged ? (data.projectId ?? null) : existing.projectId, taskSubTypeId: effectiveTaskSubTypeId ?? null },
+          masterCosts
+        );
+      }
       return tx.projectActivity.update({
         where: { id },
         data: {
@@ -663,7 +700,7 @@ export async function PATCH(
           ownerId: ownerId !== undefined ? ownerId : undefined,
           taskTypeId: taskTypeId !== undefined ? taskTypeId : undefined,
           taskSubTypeId: taskSubTypeId !== undefined ? taskSubTypeId : undefined,
-          taskSubTypeCost: taskSubTypeId === null ? null : costResolutionNeeded ? newTaskSubTypeCost : undefined,
+          taskSubTypeCost: costWrite,
           expectedStartDate: expectedStartDate !== undefined ? effectiveExpectedStart : undefined,
           expectedFinishDate: expectedFinishDate !== undefined ? effectiveExpectedFinish : undefined,
           expectedDays: expectedDaysResolution ? expectedDaysResolution.value : undefined,

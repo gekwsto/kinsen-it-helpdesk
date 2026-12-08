@@ -81,7 +81,9 @@ async function main() {
     const trig = async (testId: string) => (await page.getByTestId(testId).innerText()).trim();
     await page.route("**/projects/resource-planning?**", async (route) => {
       if (route.request().headers()["rsc"] === "1") await new Promise((r) => setTimeout(r, 4000));
-      await route.continue();
+      // A superseded navigation's request is cancelled by the browser while
+      // held here; continuing it then fails with "already handled" — expected.
+      await route.continue().catch((e: Error) => { if (!/already handled/i.test(e.message)) throw e; });
     });
 
     console.log("\n=== R. Rapid filter changes ===\n");
@@ -102,9 +104,16 @@ async function main() {
       .waitForURL((u) => u.searchParams.get("status") === "TODO" && u.searchParams.get("priority") === "HIGH" && u.searchParams.get("eligible") === "1", { timeout: 30000 })
       .then(() => true)
       .catch(() => false);
-    await page.unroute("**/projects/resource-planning?**");
+    // In-flight handlers may hold a request the browser has since cancelled
+    // (superseded navigation): drop the routes without waiting on them and
+    // without letting their "already handled" error crash the run.
+    await page.unrouteAll({ behavior: "ignoreErrors" });
     check("R1b/R2. changes made while the first navigation was pending ALL reach the final URL", allKept && !committedEarly, { url: page.url(), committedEarly });
     await ready();
+    // The moment the filter card reports settled, every control must still
+    // show the chosen value — never the older navigation's server values.
+    const shownSettled = { status: await trig("rp-filter-status"), priority: await trig("rp-filter-priority"), eligible: await page.getByTestId("rp-show-eligible").getAttribute("aria-checked"), url: page.url() };
+    check("R1c. once settled, every control shows its chosen value (no stale snap-back)", shownSettled.status === "To Do" && shownSettled.priority === "High" && shownSettled.eligible === "true", shownSettled);
     const body = await page.locator("main").innerText();
     check("R3. final board narrowed server-side (TODO+HIGH activity shown, IN_PROGRESS+LOW not)", body.includes(`BVRF TodoHigh ${RUN}`) && !body.includes(`BVRF ProgLow ${RUN}`));
 

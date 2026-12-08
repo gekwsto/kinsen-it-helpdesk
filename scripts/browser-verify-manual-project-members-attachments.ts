@@ -70,9 +70,9 @@ async function switchHeaderWorkspace(page: Page, name: string) {
  * Selects Workspace `name` on the create form the way a user does, targeting
  * each selector explicitly (never "the first combobox"):
  *  - "Department Belongs to" (#project-belongs-to) — the business Department;
- *    gates the Members helper and the attachment permission;
+ *    gates the attachment permission;
  *  - "Implemented by" (#project-implemented-by) — the IMPLEMENTATION
- *    Workspaces the Members list is loaded from. Multi-select, so any
+ *    Workspaces the Members list is loaded from (and gated on). Multi-select, so any
  *    previous chip is removed first: selecting B after A really is a switch.
  */
 async function selectFormWorkspace(page: Page, name: string) {
@@ -179,7 +179,7 @@ async function main() {
     const membersText = async () => (await membersSection.count()) > 0 ? await membersSection.innerText() : "";
     let bodyText = await page.locator("body").innerText();
     let memberText = await membersText();
-    check("No Workspace selected yet (admin is not this Workspace's member) -> Members shows the 'select a workspace' helper, not a list", bodyText.includes("Select a department to see its members."));
+    check("No Workspace selected yet (admin is not this Workspace's member) -> Members shows the 'select an implementing department' helper, not a list", bodyText.includes("Select an implementing department to see its members."));
     check("Members picker exists (scoping sanity)", (await membersSection.count()) === 1);
     check("Neither fixture member's name is rendered in Members (no system-wide dump)", !memberText.includes(`${TAG} Viewer A`) && !memberText.includes(`${TAG} Manager A`) && !memberText.includes(`${TAG} Viewer B`));
     check("No false attachment-permission-denied message before a Workspace is selected", !bodyText.includes("You don't have permission to attach files to a Project in the selected department."));
@@ -193,7 +193,7 @@ async function main() {
     check("Viewer A (plain VIEWER, membership-only) now appears in Members", memberText.includes(`${TAG} Viewer A`));
     check("Manager A (DEPARTMENT_MANAGER, already project.assignable) still appears in Members", memberText.includes(`${TAG} Manager A`));
     check("Viewer B (member of Workspace B only) does NOT appear in Members", !memberText.includes(`${TAG} Viewer B`));
-    check("The 'select a workspace' helper is gone now that one is selected", !bodyText.includes("Select a department to see its members."));
+    check("The 'select an implementing department' helper is gone now that one is selected", !bodyText.includes("Select an implementing department to see its members."));
     check("Neutral attachment message is gone now that a Workspace is selected", !bodyText.includes("Select a department to enable project attachments."));
     check("Admin has project.edit everywhere (global bypass) -> Attachments picker is enabled, not a denial message", (await page.locator("text=Attachments").count()) > 0 && !bodyText.includes("You don't have permission to attach files"));
 

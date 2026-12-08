@@ -22,6 +22,7 @@ import {
   getProjectGanttFilterOptions,
 } from "@/lib/services/project-gantt-filter-service";
 import { GanttFilters } from "@/components/gantt/gantt-filters";
+import { canonicalQuery } from "@/lib/canonical-query";
 import {
   parseTimelineMode,
   resolveProjectTimelineDates,
@@ -52,7 +53,7 @@ interface SearchParams {
   departmentId?: string;
   from?: string;
   to?: string;
-  /** Actual (default) / Expected timeline — see lib/timeline-mode.ts. */
+  /** Expected (default) / Actual timeline — see lib/timeline-mode.ts. */
   timeline?: string;
 }
 
@@ -328,6 +329,7 @@ export default async function ProjectGanttPage({
         selectedParticipantId={filters.participantId}
         selectedPriority={params.priority}
         priorityOptions={priorityOptions}
+        renderedQuery={canonicalQuery(params as Record<string, string | string[] | undefined>)}
       />
 
       <GanttChart

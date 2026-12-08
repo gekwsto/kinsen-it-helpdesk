@@ -104,7 +104,7 @@ export function HelpGuideWidget() {
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <BookOpen className="h-4 w-4 text-primary" />
-            Kinsen IT Help Guide
+            IT Help Guide
           </DialogTitle>
         </DialogHeader>
 

@@ -65,6 +65,8 @@ interface ResourcePlanningFiltersProps {
   timelineMode?: TimelineMode;
   /** "Show eligible users" view option (?eligible=1). Not a data filter, so Reset filters leaves it alone. */
   showEligible?: boolean;
+  /** canonicalQuery() of the search params this server render was produced for (see useUrlFilterNavigation). */
+  renderedQuery?: string;
 }
 
 /**
@@ -98,6 +100,7 @@ export function ResourcePlanningFilters({
   resources,
   timelineMode,
   showEligible: serverShowEligible = false,
+  renderedQuery,
 }: ResourcePlanningFiltersProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const hydrated = useHydrated();
@@ -105,12 +108,12 @@ export function ResourcePlanningFilters({
   // same as Project Gantt): rapid changes compose, every control shows the
   // pending choice, and the current board stays visible (no global loader)
   // while the filter card shows "Updating…".
-  const { push, shown, param, pending, isPending } = useUrlFilterNavigation();
+  const { push, shown, param, pending, isPending } = useUrlFilterNavigation({ renderedQuery });
   const selectedDepartmentId = pending.departmentId ?? serverDepartmentId;
   const selectedProjectId = shown("projectId", serverProjectId ?? undefined);
   const selectedStatus = shown("status", serverStatus ?? undefined);
   const selectedPriority = shown("priority", serverPriority ?? undefined);
-  const showEligible = "eligible" in pending ? pending.eligible === "1" : serverShowEligible;
+  const showEligible = shown("eligible", serverShowEligible ? "1" : undefined) === "1";
 
   const handleDepartmentChange = (departmentId: string) => {
     // The old sub-department/project (if any) belong to the previous department.

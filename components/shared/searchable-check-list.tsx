@@ -139,6 +139,13 @@ export function SearchableCheckList({
         aria-label={searchLabel ?? searchPlaceholder.replace(/…|\.\.\.$/, "")}
         value={search}
         onChange={(e) => setSearch(e.target.value)}
+        // A search box filters the list — Enter here must never submit the
+        // enclosing <form> (implicit submission). Selection stays on the
+        // checkboxes (click / Space); the form's own submit button and Enter
+        // in its regular fields are unaffected.
+        onKeyDown={(e) => {
+          if (e.key === "Enter") e.preventDefault();
+        }}
         className="h-8 text-sm"
         disabled={disabled}
       />

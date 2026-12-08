@@ -22,6 +22,10 @@ interface WorkspaceComboboxProps {
   placeholder?: string;
   /** Forwarded to the trigger button — lets a caller's <Label htmlFor> keep pointing at a real element, same as the <SelectTrigger id="..."> this replaces. */
   id?: string;
+  /** Marks the trigger invalid (aria-invalid + destructive border) for a caller's inline validation. */
+  invalid?: boolean;
+  /** Forwarded to the trigger — points at the caller's helper/error text. */
+  "aria-describedby"?: string;
   /**
    * Optional — when the initial `workspaces` list is itself bounded
    * server-side (e.g. the Project Request form's Department list, capped
@@ -67,6 +71,8 @@ export function WorkspaceCombobox({
   searchPlaceholder = "Search departments…",
   emptyText = "No departments available.",
   noMatchText = "No departments match your search.",
+  invalid,
+  "aria-describedby": ariaDescribedBy,
 }: WorkspaceComboboxProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -181,9 +187,11 @@ export function WorkspaceCombobox({
         role="combobox"
         aria-haspopup="listbox"
         aria-expanded={open}
+        aria-invalid={invalid || undefined}
+        aria-describedby={ariaDescribedBy}
         disabled={disabled}
         onClick={() => setOpen((v) => !v)}
-        className="flex h-9 w-full items-center justify-between rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+        className={cn("flex h-9 w-full items-center justify-between rounded-md border bg-background px-3 py-2 text-sm ring-offset-background focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50", invalid ? "border-destructive" : "border-input")}
       >
         <span className={cn("truncate text-left", !selected && "text-muted-foreground")}>
           {selected ? displayName(selected) : placeholder}
@@ -199,6 +207,20 @@ export function WorkspaceCombobox({
               autoFocus
               value={query}
               onChange={(e) => setQuery(e.target.value)}
+              // Enter in the search box must never submit the enclosing
+              // <form> (it used to: the form then went out with whatever
+              // value was already selected — the header default, or none —
+              // while the typed department only LOOKED chosen). It picks
+              // the first match of a typed query instead, like a click.
+              onKeyDown={(e) => {
+                if (e.key !== "Enter") return;
+                e.preventDefault();
+                const pick = trimmedQuery ? matched[0] : undefined;
+                if (pick) {
+                  onChange(pick.id);
+                  setOpen(false);
+                }
+              }}
               placeholder={searchPlaceholder}
               className="flex h-9 w-full bg-transparent py-2 text-sm outline-none placeholder:text-muted-foreground"
             />

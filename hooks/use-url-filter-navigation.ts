@@ -1,8 +1,9 @@
 "use client";
 
-import { useOptimistic, useTransition } from "react";
+import { useEffect, useOptimistic, useState, useTransition } from "react";
 import { useRouter, usePathname, useSearchParams } from "next/navigation";
 import { withInPageNavigation } from "@/lib/navigation-loader";
+import { canonicalQuery } from "@/lib/canonical-query";
 
 export type UrlFilterUpdates = Record<string, string | null>;
 
@@ -24,16 +25,31 @@ export type UrlFilterUpdates = Record<string, string | null>;
  *   is marked withInPageNavigation, so the global full-screen loader stays out
  *   of the way. Callers MUST render `isPending` themselves (see
  *   components/shared/filters-updating.tsx).
+ * - Server catch-up (opt-in, `renderedQuery`): with two overlapping
+ *   navigations the router can commit the NEWEST URL while the page still
+ *   shows the OLDER navigation's server props, and the transitions settle
+ *   then — the optimistic overrides vanish and the controls snapped back to
+ *   the stale server values (and "Updating…" ended) until the newest
+ *   response arrived. A caller passing the query its server render was
+ *   produced for gets the latest requested values kept, and `isPending`
+ *   held, until that rendered query matches the committed URL.
  */
-export function useUrlFilterNavigation() {
+export function useUrlFilterNavigation(options: { renderedQuery?: string } = {}) {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const [isPending, startTransition] = useTransition();
   const [pending, addPending] = useOptimistic<UrlFilterUpdates, UrlFilterUpdates>({}, (cur, upd) => ({ ...cur, ...upd }));
+  // Every update pushed since the server last caught up (see "Server catch-up").
+  const [requested, setRequested] = useState<UrlFilterUpdates>({});
+  const serverBehind = options.renderedQuery !== undefined && options.renderedQuery !== canonicalQuery(searchParams);
+  useEffect(() => {
+    if (!isPending && !serverBehind && Object.keys(requested).length > 0) setRequested({});
+  }, [isPending, serverBehind, requested]);
 
   /** The value to DISPLAY for a filter: the pending choice if one is in flight, else the server's. */
-  const shown = (key: string, server: string | undefined): string | undefined => (key in pending ? pending[key] ?? undefined : server);
+  const shown = (key: string, server: string | undefined): string | undefined =>
+    key in pending ? pending[key] ?? undefined : serverBehind && key in requested ? requested[key] ?? undefined : server;
 
   /** The current (optimistic) URL value of a param — pending choice first, else the committed URL. */
   const param = (key: string): string | null => (key in pending ? pending[key] : searchParams.get(key));
@@ -45,11 +61,12 @@ export function useUrlFilterNavigation() {
       else params.delete(k);
     }
     const qs = params.toString();
+    if (options.renderedQuery !== undefined) setRequested((cur) => ({ ...cur, ...updates }));
     startTransition(() => {
       addPending(updates);
       withInPageNavigation(() => router.push(qs ? `${pathname}?${qs}` : pathname));
     });
   };
 
-  return { push, shown, param, pending, isPending, searchParams };
+  return { push, shown, param, pending, isPending: isPending || serverBehind, searchParams };
 }

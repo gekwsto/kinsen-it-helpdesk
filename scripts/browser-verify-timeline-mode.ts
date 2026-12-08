@@ -2,7 +2,8 @@
  * Real-browser acceptance for the Actual / Expected timeline modes on
  * Project Gantt (/projects/gantt) and Resource Planning
  * (/projects/resource-planning):
- *  - Toggle in each existing toolbar, Actual by default, active mode shown;
+ *  - Toggle in each existing toolbar, Expected by default (no URL param),
+ *    explicit ?timeline=actual still honoured, active mode shown;
  *    zoom + search preserved across the switch; incomplete Expected dates
  *    → Unscheduled.
  *  - Expected-mode drag-and-drop through the existing engine: Activity,
@@ -14,7 +15,8 @@
  *  - The moved Expected dates appear on the Activity and Project detail
  *    pages.
  *  - Gantt ?from=/?to=: interval overlap (a spanning Project is listed).
- *  - Standalone Activity Gantt: no toggle.
+ *  - Activity Gantt (/activities/gantt): toggle, Expected by default,
+ *    explicit Actual via the toggle / ?timeline=actual.
  *  - Mobile (390×844): toggles + Gantt Filters button/search on-screen, no page scroll;
  *    desktop filter sizes unchanged.
  *
@@ -224,7 +226,10 @@ async function main() {
     console.log("\n=== Project Gantt: switch ===\n");
     await page.goto(ganttUrl());
     await toggle.waitFor({ timeout: 120000 });
-    check("Toggle present in the Gantt toolbar; Actual active by default", (await toggle.getAttribute("data-mode")) === "actual" && (await toggle.getByRole("button", { name: "Actual" }).getAttribute("aria-pressed")) === "true");
+    check("Toggle present in the Gantt toolbar; Expected active by default (no timeline param)", (await toggle.getAttribute("data-mode")) === "expected" && (await toggle.getByRole("button", { name: "Expected" }).getAttribute("aria-pressed")) === "true" && !page.url().includes("timeline="));
+    await page.goto(ganttUrl("&timeline=actual"));
+    await page.waitForSelector('[data-testid="timeline-mode-toggle"][data-mode="actual"]', { timeout: 120000 });
+    check("Explicit ?timeline=actual still selects Actual", (await toggle.getByRole("button", { name: "Actual" }).getAttribute("aria-pressed")) === "true");
     // Status / Priority live in the Gantt filter card (GanttFilters); Search stays in the chart toolbar.
     const filterCard = page.getByTestId("gantt-filters");
     // Radix renders the selected item's text into the trigger after hydration.
@@ -236,7 +241,7 @@ async function main() {
     const leftActual = (await barIn(`TLBV-A1 ${RUN_ID}`).boundingBox())!.x;
     await toggle.getByRole("button", { name: "Expected" }).click();
     await page.waitForSelector('[data-testid="timeline-mode-toggle"][data-mode="expected"]'); // server-rendered prop: the Expected render has committed
-    check("Expected: URL carries timeline=expected, keeps departmentId; active mode + Expected note shown", page.url().includes("timeline=expected") && page.url().includes(`departmentId=${dept.id}`) && (await toggle.getByRole("button", { name: "Expected" }).getAttribute("aria-pressed")) === "true" && /Expected dates only/.test(await page.getByTestId("timeline-expected-note").innerText()));
+    check("Expected (default): URL drops timeline=actual, keeps departmentId; active mode + Expected note shown", !page.url().includes("timeline=") && page.url().includes(`departmentId=${dept.id}`) && (await toggle.getByRole("button", { name: "Expected" }).getAttribute("aria-pressed")) === "true" && /Expected dates only/.test(await page.getByTestId("timeline-expected-note").innerText()));
     check("Zoom (Month) and search text preserved across the switch", /bg-primary/.test((await page.getByRole("button", { name: "month", exact: true }).getAttribute("class")) ?? "") && (await page.getByPlaceholder("Search...").inputValue()) === "TLBV");
     check("A1 bar moves to its Expected position (later than Actual)", (await barIn(`TLBV-A1 ${RUN_ID}`).boundingBox())!.x > leftActual + 20);
     check("Expected: A4 (Expected Finish missing) → 'No Expected dates set', no bar", await childRow(`TLBV-A4 ${RUN_ID}`).getByText("No Expected dates set").isVisible());
@@ -315,7 +320,7 @@ async function main() {
     await page.unroute(`**/api/activities/${a5.id}`);
 
     // Actual mode still edits only Actual dates
-    await page.goto(ganttUrl());
+    await page.goto(ganttUrl("&timeline=actual"));
     await toggle.waitFor();
     await page.getByRole("button", { name: "day", exact: true }).click();
     bar = barIn(`TLBV-A1 ${RUN_ID}`);
@@ -382,7 +387,10 @@ async function main() {
     const rpBar = (title: string) => page.locator(`div.cursor-grab, a[href^="/activities/"]`).filter({ hasText: `TLBV P1 ${RUN_ID} — ${title}` }).first();
     await page.goto(rpUrl);
     await toggle.waitFor({ timeout: 120000 });
-    check("RP Actual (default), January 2027: no bars (Actual dates are around today)", (await toggle.getAttribute("data-mode")) === "actual" && (await page.getByText(`TLBV P1 ${RUN_ID} — ${a1.title}`).count()) === 0);
+    check("RP: Expected active by default (no timeline param)", (await toggle.getAttribute("data-mode")) === "expected" && !page.url().includes("timeline="));
+    await page.goto(`${rpUrl}&timeline=actual`);
+    await page.waitForSelector('[data-testid="timeline-mode-toggle"][data-mode="actual"]', { timeout: 120000 });
+    check("RP explicit Actual, January 2027: no bars (Actual dates are around today)", (await toggle.getAttribute("data-mode")) === "actual" && (await page.getByText(`TLBV P1 ${RUN_ID} — ${a1.title}`).count()) === 0);
     await toggle.getByRole("button", { name: "Expected" }).click();
     await page.waitForSelector('[data-testid="timeline-mode-toggle"][data-mode="expected"]'); // server-rendered prop: the Expected render has committed
     check("RP Expected: view/from/department preserved; A1, A3, A5 placed; A4 unscheduled with its reason", page.url().includes("view=month") && page.url().includes("from=2027-01-01") && await rpBar(a1.title).isVisible() && await rpBar(a3.title).isVisible() && await rpBar(a5.title).isVisible() && (await page.getByText(`TLBV P1 ${RUN_ID} — ${a4.title}`).count()) === 0 && await page.locator("a", { hasText: a4.title }).filter({ hasText: "Missing Expected Start or Expected Finish" }).first().isVisible());
@@ -406,7 +414,7 @@ async function main() {
     check("RP: utilization counts the 4 scheduled Expected activities (incl. milestone M2 with both Expected dates)", await page.getByText("4 scheduled").first().isVisible());
 
     // Actual mode on Resource Planning still writes only Actual dates.
-    await page.goto(`${BASE_URL}/projects/resource-planning?departmentId=${dept.id}&view=month&from=${ymd(day(0))}`);
+    await page.goto(`${BASE_URL}/projects/resource-planning?departmentId=${dept.id}&view=month&from=${ymd(day(0))}&timeline=actual`);
     await toggle.waitFor();
     const a1RpBar = rpBar(a1.title);
     await a1RpBar.hover({ trial: true }); // scroll into view + actionability; re-resolves if re-rendered (e.g. hydration)
@@ -514,7 +522,7 @@ async function main() {
       check(`[${c.tz}] Resource Planning Expected +1d → ${c.afterRp.join(" – ")} at exact UTC midnight (same convention as the Gantt)`, r.ok() && row.expectedStartDate!.toISOString() === `${c.afterRp[0]}T00:00:00.000Z` && row.expectedFinishDate!.toISOString() === `${c.afterRp[1]}T00:00:00.000Z`, `${row.expectedStartDate?.toISOString()}`);
       check(`[${c.tz}] ...manual Expected Days kept (9 — manual override, never recalculated from dates), Actual dates untouched`, row.expectedDays === 9 && same(row.startDate, mondayUtc) && same(row.dueDate, plusDays(mondayUtc, 1)));
       // Resource Planning, Actual, +1 day in the current UTC week.
-      await tp.goto(`${BASE_URL}/projects/resource-planning?departmentId=${dept.id}&from=${ymd(mondayUtc)}`);
+      await tp.goto(`${BASE_URL}/projects/resource-planning?departmentId=${dept.id}&from=${ymd(mondayUtc)}&timeline=actual`);
       await tToggle.waitFor({ timeout: 60000 });
       const aBar = tp.locator(`div.cursor-grab`).filter({ hasText: `TLBV P1 ${RUN_ID} — ${title}` }).first();
       await aBar.hover({ trial: true }); // scroll into view + actionability; re-resolves if re-rendered (e.g. hydration)
@@ -561,7 +569,7 @@ async function main() {
 
     console.log("\n=== Gantt range filter (interval overlap) ===\n");
     const groupLink = page.getByRole("link", { name: `TLBV P1 ${RUN_ID}`, exact: true });
-    await page.goto(ganttUrl(`&from=${ymd(day(0))}&to=${ymd(day(1))}`));
+    await page.goto(ganttUrl(`&from=${ymd(day(0))}&to=${ymd(day(1))}&timeline=actual`));
     await toggle.waitFor();
     check("Actual: P1 spanning the whole selected range is listed", await groupLink.isVisible());
     await page.goto(ganttUrl("&from=2027-01-10&to=2027-01-11&timeline=expected"));
@@ -573,8 +581,14 @@ async function main() {
 
     console.log("\n=== Activity Gantt (standalone) ===\n");
     await page.goto(`${BASE_URL}/activities/gantt`);
-    await page.getByRole("button", { name: "Today" }).first().waitFor({ timeout: 60000 });
-    check("Standalone Activity Gantt has no timeline toggle", (await page.getByTestId("timeline-mode-toggle").count()) === 0);
+    await toggle.waitFor({ timeout: 60000 });
+    check("Activity Gantt: timeline toggle present, Expected active by default (no timeline param)", (await toggle.getAttribute("data-mode")) === "expected" && !page.url().includes("timeline="));
+    await toggle.getByRole("button", { name: "Actual" }).click();
+    await page.waitForSelector('[data-testid="timeline-mode-toggle"][data-mode="actual"]', { timeout: 60000 });
+    check("Activity Gantt: selecting Actual sets timeline=actual in the URL", page.url().includes("timeline=actual"));
+    await page.goto(`${BASE_URL}/activities/gantt?timeline=actual`);
+    await page.waitForSelector('[data-testid="timeline-mode-toggle"][data-mode="actual"]', { timeout: 60000 });
+    check("Activity Gantt: explicit ?timeline=actual still selects Actual", (await toggle.getByRole("button", { name: "Actual" }).getAttribute("aria-pressed")) === "true");
 
     console.log("\n=== Mobile (390×844) ===\n");
     await page.setViewportSize({ width: 390, height: 844 });

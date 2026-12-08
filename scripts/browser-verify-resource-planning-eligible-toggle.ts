@@ -87,7 +87,7 @@ async function main() {
     await Promise.all([page.waitForURL((u) => !u.pathname.includes("/login"), { timeout: 120000 }), page.click('button:has-text("Sign in as Admin")')]);
 
     const boardUrl = (deptId: string, eligibleOn: boolean) =>
-      `${BASE}/projects/resource-planning?departmentId=${deptId}&view=week&from=${todayYmd}${eligibleOn ? "&eligible=1" : ""}`;
+      `${BASE}/projects/resource-planning?departmentId=${deptId}&view=week&from=${todayYmd}${eligibleOn ? "&eligible=1" : ""}&timeline=actual`;
     const waitReady = async (text: string) => {
       await page.getByText(text, { exact: false }).first().waitFor({ state: "visible", timeout: 120000 });
       await page.locator("div.font-semibold.bg-primary\\/5").first().waitFor({ state: "attached", timeout: 60000 });

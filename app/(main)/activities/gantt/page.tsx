@@ -11,6 +11,7 @@ import { GanttChart, GanttGroup, GanttDependency } from "@/components/gantt/gant
 import { getActivityStatusDisplayConfigsForDepartments, resolveActivityStatusDisplay } from "@/lib/services/activity-status-config";
 import { getFacilitiesServicesDepartmentId, formatFacilitiesQuarterLabel } from "@/lib/services/project-facilities-service";
 import { participantActivityWhere } from "@/lib/services/participation-service";
+import { parseTimelineMode, activityTimelineFields, resolveGanttActivityDates, resolveProjectTimelineDates } from "@/lib/timeline-mode";
 
 interface SearchParams {
   status?: string;
@@ -20,6 +21,8 @@ interface SearchParams {
   departmentId?: string;
   from?: string;
   to?: string;
+  /** Expected (default) / Actual timeline — see lib/timeline-mode.ts. */
+  timeline?: string;
 }
 
 export default async function ActivityGanttPage({
@@ -50,6 +53,8 @@ export default async function ActivityGanttPage({
   if (!canViewGantt || !canViewActivities) redirect("/dashboard");
 
   const params = await searchParams;
+  const timelineMode = parseTimelineMode(params.timeline);
+  const activityFields = activityTimelineFields(timelineMode);
 
   // Active workspace is the default scope (Phase 2B); an explicit
   // ?departmentId= is still honored as a one-off "explicit scoped view."
@@ -93,29 +98,20 @@ export default async function ActivityGanttPage({
   // user owns / is assigned to, plus every activity of a project they own,
   // co-own or are responsible for — never role- or membership-based.
   if (params.userId) andConditions.push(participantActivityWhere(params.userId));
+  // Same "start OR finish in range" rule as before, on the selected mode's
+  // own Activity date fields (Expected never matches on Actual dates).
   if (params.from || params.to) {
-    andConditions.push({
-      OR: [
-        {
-          startDate: {
-            ...(params.from ? { gte: new Date(params.from) } : {}),
-            ...(params.to ? { lte: new Date(params.to) } : {}),
-          },
-        },
-        {
-          dueDate: {
-            ...(params.from ? { gte: new Date(params.from) } : {}),
-            ...(params.to ? { lte: new Date(params.to) } : {}),
-          },
-        },
-      ],
-    });
+    const bound = {
+      ...(params.from ? { gte: new Date(params.from) } : {}),
+      ...(params.to ? { lte: new Date(params.to) } : {}),
+    };
+    andConditions.push({ OR: [{ [activityFields.start]: bound }, { [activityFields.end]: bound }] });
   }
   const where: any = { AND: andConditions };
 
   const activities = await prisma.projectActivity.findMany({
     where,
-    orderBy: { startDate: "asc" },
+    orderBy: { [activityFields.start]: "asc" },
     include: {
       project: {
         select: {
@@ -126,6 +122,8 @@ export default async function ActivityGanttPage({
           departmentId: true,
           startDate: true,
           endDate: true,
+          expectedStartDate: true,
+          expectedFinishDate: true,
           updatedAt: true,
           progress: true,
           owner: { select: { id: true, name: true, image: true } },
@@ -163,16 +161,21 @@ export default async function ActivityGanttPage({
   const facilitiesServicesDepartmentId = await getFacilitiesServicesDepartmentId();
 
   for (const a of activities) {
+    // Actual: milestone = dueDate point, activity = startDate→dueDate
+    // (unchanged). Expected: the same shapes on expectedFinishDate /
+    // expectedStartDate→expectedFinishDate, never mixed with Actual.
+    const activityDates = resolveGanttActivityDates(a, timelineMode);
     const child = {
       id: a.id,
       title: a.title,
       status: a.status,
       statusLabel: resolveActivityStatusDisplay(statusDisplayConfigs, a.departmentId, a.status).label,
       statusColor: resolveActivityStatusDisplay(statusDisplayConfigs, a.departmentId, a.status).color,
-      startDate: a.isMilestone
-        ? (a.dueDate?.toISOString() ?? null)
-        : (a.startDate?.toISOString() ?? null),
-      endDate: a.dueDate?.toISOString() ?? null,
+      startDate: activityDates.start?.toISOString() ?? null,
+      endDate: activityDates.end?.toISOString() ?? null,
+      // Expected milestone: its stored Expected Start (if any) moves with
+      // the Expected Finish on drag — never created when missing.
+      ...(timelineMode === "expected" && a.isMilestone ? { expectedMilestoneStartDate: a.expectedStartDate?.toISOString() ?? null } : {}),
       progress: a.progress /* stored historical snapshot — see lib/services/global-lifecycle-config.ts */,
       href: `/activities/${a.id}`,
       priority: a.priority,
@@ -187,7 +190,9 @@ export default async function ActivityGanttPage({
       standaloneGroup.children.push(child);
     } else {
       if (!projectMap.has(a.project.id)) {
-        const isFacilitiesServicesWorkspace = !!facilitiesServicesDepartmentId && a.project.departmentId === facilitiesServicesDepartmentId;
+        // Facilities Quarter labels describe the ACTUAL boundaries only.
+        const isFacilitiesServicesWorkspace = timelineMode === "actual" && !!facilitiesServicesDepartmentId && a.project.departmentId === facilitiesServicesDepartmentId;
+        const projectDates = resolveProjectTimelineDates(a.project, timelineMode);
         projectMap.set(a.project.id, {
           id: a.project.id,
           title: a.project.title,
@@ -196,8 +201,8 @@ export default async function ActivityGanttPage({
           statusLabel: a.project.statusDefinition.label,
           statusColor: a.project.statusDefinition.color,
           statusFilterValue: `project-status:${a.project.statusDefinition.id}`,
-          startDate: a.project.startDate?.toISOString() ?? null,
-          endDate: a.project.endDate?.toISOString() ?? null,
+          startDate: projectDates.start?.toISOString() ?? null,
+          endDate: projectDates.end?.toISOString() ?? null,
           updatedAt: a.project.updatedAt.toISOString(),
           facilitiesStartLabel: isFacilitiesServicesWorkspace ? formatFacilitiesQuarterLabel(a.project.facilitiesStartQuarter, a.project.facilitiesStartYear) : null,
           facilitiesEndLabel: isFacilitiesServicesWorkspace ? formatFacilitiesQuarterLabel(a.project.facilitiesEndQuarter, a.project.facilitiesEndYear) : null,
@@ -270,6 +275,7 @@ export default async function ActivityGanttPage({
         groups={groups}
         canEdit={canEditActivities}
         dependencies={dependencies}
+        timelineMode={timelineMode}
         activityStatusLegendEntries={
           effectiveDepartmentId
             ? Object.entries(statusDisplayConfigs[effectiveDepartmentId] ?? {})

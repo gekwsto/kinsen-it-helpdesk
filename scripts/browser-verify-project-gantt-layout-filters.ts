@@ -262,7 +262,7 @@ async function main() {
     url = new URL(ap.url());
     check("F3. Clear filters removes every filter param (back to the workspace default)", [...url.searchParams.keys()].length === 0, url.search);
 
-    await openGantt(ap, `?companyId=${f.companies.alpha}&departmentId=all`);
+    await openGantt(ap, `?companyId=${f.companies.alpha}&departmentId=all&timeline=actual`);
     check("F4. Company Alpha + All departments -> Projects across both Alpha departments", (await projectLink(ap, f.projectTitles.long).count()) === 1 && (await projectLink(ap, f.projectTitles.other).count()) === 1 && (await projectLink(ap, f.projectTitles.beta).count()) === 0);
     const inProgressLabel = (await prisma.activityStatusConfig.findUnique({ where: { departmentId_status: { departmentId: f.departments.a1, status: "IN_PROGRESS" } } }))!.label;
     await pickFilter(ap, "activity-status", inProgressLabel);
@@ -276,13 +276,13 @@ async function main() {
     await ap.waitForSelector('[data-testid="timeline-mode-toggle"][data-mode="expected"]', { timeout: 30000 });
     await settled(ap);
     url = new URL(ap.url());
-    check("F7. Expected mode keeps every filter and shows the same filtered rows", url.searchParams.get("projectId") === f.projects.wide && url.searchParams.get("activityStatus") === "IN_PROGRESS" && url.searchParams.get("timeline") === "expected" && (await activityRowCount(ap)) === wideInProgress, url.search);
+    check("F7. Expected mode keeps every filter and shows the same filtered rows", url.searchParams.get("projectId") === f.projects.wide && url.searchParams.get("activityStatus") === "IN_PROGRESS" && !url.searchParams.has("timeline") /* Expected is the default: the param is dropped */ && (await ap.getByTestId("timeline-mode-toggle").getAttribute("data-mode")) === "expected" && (await activityRowCount(ap)) === wideInProgress, url.search);
     await ap.getByTestId("gantt-clear-filters").click();
     await ap.waitForURL((u) => !u.search.includes("projectId"), { timeout: 30000 });
     url = new URL(ap.url());
-    check("F8. Clear filters keeps the Actual/Expected mode", url.searchParams.get("timeline") === "expected" && !url.searchParams.has("activityStatus"), url.search);
+    check("F8. Clear filters keeps the Actual/Expected mode", (await ap.getByTestId("timeline-mode-toggle").getAttribute("data-mode")) === "expected" && !url.searchParams.has("timeline") && !url.searchParams.has("activityStatus"), url.search);
     const statusLabel = (await prisma.projectStatusDefinition.findUniqueOrThrow({ where: { id: f.statusDefinitionIds[1] } })).label;
-    await openGantt(ap, `?companyId=${f.companies.alpha}&departmentId=all`);
+    await openGantt(ap, `?companyId=${f.companies.alpha}&departmentId=all&timeline=actual`);
     await pickFilter(ap, "project-status", new RegExp(`^${statusLabel}`));
     check(`F9. Project Status (configured "${statusLabel}") -> only Projects with that status`, f.statusDefinitionIds[0] === f.statusDefinitionIds[1] || ((await projectLink(ap, f.projectTitles.wide).count()) === 1 && (await projectLink(ap, f.projectTitles.long).count()) === 0));
     await shot(ap, "after-filters-active");
@@ -375,7 +375,7 @@ async function main() {
       await dp.waitForTimeout(1200);
       return res;
     };
-    await openGantt(dp, `${a1}&activityStatus=COMPLETED`);
+    await openGantt(dp, `${a1}&activityStatus=COMPLETED&timeline=actual`);
     const r1 = await drag(barOf(target.title), 5 * 16);
     const afterActual = await prisma.projectActivity.findUniqueOrThrow({ where: { id: target.id } });
     const days = (a: Date, b: Date) => Math.round((a.getTime() - b.getTime()) / 86400000);

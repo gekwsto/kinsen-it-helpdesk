@@ -312,12 +312,27 @@ async function main() {
     await openProject(project.id);
     check(`E. Project Actual Cost shows '${eur(actual2)}' — never '${eur(actual1 + actual2)}'`, (await textOf("Actual Cost")) === eur(actual2), String(await textOf("Actual Cost")));
 
-    // ══════════════════════ F. Master cost bump never affects existing Activities; manual ones untouched ══════════════════════
-    console.log("\n=== F. Bumping the Task Sub Type's MASTER cost never changes this Activity's costs; manual Project/Activity unaffected ===\n");
-    await prisma.taskSubType.update({ where: { id: taskType.id }, data: { cost: 9999 } });
+    // ══════════════════════ F. Master cost bump never re-prices a COMPLETED Activity; manual ones untouched ══════════════════════
+    console.log("\n=== F. Bumping the Task Sub Type's MASTER cost never changes this COMPLETED Activity's costs; manual Project/Activity unaffected ===\n");
+    // Through the real admin route (which re-prices OPEN Activities only); act1 is COMPLETED (E).
+    const bump = await page.request.patch(`${BASE_URL}/api/admin/task-sub-types/${taskType.id}`, { data: { cost: 9999 } });
+    check("F. (fixture) Admin raises the MASTER cost to 9999 through the admin route", bump.status() === 200, String(bump.status()));
     await openActivity(act1Id);
-    check(`F. Activity Estimated Cost is STILL '${eurText(estimated2)}' (frozen €150/day snapshot)`, (await textOf("Estimated Cost")) === eurText(estimated2));
+    check(`F. Activity Estimated Cost is STILL '${eurText(estimated2)}' (COMPLETED: historical €150/day snapshot preserved)`, (await textOf("Estimated Cost")) === eurText(estimated2));
     check(`F. …and Actual Cost is STILL '${eurText(actual2)}'`, (await textOf("Actual Cost")) === eurText(actual2));
+    // The edit form of this COMPLETED Activity shows its stored historical cost, not the new master (9999).
+    await page.goto(`${BASE_URL}/activities/${act1Id}/edit`);
+    const costLine = page.getByTestId("activity-task-sub-type-cost");
+    await costLine.waitFor({ timeout: 60000 });
+    const costText = (await costLine.innerText()).trim();
+    check(`F. Closed Activity edit form shows the historical '${COST}.00 EUR', never the master 9999`, costText.startsWith(`Cost: ${COST}.00 EUR`) && /historical/.test(costText) && !costText.includes("9999"), costText);
+    // Saving the form as-is (it resends the unchanged Task Sub Type) must not re-price the closed Activity.
+    const patchRes = page.waitForResponse((r) => r.url().includes(`/api/activities/${act1Id}`) && r.request().method() === "PATCH", { timeout: 30000 });
+    await page.getByRole("button", { name: "Save Changes" }).click();
+    const saveRes = await patchRes;
+    const sentSubType = (saveRes.request().postDataJSON() as { taskSubTypeId?: string }).taskSubTypeId;
+    const afterSave = await prisma.projectActivity.findUniqueOrThrow({ where: { id: act1Id }, select: { taskSubTypeCost: true } });
+    check(`F. Saving the closed Activity's form unchanged (Sub Type resent: ${sentSubType === taskType.id}) keeps the ${COST}.00 snapshot`, saveRes.ok() && Number(afterSave.taskSubTypeCost) === COST, `${saveRes.status()} ${String(afterSave.taskSubTypeCost)}`);
     await openProject(project.id);
     check("F. Project totals are unaffected by the master price bump", (await textOf("Estimated Cost")) === eur(estimated2) && (await textOf("Actual Cost")) === eur(actual2));
     await openProject(manualProject.id);

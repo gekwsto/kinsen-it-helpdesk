@@ -67,7 +67,11 @@ async function main() {
       await page.getByRole("option", { name: `${T} type` }).click();
       await page.locator('[data-testid="activity-implemented-by-multiselect"][data-hydrated="true"]').waitFor({ timeout: 30000 });
       await page.locator("#activity-implemented-by").click();
-      await page.getByTestId("workspace-option").first().click();
+      // This test's own Department — never "whichever active Department sorts
+      // first" (that made the Expected Gantt check below, which filters by
+      // Implemented by = this Department, depend on unrelated data).
+      await page.getByLabel("Search departments").fill(dept.name);
+      await page.getByTestId("workspace-option").filter({ hasText: dept.name }).first().click();
       await page.keyboard.press("Escape");
     };
     const submitNew = async () => {
@@ -87,14 +91,14 @@ async function main() {
     await page.fill("#expected-start", "2026-06-22");
     await page.fill("#expected-finish", "2026-06-26");
     await page.waitForTimeout(200);
-    check("Expected Days shows the calculated 4 (working days) while automatic", (await page.locator("#expected-days").inputValue()) === "4", await page.locator("#expected-days").inputValue());
+    check("Expected Days shows the calculated 5 (Mon 22 → Fri 26 June, both dates included) while automatic", (await page.locator("#expected-days").inputValue()) === "5", await page.locator("#expected-days").inputValue());
     await page.locator("#isExtraRequirement").check();
     const idA = await submitNew();
     let a = await prisma.projectActivity.findUniqueOrThrow({ where: { id: idA } });
-    check("Persisted: Expected 2026-06-22 → 2026-06-26, Expected Days 4, Extra Requirement only", a.expectedStartDate?.toISOString().slice(0, 10) === "2026-06-22" && a.expectedFinishDate?.toISOString().slice(0, 10) === "2026-06-26" && a.expectedDays === 4 && a.isExtraRequirement && !a.isDayToDayTask);
+    check("Persisted: Expected 2026-06-22 → 2026-06-26, Expected Days 5, Extra Requirement only", a.expectedStartDate?.toISOString().slice(0, 10) === "2026-06-22" && a.expectedFinishDate?.toISOString().slice(0, 10) === "2026-06-26" && a.expectedDays === 5 && a.isExtraRequirement && !a.isDayToDayTask);
     await page.getByTestId("activity-classification-summary").waitFor({ timeout: 30000 });
     let text = await page.locator("main").innerText();
-    check("Detail view: Expected Start/Finish/Days and Classification (Yes / No)", !CRASH.test(text) && text.includes("Expected Start") && text.includes("22/06/2026") && text.includes("26/06/2026") && text.includes("4 working day(s)") && (await page.getByTestId("activity-extra-requirement").innerText()) === "Yes" && (await page.getByTestId("activity-day-to-day-task").innerText()) === "No", text.slice(0, 400));
+    check("Detail view: Expected Start/Finish/Days and Classification (Yes / No)", !CRASH.test(text) && text.includes("Expected Start") && text.includes("22/06/2026") && text.includes("26/06/2026") && text.includes("5 working day(s)") && (await page.getByTestId("activity-extra-requirement").innerText()) === "Yes" && (await page.getByTestId("activity-day-to-day-task").innerText()) === "No", text.slice(0, 400));
 
     console.log("\n=== B. Create — manual Project, no Expected dates ===\n");
     await openNew(manualProject.id, manualProject.title);
@@ -122,7 +126,7 @@ async function main() {
     await page.locator("#isDayToDayTask").check();
     const idC = await submitNew();
     const c = await prisma.projectActivity.findUniqueOrThrow({ where: { id: idC } });
-    check("Persisted: Expected Days 9, cost 100, both flags", c.expectedDays === 9 && Number(c.taskSubTypeCost) === 100 && c.isExtraRequirement && c.isDayToDayTask);
+    check("Persisted: Expected Days 10 (Mon 22 June → Fri 3 July, both dates included), cost 100, both flags", c.expectedDays === 10 && Number(c.taskSubTypeCost) === 100 && c.isExtraRequirement && c.isDayToDayTask);
 
     // ═══ D. Edit ═══
     console.log("\n=== D. Edit — manual Activity ===\n");
@@ -132,13 +136,13 @@ async function main() {
     check("Edit form loads the stored flags and shows Expected Dates for a manual Activity", (await page.locator("#isExtraRequirement").isChecked()) && !(await page.locator("#isDayToDayTask").isChecked()) && (await page.getByTestId("activity-expected-dates").isVisible()));
     await page.fill("#expected-finish", "2026-07-03");
     await page.waitForTimeout(200);
-    check("Edit preview recalculates Expected Days = 9 (automatic)", (await page.locator("#expected-days").inputValue()) === "9", await page.locator("#expected-days").inputValue());
+    check("Edit preview recalculates Expected Days = 10 (automatic)", (await page.locator("#expected-days").inputValue()) === "10", await page.locator("#expected-days").inputValue());
     await page.locator("#isExtraRequirement").uncheck();
     await page.locator("#isDayToDayTask").check();
     await Promise.all([page.waitForResponse((r) => r.url().includes(`/api/activities/${idA}`) && r.request().method() === "PATCH"), page.getByRole("button", { name: /save/i }).first().click()]);
     await page.waitForTimeout(500);
     a = await prisma.projectActivity.findUniqueOrThrow({ where: { id: idA } });
-    check("Saved: Expected Days 9 (recalculated), flags Extra No / Day-to-Day Yes", a.expectedDays === 9 && a.expectedFinishDate?.toISOString().slice(0, 10) === "2026-07-03" && !a.isExtraRequirement && a.isDayToDayTask);
+    check("Saved: Expected Days 10 (recalculated), flags Extra No / Day-to-Day Yes", a.expectedDays === 10 && a.expectedFinishDate?.toISOString().slice(0, 10) === "2026-07-03" && !a.isExtraRequirement && a.isDayToDayTask);
 
     // ═══ E. Filters ═══
     console.log("\n=== E. Activities list filters ===\n");

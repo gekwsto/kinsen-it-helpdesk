@@ -308,7 +308,11 @@ async function main() {
     const slowNavSettleTime = Date.now();
     check("Slow navigation landed on /projects/gantt", page.url().endsWith("/projects/gantt"));
     check("Overlay hides again once the slow page has actually rendered", (await overlaySettlesHidden(page)));
-    await context.unroute("**/projects/gantt*");
+    // Next.js may issue more than one /projects/gantt request (navigation +
+    // RSC prefetch). A plain unroute() leaves a still-sleeping handler to call
+    // route.continue() on a request that was already handled/cancelled by the
+    // next navigation, crashing the run. Wait for in-flight handlers instead.
+    await context.unrouteAll({ behavior: "wait" });
     console.log(`   (slow nav total time: ${slowNavSettleTime - slowNavClickTime}ms — includes the injected 600ms delay)`);
 
     // ── Fast/cached page — loader must NOT become visible, no artificial delay ──
@@ -340,7 +344,7 @@ async function main() {
     await clickSidebarLink(page, { parentLabel: "Tickets", href: "/tickets" }).catch(() => {});
     await page.waitForTimeout(500);
     captureState.suppressing = false;
-    await context.unroute("**/tickets*");
+    await context.unrouteAll({ behavior: "wait" }); // same in-flight-handler race as above
     // Now perform a completely normal, unrelated navigation and confirm it still works cleanly.
     await Promise.all([
       page.waitForURL((url) => url.pathname === "/dashboard", { timeout: 10000 }),
@@ -387,7 +391,7 @@ async function main() {
     });
     await clickSidebarLink(page, { parentLabel: "Tickets", href: "/tickets" });
     await waitForAppReady(page);
-    await context.unroute("**/tickets*");
+    await context.unrouteAll({ behavior: "wait" }); // same in-flight-handler race as above
     check("At least one request for kinsen_vertical.webp was made once the loader actually rendered", webpRequests.length > 0);
     check("Every kinsen_vertical.webp request succeeded (2xx/3xx, no 404s)", webpRequests.every((r) => r.status < 400));
 

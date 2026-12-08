@@ -50,7 +50,7 @@ import { ACTIVITY_PRIORITY_LABEL } from "@/lib/activity-priority";
 import { ActivityPriority } from "@prisma/client";
 import { filterGanttGroups } from "@/lib/gantt-filters";
 import type { PriorityFilterOption } from "@/lib/priority-config";
-import { buildSchedulingPatch, DEFAULT_TIMELINE_MODE, type TimelineMode } from "@/lib/timeline-mode";
+import { buildSchedulingPatch, UNSPECIFIED_TIMELINE_MODE, type TimelineMode } from "@/lib/timeline-mode";
 import { shiftDateOnly, dateOnlyAsLocalDate } from "@/lib/date-only";
 import { shouldKeepLocal, recordConfirmedWrite } from "@/lib/timeline-reconcile";
 import { TimelineModeToggle } from "@/components/timeline/timeline-mode-toggle";
@@ -898,7 +898,7 @@ export function GanttChart({ groups, canEdit = false, dependencies, priorityOpti
     // expectedStartDate/expectedFinishDate (a milestone: expectedFinishDate).
     const body = buildSchedulingPatch(
       d.isGroup ? "project" : d.isMilestone ? "milestone" : "activity",
-      timelineMode ?? DEFAULT_TIMELINE_MODE,
+      timelineMode ?? UNSPECIFIED_TIMELINE_MODE,
       d.isMilestone ? newMilestoneStart : newStart,
       newEnd,
     );

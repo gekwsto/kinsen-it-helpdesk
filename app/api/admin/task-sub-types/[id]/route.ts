@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireAuth, hasPermission } from "@/lib/permissions";
 import { taskSubTypeSchema } from "@/lib/validations";
+import { lockTaskSubTypeCostForUpdate, propagateTaskSubTypeCost, taskSubTypeCostChanged } from "@/lib/services/task-sub-type-cost-service";
 import { apiError, zodErrorResponse, unauthorizedResponse, forbiddenResponse, internalErrorResponse } from "@/lib/api-errors";
 
 async function requireTaskSubTypeManageAccess() {
@@ -26,18 +27,27 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       }
     }
 
-    // Changing the MASTER cost here is exactly the scenario this feature's
-    // snapshot principle exists for: any Activity that already references
-    // this Task Sub Type keeps its own Activity.taskSubTypeCost untouched
-    // — this update never reaches into ProjectActivity at all. `cost` key
-    // absent from the body -> left untouched; `cost: null` -> explicitly
-    // cleared (a real, supported edit, not an error); a number -> set.
-    const type = await prisma.taskSubType.update({
-      where: { id },
-      data: parsed.data,
-      include: { _count: { select: { activities: true } } },
-    });
-    return NextResponse.json({ ...type, cost: type.cost === null ? null : Number(type.cost) });
+    // Master update + cost propagation in ONE transaction (see
+    // lib/services/task-sub-type-cost-service.ts): the row is locked FOR
+    // UPDATE, then — only when `cost` is supplied AND genuinely changes to a
+    // non-null value (0 included) — every OPEN Activity of a non-terminal
+    // Project (or standalone) is re-priced; terminal Activities and every
+    // Activity of a terminal Project keep their historical snapshot. `cost`
+    // absent -> untouched; `cost: null` -> cleared (no re-pricing); renaming
+    // or (de)activating never re-prices. Any failure rolls back everything.
+    const { type, costPropagation } = await prisma.$transaction(async (tx) => {
+      const locked = await lockTaskSubTypeCostForUpdate(tx, id);
+      if (!locked) throw Object.assign(new Error("Not found"), { code: "P2025" });
+      const type = await tx.taskSubType.update({
+        where: { id },
+        data: parsed.data,
+        include: { _count: { select: { activities: true } } },
+      });
+      const costChanging = parsed.data.cost !== undefined && taskSubTypeCostChanged(locked.cost, type.cost);
+      const costPropagation = costChanging && type.cost !== null ? await propagateTaskSubTypeCost(tx, id, type.cost) : null;
+      return { type, costPropagation };
+    }, { timeout: 60_000, maxWait: 15_000 });
+    return NextResponse.json({ ...type, cost: type.cost === null ? null : Number(type.cost), costPropagation });
   } catch (error: any) {
     if (error.message === "Unauthorized") return unauthorizedResponse();
     if (error.message === "Forbidden") return forbiddenResponse("You do not have permission to manage Task Sub Types.");

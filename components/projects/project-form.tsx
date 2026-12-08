@@ -174,6 +174,10 @@ export function ProjectForm({ departments, editableDepartmentIds, defaultDepartm
   // Departments (initialImplementedBy, editable); every other mode starts EMPTY.
   const [implementedBy, setImplementedBy] = useState<string[]>(() => (mode === "fromRequest" && initialImplementedBy ? initialImplementedBy : []));
   const [implementedByError, setImplementedByError] = useState<string | null>(null);
+  // "Department Belongs to" — the authoritative destination. The header
+  // Department only seeds it (defaultDepartmentId); submission uses exactly
+  // what this field holds and never falls back to the header.
+  const [belongsToError, setBelongsToError] = useState<string | null>(null);
   const router = useRouter();
   const inline = mode === "inline";
   // "Implemented by" candidates: every active Department of every Company.
@@ -536,13 +540,26 @@ export function ProjectForm({ departments, editableDepartmentIds, defaultDepartm
     });
   };
 
+  const flagMissingBelongsTo = () => {
+    setBelongsToError("Select the department this project belongs to.");
+    const trigger = document.getElementById("project-belongs-to");
+    trigger?.scrollIntoView({ block: "center", behavior: "smooth" });
+    trigger?.focus({ preventScroll: true });
+  };
+  // Schema errors (e.g. a short title) skip onSubmit — still flag a missing
+  // destination in the same pass so the user sees every problem at once.
+  const onInvalid = () => {
+    if (!inline && !watch("departmentId")) setBelongsToError("Select the department this project belongs to.");
+  };
+
   const onSubmit = async (data: CreateProjectInput) => {
     // In inline/fromRequest mode the department is never user-editable, so
     // this can only trip if the caller forgot to pass fixedDepartmentId — a
     // real programming error, not a user-facing validation case.
     const effectiveDepartmentId = inline ? fixedDepartmentId : data.departmentId;
     if (!effectiveDepartmentId) {
-      toast.error("Choose the department this project belongs to.");
+      if (!inline) flagMissingBelongsTo();
+      toast.error("Select the department this project belongs to.");
       return;
     }
     if (implementedBy.length === 0) {
@@ -777,7 +794,7 @@ export function ProjectForm({ departments, editableDepartmentIds, defaultDepartm
   }
 
   return (
-    <form onSubmit={handleSubmit(onSubmit)}>
+    <form onSubmit={handleSubmit(onSubmit, onInvalid)}>
       <Card className={inline ? "border-none shadow-none" : undefined}>
         {!inline && (
           <CardHeader>
@@ -827,13 +844,20 @@ export function ProjectForm({ departments, editableDepartmentIds, defaultDepartm
                 id="project-belongs-to"
                 workspaces={(businessDepartments ?? departments).map((d) => ({ id: d.id, name: d.name }))}
                 value={departmentId ?? ""}
-                onChange={(id) => setValue("departmentId", id, { shouldValidate: true })}
+                onChange={(id) => {
+                  setValue("departmentId", id, { shouldValidate: true, shouldDirty: true });
+                  setBelongsToError(null);
+                }}
+                invalid={!!belongsToError}
+                aria-describedby="project-belongs-to-help"
                 placeholder="Select a department"
                 searchPlaceholder="Search departments…"
                 emptyText="No departments available."
                 noMatchText="No departments match your search."
               />
-              <p className="text-xs text-muted-foreground">The department to which this project belongs.</p>
+              <p id="project-belongs-to-help" className={belongsToError ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
+                {belongsToError ?? "The department to which this project belongs."}
+              </p>
             </div>
           )}
 
@@ -1274,12 +1298,15 @@ export function ProjectForm({ departments, editableDepartmentIds, defaultDepartm
             <Label>Members</Label>
             <p className="text-xs text-muted-foreground">
               {!inline && !fromRequest
-                ? "Active users who belong to the selected department."
+                ? "Active users who belong to the implementing department(s)."
                 : "Only users eligible for this department are listed."}
             </p>
-            {!inline && !fromRequest && !departmentId ? (
+            {/* Members are loaded from — and validated server-side against —
+                the "Implemented by" Departments, so that is what gates the
+                list (not "Department Belongs to"). */}
+            {!inline && !fromRequest && implementedBy.length === 0 ? (
               <p className="text-xs text-muted-foreground border rounded-md px-3 py-2">
-                Select a department to see its members.
+                Select an implementing department to see its members.
               </p>
             ) : (
               <SearchableCheckList

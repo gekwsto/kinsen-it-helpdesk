@@ -19,7 +19,7 @@ import {
 import { comparePriorityDesc } from "@/lib/activity-priority";
 import { getActivityStatusDisplayConfigsForDepartments, resolveActivityStatusDisplay } from "@/lib/services/activity-status-config";
 import {
-  DEFAULT_TIMELINE_MODE,
+  UNSPECIFIED_TIMELINE_MODE,
   activityTimelineFields,
   resolveResourcePlanningActivityDates,
   type TimelineMode,
@@ -177,7 +177,7 @@ export interface ResourcePlanningEventFilters {
   priority?: ActivityPriority | null;
   rangeStart: Date;
   rangeEnd: Date;
-  /** Which date fields place, range-filter and lane events — defaults to "actual" (the pre-existing behaviour). */
+  /** Which date fields place, range-filter and lane events — "actual" when omitted (the pre-existing behaviour; the page always passes the URL-resolved mode). */
   timelineMode?: TimelineMode;
 }
 
@@ -232,7 +232,7 @@ export async function getResourcePlanningEvents(
   filters: ResourcePlanningEventFilters
 ): Promise<ResourcePlanningEventsResult> {
   const { departmentId, rangeStart, rangeEnd } = filters;
-  const timelineMode = filters.timelineMode ?? DEFAULT_TIMELINE_MODE;
+  const timelineMode = filters.timelineMode ?? UNSPECIFIED_TIMELINE_MODE;
 
   // Same in-scope activity set the resource rows are derived from (incl. the
   // legacy-department fallback — see buildResourcePlanningActivityWhere).

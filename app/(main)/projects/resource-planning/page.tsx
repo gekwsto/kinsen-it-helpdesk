@@ -10,6 +10,7 @@ import { CalendarRange, ShieldOff, Building2 } from "lucide-react";
 import { ActivityStatus, ActivityPriority } from "@prisma/client";
 import { shiftDateOnly, toDateOnlyIso } from "@/lib/date-only";
 import { ResourcePlanningFilters } from "@/components/resource-planning/resource-planning-filters";
+import { canonicalQuery } from "@/lib/canonical-query";
 import { getActivityPriorityConfigsForDepartments, buildPriorityFilterOptions } from "@/lib/priority-config";
 import { ResourcePlanningToolbar, type ResourcePlanningView } from "@/components/resource-planning/resource-planning-toolbar";
 import { ResourceTimeline, type ResourceRow } from "@/components/resource-planning/resource-timeline";
@@ -27,7 +28,7 @@ interface SearchParams {
   priority?: string;
   view?: string;
   from?: string;
-  /** Actual (default) / Expected timeline — see lib/timeline-mode.ts. */
+  /** Expected (default) / Actual timeline — see lib/timeline-mode.ts. */
   timeline?: string;
   /** "Show eligible users": "1" adds active assignment-eligible users (participants only by default). */
   eligible?: string;
@@ -224,6 +225,7 @@ export default async function ResourcePlanningPage({
           resources={resources}
           timelineMode={timelineMode}
           showEligible={showEligible}
+          renderedQuery={canonicalQuery(params as Record<string, string | string[] | undefined>)}
         />
 
         <div className="flex-1 min-w-0 w-full space-y-3">

@@ -313,11 +313,12 @@ async function main() {
     const deleteReferencedTaskTypeRes: Response = await taskTypesIdRoute.DELETE(mkReq("http://localhost/x", undefined, "DELETE"), { params: Promise.resolve({ id: referencedTaskType.id }) });
     check("29. Referenced Task Type remains protected (409 item_in_use)", deleteReferencedTaskTypeRes.status === 409);
 
-    // Changing the MASTER cost must never touch the Activity's own snapshot — core
-    // "Do NOT alter Activity taskSubTypeCost snapshot behavior" constraint for this task.
-    await taskTypesIdRoute.PATCH(mkReq("http://localhost/x", { cost: 999 }, "PATCH"), { params: Promise.resolve({ id: referencedTaskType.id }) });
+    // Changing the MASTER cost re-prices OPEN Activities (open Activity, open
+    // Project here) — lib/services/task-sub-type-cost-service.ts; closed work
+    // keeps its snapshot (covered by test-task-sub-type-cost-propagation.ts).
+    const masterCostRes: Response = await taskTypesIdRoute.PATCH(mkReq("http://localhost/x", { cost: 999 }, "PATCH"), { params: Promise.resolve({ id: referencedTaskType.id }) });
     const activityAfterMasterCostChange = await prisma.projectActivity.findUnique({ where: { id: activity.id }, select: { taskSubTypeCost: true } });
-    check("...changing the master Task Type cost never touches the Activity's own taskSubTypeCost snapshot (untouched business logic)", Number(activityAfterMasterCostChange?.taskSubTypeCost) === 500);
+    check("...a delegated manager's master cost change re-prices the OPEN Activity's snapshot (500 → 999)", masterCostRes.status === 200 && Number(activityAfterMasterCostChange?.taskSubTypeCost) === 999);
 
     currentSession = { user: { id: userReqOnly.id, role: Role.USER, customRoleId: roleReqOnly.id } };
     const noPermTaskTypePostRes: Response = await taskTypesRoute.POST(mkReq("http://localhost/x", { name: `RefData Denied TaskType ${RUN_ID}`, cost: 1 }));
