@@ -28,8 +28,16 @@
  * legacyCalendarDays below exists ONLY as provenance evidence for this
  * one-off transition — it is not a duration calculation used anywhere in
  * the application (which uses lib/date-only.ts exclusively).
+ *
+ * FROZEN TARGET RULE: this "working-days-v1" run converted to the working-
+ * day rule AS IT WAS THEN — Mon–Fri, start-inclusive / finish-EXCLUSIVE, no
+ * holidays. The application has since moved to the inclusive, holiday-aware
+ * rule (lib/date-only.ts + the Working Days Calendar), but this tool's plan,
+ * ledger, rollback and verification describe what v1 wrote, so they keep
+ * evaluating v1's own rule (v1WorkingDays / v1ActualDaysFromCompletion
+ * below). Evidence only — never used by the application. The move to the
+ * inclusive rule is reported by scripts/working-days-inclusive-dry-run.ts.
  */
-import { calculateWorkingDays, actualDaysFromCompletion } from "@/lib/date-only";
 
 export const BACKFILL_KIND = "working-days-v1";
 
@@ -39,6 +47,37 @@ export function legacyCalendarDays(start: Date | null | undefined, finish: Date 
   const a = Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), start.getUTCDate());
   const b = Date.UTC(finish.getUTCFullYear(), finish.getUTCMonth(), finish.getUTCDate());
   return Math.round((b - a) / 86400000);
+}
+
+const V1_MS_PER_DAY = 86400000;
+const v1Day = (d: Date) => Math.floor(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) / V1_MS_PER_DAY);
+function v1CountWeekdays(from: number, to: number): number {
+  const fullWeeks = Math.floor((to - from) / 7);
+  let count = fullWeeks * 5;
+  for (let day = from + fullWeeks * 7; day < to; day++) {
+    const dow = (((day + 4) % 7) + 7) % 7;
+    if (dow !== 0 && dow !== 6) count++;
+  }
+  return count;
+}
+/** v1 rule, signed: Mon–Fri in [start, finish) (finish before start -> negated count). Evidence only. */
+function v1SignedWorkingDays(start: Date, finish: Date): number {
+  const a = v1Day(start);
+  const b = v1Day(finish);
+  return b >= a ? v1CountWeekdays(a, b) : -v1CountWeekdays(b, a);
+}
+/** v1 rule, null-safe (null when a date is missing/invalid or reversed). Evidence only — see module doc. */
+export function v1WorkingDays(start: Date | string | null | undefined, finish: Date | string | null | undefined): number | null {
+  if (!start || !finish) return null;
+  const s = start instanceof Date ? start : new Date(start);
+  const f = finish instanceof Date ? finish : new Date(finish);
+  if (Number.isNaN(s.getTime()) || Number.isNaN(f.getTime())) return null;
+  const n = v1SignedWorkingDays(s, f);
+  return n < 0 ? null : n;
+}
+/** v1 Activity.actualDays rule (floored at 0). Evidence only — see module doc. */
+export function v1ActualDaysFromCompletion(startReference: Date, completedAt: Date): number {
+  return Math.max(0, v1SignedWorkingDays(startReference, completedAt));
 }
 
 export type Category =
@@ -108,7 +147,7 @@ function planProjectField(p: ProjectInput, field: "expectedTotalInitialDays" | "
   const protect = (category: Category, note: string): PlannedField => ({ ...base, category, newValue: value, newOverridden: true, writes: true, note });
 
   if (overridden) return keep("PRESERVE_MANUAL");
-  const working = calculateWorkingDays(start, finish);
+  const working = v1WorkingDays(start, finish);
   if (value === null) {
     return working === null ? keep("EMPTY") : { ...base, category: "FILL_MISSING", newValue: working, newOverridden: false, writes: true };
   }
@@ -124,7 +163,7 @@ function planProjectField(p: ProjectInput, field: "expectedTotalInitialDays" | "
 function planActivityExpected(a: ActivityInput): PlannedField {
   const base = { entity: "ProjectActivity" as const, recordId: a.id, field: "expectedDays" as const, oldValue: a.expectedDays };
   const keep = (category: Category, note?: string): PlannedField => ({ ...base, category, newValue: a.expectedDays, writes: false, note });
-  const working = calculateWorkingDays(a.expectedStartDate, a.expectedFinishDate);
+  const working = v1WorkingDays(a.expectedStartDate, a.expectedFinishDate);
   if (a.expectedDays === null) return working === null ? keep("EMPTY") : { ...base, category: "FILL_MISSING", newValue: working, writes: true };
   if (working === null) return keep("PRESERVE_UNVERIFIED", "expected dates missing/invalid");
   if (a.expectedDays === working) return keep("ALREADY_WORKING");
@@ -142,7 +181,7 @@ function planActivityActual(a: ActivityInput): PlannedField {
   // The exact reference rule used at completion: Expected Start, else Actual Start.
   const ref = a.expectedStartDate ?? a.startDate;
   if (!ref || !a.completedAt) return keep("PRESERVE_UNVERIFIED", "no start reference or completion timestamp");
-  const working = actualDaysFromCompletion(ref, a.completedAt);
+  const working = v1ActualDaysFromCompletion(ref, a.completedAt);
   if (a.actualDays === working) return keep("ALREADY_WORKING");
   const calendar = Math.max(0, legacyCalendarDays(ref, a.completedAt)!);
   if (a.actualDays === calendar) return { ...base, category: "CONVERT", newValue: working, writes: true };

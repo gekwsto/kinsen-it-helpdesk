@@ -26,6 +26,7 @@ import { ActivityDeleteButton } from "@/components/activities/activity-delete-bu
 import { ProjectCreateDialog } from "@/components/projects/project-create-dialog";
 import { ProjectDurationField, parseDurationOverride } from "@/components/projects/project-duration-field";
 import { calculateWorkingDays } from "@/lib/date-only";
+import { useWorkingCalendar } from "@/lib/use-working-calendar";
 import { ActivityClassificationFields } from "@/components/activities/activity-classification-fields";
 
 interface Project {
@@ -118,6 +119,8 @@ export function ActivityEditClient({ id, belongsToDepartments = [] }: Props) {
   const router = useRouter();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  // Working Days Calendar for the Expected Days preview (null until loaded).
+  const workingCalendar = useWorkingCalendar();
   const [projects, setProjects] = useState<Project[]>([]);
   // Owner options — eligible in the implementation Workspaces (unchanged rule).
   const [assignableUsers, setAssignableUsers] = useState<AssignableUser[]>([]);
@@ -234,7 +237,9 @@ export function ActivityEditClient({ id, belongsToDepartments = [] }: Props) {
           const ws: PersistedWorkspace[] = (activity.implementationWorkspaces ?? []).map((w: any) => ({ departmentId: w.departmentId, subDepartmentId: w.subDepartment?.id ?? null, name: w.department.name, companyName: w.department.company?.name ?? null, inactive: !w.department.isActive }));
           setPersistedWorkspaces(ws);
           setImplementedBy(ws.map((w) => w.departmentId));
-          fetch("/api/departments?permission=activity.create")
+          // Every active Department of every Company (implementation needs no
+          // permission in the implementing Department).
+          fetch("/api/departments")
             .then((r) => (r.ok ? r.json() : []))
             .then((d) => setStandaloneWorkspaceOptions(Array.isArray(d) ? d : []))
             .catch(() => {});
@@ -402,15 +407,14 @@ export function ActivityEditClient({ id, belongsToDepartments = [] }: Props) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [belongsToId, belongsToChanged]);
-  // "Implemented by" options: the (selected) Project's own implementation
-  // Workspaces; a standalone Activity: Workspaces where the user may create
-  // Activities, plus its current ones (an inactive one stays listed).
-  const workspaceOptions = selectedProject
-    ? (selectedProject.implementationWorkspaces ?? []).map((w) => ({ id: w.departmentId, name: w.department.name, companyName: w.department.company?.name ?? null, inactive: !w.department.isActive }))
-    : [
-        ...persistedWorkspaces.map((w) => ({ id: w.departmentId, name: w.name, companyName: w.companyName, inactive: w.inactive })),
-        ...standaloneWorkspaceOptions.filter((o) => !persistedWorkspaces.some((w) => w.departmentId === o.id)),
-      ];
+  // "Implemented by" options — with or without a Project (independent of the
+  // Project's own Workspaces): the Activity's current Workspaces (an inactive
+  // one stays listed, never newly selectable) plus every active Department of
+  // every Company.
+  const workspaceOptions = [
+    ...persistedWorkspaces.map((w) => ({ id: w.departmentId, name: w.name, companyName: w.companyName, inactive: w.inactive })),
+    ...standaloneWorkspaceOptions.filter((o) => !persistedWorkspaces.some((w) => w.departmentId === o.id)),
+  ];
   const workspacesChanged = implementedBy.slice().sort().join(",") !== persistedWorkspaces.map((w) => w.departmentId).sort().join(",");
   // Assignees/Owner eligible in ANY of the selected implementation Workspaces.
   const implementedByKey = implementedBy.slice().sort().join(",");
@@ -682,6 +686,7 @@ export function ActivityEditClient({ id, belongsToDepartments = [] }: Props) {
               <WorkspaceMultiSelect
                 id="activity-implemented-by"
                 options={workspaceOptions}
+                alwaysShowCompany
                 value={implementedBy}
                 onChange={setImplementedBy}
                 placeholder="Select departments"
@@ -802,7 +807,7 @@ export function ActivityEditClient({ id, belongsToDepartments = [] }: Props) {
                 calculatedValue={
                   expectedStartDate === loadedExpectedDates.start && expectedFinishDate === loadedExpectedDates.finish && !expectedDaysOverridden && expectedDays !== null
                     ? expectedDays
-                    : calculateWorkingDays(expectedStartDate || null, expectedFinishDate || null)
+                    : workingCalendar && calculateWorkingDays(expectedStartDate || null, expectedFinishDate || null, workingCalendar)
                 }
                 manualText={expectedDaysManualText}
                 onManualTextChange={setExpectedDaysManualText}
@@ -837,7 +842,7 @@ export function ActivityEditClient({ id, belongsToDepartments = [] }: Props) {
                       placeholder="Not set until completion"
                       className="cursor-default bg-muted/40"
                     />
-                    <p className="text-xs text-muted-foreground">Working days (Mon–Fri), set automatically when this Activity is completed — not directly editable.</p>
+                    <p className="text-xs text-muted-foreground">Working days (Mon–Fri, start and completion days included, holidays excluded), set automatically when this Activity is completed — not directly editable.</p>
                   </div>
                 </div>
 

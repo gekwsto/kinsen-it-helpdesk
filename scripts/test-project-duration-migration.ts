@@ -24,6 +24,8 @@
 import fs from "fs/promises";
 import { PrismaClient } from "@prisma/client";
 import { calculateProjectDurationDays } from "@/lib/project-duration";
+import { loadWorkingCalendar } from "@/lib/services/working-calendar-service";
+import { v1WorkingDays } from "./working-days-backfill/plan";
 
 /**
  * CALENDAR-day reference (finish - start) — test-only. The already-applied
@@ -159,11 +161,15 @@ async function partB() {
   const projects = await prisma.project.findMany({
     select: { id: true, expectedStartDate: true, expectedFinishDate: true, expectedTotalInitialDays: true, expectedTotalInitialDaysOverridden: true, startDate: true, endDate: true, actualTotalDays: true, actualTotalDaysOverridden: true, facilitiesStartPrecision: true, facilitiesEndPrecision: true },
   });
-  // A stored automatic value is consistent if it equals EITHER the
-  // historical calendar-day value (not yet transitioned) OR the working-day
-  // value (recalculated since, e.g. its dates changed) — anything else would
-  // mean a corrupted or misclassified row.
-  const consistent = (stored: number | null, s: Date | null, f: Date | null) => stored === calendarDays(s, f) || stored === calculateProjectDurationDays(s, f);
+  // A stored automatic value is consistent if it equals the historical
+  // calendar-day value (not yet transitioned), the v1 working-day value
+  // (Mon–Fri, finish-exclusive — what the working-days-v1 backfill and the
+  // app wrote until the inclusive rule), OR the current inclusive,
+  // holiday-aware value (recalculated since, e.g. its dates changed) —
+  // anything else would mean a corrupted or misclassified row. Stored values
+  // are never recalculated by the rule change itself.
+  const calendar = await loadWorkingCalendar(prisma);
+  const consistent = (stored: number | null, s: Date | null, f: Date | null) => stored === calendarDays(s, f) || stored === v1WorkingDays(s, f) || stored === calculateProjectDurationDays(s, f, calendar);
   const autoExpectedBad = projects.filter((p) => !p.expectedTotalInitialDaysOverridden && p.expectedTotalInitialDays !== null && !consistent(p.expectedTotalInitialDays, p.expectedStartDate, p.expectedFinishDate));
   const autoActualBad = projects.filter((p) => !p.actualTotalDaysOverridden && !consistent(p.actualTotalDays, p.startDate, p.endDate));
   const quarterRows = projects.filter((p) => p.facilitiesStartPrecision === "QUARTER" || p.facilitiesEndPrecision === "QUARTER");

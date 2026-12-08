@@ -57,6 +57,7 @@ import os from "os";
 import path from "path";
 import { readProjectListRows } from "./read-source-rows";
 import { loadManifest, findManifestEntries } from "./manifest";
+import { queryActiveHolidayDates } from "@/lib/working-calendar-query";
 import { buildIndexes, mapProjectListRow, buildImportPayload, type MappedRow, type ReferenceData } from "./project-list-mapping";
 
 const REQUIRED_MIGRATION = "20261211090000_historical_import_optional_assignments";
@@ -159,18 +160,19 @@ async function main() {
         if (chk[0]?.n !== 1) schema.push("CHECK ProjectRequest_departmentId_required_unless_historical is missing");
         const fn = await tx.$queryRawUnsafe<{ src: string }[]>(`SELECT prosrc AS src FROM pg_proc WHERE proname = 'mw_assert_project_workspaces'`);
         if (!fn[0]?.src.includes("HISTORICAL_IMPORT")) schema.push("workspace integrity trigger does not allow historical Workspace-less Projects");
-        const [users, departments, statusDefs, projects, requests] = await Promise.all([
+        const [users, departments, statusDefs, projects, requests, holidays] = await Promise.all([
           tx.user.findMany({ select: { id: true, name: true, email: true, isActive: true } }),
           tx.department.findMany({ select: { id: true, name: true, isActive: true } }),
           tx.projectStatusDefinition.findMany({ select: { id: true, key: true, label: true, canonicalStatus: true, isActive: true } }),
           tx.project.findMany({ select: { id: true, title: true, projectRequestId: true } }),
           tx.projectRequest.findMany({ select: { id: true, title: true, externalSourceId: true, source: true, status: true, historicalImportFingerprint: true, project: { select: { id: true } } } }),
+          queryActiveHolidayDates(tx),
         ]);
         // Non-historical Projects without Department Belongs to: must be none
         // (guaranteed by the multi-workspace migration); they would lose the
         // legacy-department fallback.
         const nonHistoricalWithoutDepartment = await tx.project.count({ where: { departmentId: null, OR: [{ projectRequestId: null }, { projectRequest: { source: { not: "HISTORICAL_IMPORT" } } }] } });
-        return { schema, ref: { users, departments, statusDefs, projects, requests } as ReferenceData, nonHistoricalWithoutDepartment };
+        return { schema, ref: { users, departments, statusDefs, projects, requests, holidays } as ReferenceData, nonHistoricalWithoutDepartment };
       },
       { timeout: 120000, maxWait: 30000 }
     );

@@ -5,16 +5,17 @@
  *
  *  1. Option sources: Belongs to = every ACTIVE department across Companies
  *     (listProjectRequestDestinationDepartments, same as the Project forms),
- *     regardless of membership; Implemented by = departments with
- *     activity.create (getCreatableDepartmentOptions + GET
- *     /api/departments?permission=activity.create), with companyName.
+ *     regardless of membership; Implemented by = every ACTIVE department
+ *     too (no permission needed in an implementing department — the New
+ *     Activity page and GET /api/departments), with companyName.
  *  2. Standalone creation under "All Workspaces": explicit departmentId ->
  *     201; missing -> 400 department_required (never the ambiguous
  *     "multiple departments" error); unauthorized -> 403; inactive -> 409.
  *  3. Specific Workspace: the active-workspace fallback is unchanged.
  *  4. Multiple implementation departments, independent of Belongs to.
  *  5. Project-linked creation: inherits the Project's department; a
- *     different explicit departmentId -> 400; unauthorized Workspace -> 403.
+ *     different explicit departmentId -> 400; Workspaces independent of the
+ *     Project's (a Department outside the Project is allowed).
  *  6. PATCH Belongs to (transfer): standalone change allowed (sub-department
  *     cleared); the pre-existing rule is unchanged — ADMIN, or membership
  *     with activity.create in the target; a Director WITHOUT membership is
@@ -155,6 +156,9 @@ async function main() {
     const apiOpts = (await json(apiRes)) as { id: string; companyName?: unknown }[];
     check("GET /api/departments?permission=activity.create -> same set", apiRes.status === 200 && Array.isArray(apiOpts) && apiOpts.map((o) => o.id).sort().join() === optIds.slice().sort().join(), apiOpts);
     check("GET /api/departments?permission=… returns companyName", Array.isArray(apiOpts) && apiOpts.every((o) => "companyName" in o));
+    const allRes = await departmentsGET(req(undefined, "GET", "http://localhost/api/departments"));
+    const allOpts = (await json(allRes)) as { id: string; companyName?: unknown }[];
+    check("Implemented by source (GET /api/departments, no permission): every active department incl. Y (VIEWER only), Z excluded, with companyName", allRes.status === 200 && Array.isArray(allOpts) && [B.id, X.id, Y.id].every((id) => allOpts.some((o) => o.id === id)) && !allOpts.some((o) => o.id === Z.id) && allOpts.every((o) => "companyName" in o));
 
     // ═══ 2. Standalone under All Workspaces ═══
     console.log("\n=== 2. Standalone creation under All Workspaces ===\n");
@@ -189,7 +193,7 @@ async function main() {
 
     const wsDenied = await activitiesPOST(req({ ...base("ABD ws Y"), departmentId: B.id, implementationWorkspaces: ws(Y.id) }));
     await created(wsDenied);
-    check("Implemented by Y (no activity.create there) -> 403", wsDenied.status === 403, wsDenied.status);
+    check("Implemented by Y (no rights there; activity.create where it belongs, B) -> 201 (independent)", wsDenied.status === 201, wsDenied.status);
 
     // ═══ 3. Specific Workspace ═══
     console.log("\n=== 3. Specific Workspace ===\n");
@@ -238,7 +242,7 @@ async function main() {
     check("Project Activity with a different departmentId -> 400 invalid_business_department", mismatch.status === 400 && mismatchBody.code === "invalid_business_department", { status: mismatch.status, mismatchBody });
     const outside = await activitiesPOST(req({ ...base("ABD project outside"), projectId: project.id, implementationWorkspaces: ws(Y.id) }));
     await created(outside);
-    check("Project Activity Implemented by a department outside the Project/without rights -> rejected", outside.status === 400 || outside.status === 403, outside.status);
+    check("Project Activity Implemented by a department outside the Project (no rights there) -> 201; Project Workspaces unchanged", outside.status === 201 && (await prisma.projectImplementationWorkspace.count({ where: { projectId: project.id, departmentId: Y.id } })) === 0, outside.status);
 
     // ═══ 6. PATCH Belongs to ═══
     console.log("\n=== 6. Edit: Department Belongs to ===\n");

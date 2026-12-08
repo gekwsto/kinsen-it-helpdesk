@@ -1,4 +1,5 @@
 import { resolveProjectStatusWrite } from "@/lib/services/project-status-service";
+import { loadWorkingCalendar } from "@/lib/services/working-calendar-service";
 import { listActiveDepartmentPickerOptions } from "@/lib/services/department-service";
 import type { Role } from "@prisma/client";
 import { NextRequest, NextResponse } from "next/server";
@@ -183,25 +184,14 @@ export async function GET(
         }
       : null;
 
-    // "Implemented by" editing support: Workspaces this user may ADD (project.create
-    // there — the server re-checks business-Department authority too), and how many
-    // of the Project's Activities reference each current Workspace (those can't be
-    // removed until the Activities are reassigned).
     // "Implemented by" options for editors: every ACTIVE Department in every
     // Company (Department · Company). Choosing one grants nothing in that
     // Department; managing a Project's implementation Workspaces is a
     // Project-management action (project.edit where the Project belongs —
     // see canAddProjectWorkspace), re-checked on PATCH.
     const implementationOptions = canEditProject ? await listActiveDepartmentPickerOptions() : [];
-    // Editors only: it explains which Workspaces can't be removed yet (a
-    // Project-editing business rule); a read-only viewer gets no counts.
-    const workspaceActivityCounts = canEditProject
-      ? Object.fromEntries(
-          (await prisma.activityImplementationWorkspace.groupBy({ by: ["departmentId"], where: { activity: { projectId: project.id } }, _count: { _all: true } })).map((g) => [g.departmentId, g._count._all])
-        )
-      : {};
 
-    return NextResponse.json({ ...(await withViewerActivityData(session.user.id, session.user.role, project)), isFacilitiesServicesWorkspace, facilitiesScorePercent, workspaceTransfer, implementationOptions, workspaceActivityCounts, facilitiesServicesDepartmentId });
+    return NextResponse.json({ ...(await withViewerActivityData(session.user.id, session.user.role, project)), isFacilitiesServicesWorkspace, facilitiesScorePercent, workspaceTransfer, implementationOptions, facilitiesServicesDepartmentId });
   } catch {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
@@ -599,11 +589,15 @@ export async function PATCH(
     // unchanged dates is a no-op — so an unrelated save never silently
     // rewrites a stored value (e.g. a historical calendar-day value from
     // before the working-day rule).
+    // Working Days Calendar — loaded only when a duration is (re)calculated.
+    let workingCalendar: Awaited<ReturnType<typeof loadWorkingCalendar>> | null = null;
+    const calendar = async () => (workingCalendar ??= await loadWorkingCalendar());
     const actualDatesChanged = !isSameDateOnly(effectiveActualStart, existing.startDate) || !isSameDateOnly(effectiveActualEnd, existing.endDate);
     const actualDurationTouched =
       actualDatesChanged || typeof actualTotalDaysOverride === "number" || (actualTotalDaysOverride === null && existing.actualTotalDaysOverridden);
     const actualDuration = actualDurationTouched
       ? resolveProjectDuration({
+          calendar: await calendar(),
           start: effectiveActualStart,
           finish: effectiveActualEnd,
           override: actualTotalDaysOverride,
@@ -618,6 +612,7 @@ export async function PATCH(
       (expectedTotalInitialDaysOverride === null && existing.expectedTotalInitialDaysOverridden);
     const expectedDuration = expectedDurationTouched
       ? resolveProjectDuration({
+          calendar: await calendar(),
           start: effectiveExpectedStart,
           finish: effectiveExpectedFinish,
           override: expectedTotalInitialDaysOverride,
@@ -813,7 +808,7 @@ export async function PATCH(
   } catch (error: any) {
     if (error instanceof WorkspaceAuthorizationError) return NextResponse.json({ error: error.message, code: "forbidden_workspace" }, { status: 403 });
     if (error instanceof WorkspaceRuleError) {
-      return NextResponse.json({ error: error.message, code: error.code, field: "implementationWorkspaces", details: error.details }, { status: error.code === "workspace_in_use" ? 409 : 400 });
+      return NextResponse.json({ error: error.message, code: error.code, field: "implementationWorkspaces", details: error.details }, { status: 400 });
     }
     const statusRejection = projectStatusTriggerRejection(error);
     if (statusRejection) return statusRejection;

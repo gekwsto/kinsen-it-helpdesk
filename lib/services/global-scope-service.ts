@@ -1,7 +1,7 @@
 import { cache } from "react";
 import { Role } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { hasPermission } from "@/lib/permissions";
+import { hasPermission, type PermissionDb } from "@/lib/permissions";
 import { ACTIVITY_SCOPE_ALL, PROJECT_REQUEST_SCOPE_ALL, PROJECT_SCOPE_ALL, scopeAllKeyFor } from "@/lib/global-scope-permissions";
 
 /**
@@ -24,8 +24,10 @@ const loadCustomRoleId = cache(async (userId: string): Promise<string | null> =>
 });
 
 /** The user's current global CustomRole id, read from the DB when the caller doesn't have it. */
-async function resolveCustomRoleId(userId: string, customRoleId: string | null | undefined): Promise<string | null> {
+async function resolveCustomRoleId(userId: string, customRoleId: string | null | undefined, db?: PermissionDb): Promise<string | null> {
   if (customRoleId !== undefined) return customRoleId;
+  // A transaction client means "fresh": read the user's row through it, never the memo.
+  if (db) return (await db.user.findUnique({ where: { id: userId }, select: { customRoleId: true } }))?.customRoleId ?? null;
   return loadCustomRoleId(userId);
 }
 
@@ -45,11 +47,16 @@ export async function holdsGlobalScope(
   userId: string,
   role: Role,
   permissionKey: string,
-  customRoleId?: string | null
+  customRoleId?: string | null,
+  db?: PermissionDb
 ): Promise<boolean> {
   const scopeKey = scopeAllKeyFor(permissionKey);
   if (!scopeKey) return false;
-  const resolved = await resolveCustomRoleId(userId, customRoleId);
+  const resolved = await resolveCustomRoleId(userId, customRoleId, db);
+  if (db) {
+    // One transaction connection: sequential queries, same rule.
+    return (await hasPermission(role, scopeKey, resolved, db)) && (await hasPermission(role, permissionKey, resolved, db));
+  }
   const [scope, action] = await Promise.all([
     hasPermission(role, scopeKey, resolved),
     hasPermission(role, permissionKey, resolved),

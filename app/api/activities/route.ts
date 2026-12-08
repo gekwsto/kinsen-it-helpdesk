@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { areActiveRelatedUsers, canCreateActivityInWorkspaces, isAssignableInAnyWorkspace } from "@/lib/services/workspace-authorization-service";
+import { loadWorkingCalendar } from "@/lib/services/working-calendar-service";
+import { areActiveRelatedUsers, canCreateActivityInDepartment, isAssignableInAnyWorkspace } from "@/lib/services/workspace-authorization-service";
 import { initializeActivityWorkspaces, auditActorFor, WorkspaceRuleError } from "@/lib/services/workspace-assignment-service";
 import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/permissions";
@@ -76,19 +77,17 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const data = createActivitySchema.parse(body);
 
-    // Multi-Workspace: "Implemented by" is explicit and REQUIRED; a Project
-    // Activity's Workspaces must be a subset of the Project's (enforced in
-    // initializeActivityWorkspaces under the Project's row lock). The caller
-    // needs activity.create in EVERY selected Workspace.
+    // Multi-Workspace: "Implemented by" is explicit and REQUIRED — any ACTIVE
+    // Department of any Company, independent of a parent Project's own
+    // Workspaces (inactive / unknown ones are rejected by
+    // initializeActivityWorkspaces). Authorization is activity.create in the
+    // Department the Activity BELONGS TO (checked below, once resolved);
+    // nothing is required in the implementing Departments.
     if (!data.implementationWorkspaces?.length) {
       return NextResponse.json({ error: "Select at least one implementing department.", code: "workspace_required", field: "implementationWorkspaces" }, { status: 400 });
     }
     const workspaceIds = data.implementationWorkspaces.map((w) => w.departmentId);
     const actorRef = { userId: session.user.id, role: session.user.role, customRoleId: session.user.customRoleId };
-    const createAuth = await canCreateActivityInWorkspaces(actorRef, workspaceIds);
-    if (!createAuth.ok) {
-      return NextResponse.json({ error: "You can't create activities implemented by one of the selected departments.", code: "forbidden_workspace", field: "implementationWorkspaces" }, { status: 403 });
-    }
 
     // An activity under a project must live in that project's department —
     // inherit it if the caller didn't specify one, reject a mismatch if
@@ -178,6 +177,12 @@ export async function POST(req: NextRequest) {
         { error: departmentDenialMessage(deptResolution.denied) },
         { status: departmentDenialStatus(deptResolution.denied) }
       );
+    }
+    // A Project Activity belongs to its Project's Department: the creator
+    // needs activity.create there (a standalone Activity's Department was
+    // already authorized by resolveDepartmentForCreate above).
+    if (inheritedBusinessDepartmentId && !(await canCreateActivityInDepartment(actorRef, inheritedBusinessDepartmentId))) {
+      return NextResponse.json({ error: "You can't create activities in the department this project belongs to.", code: "forbidden_department", field: "projectId" }, { status: 403 });
     }
 
     const {
@@ -298,7 +303,10 @@ export async function POST(req: NextRequest) {
     // PATCH): automatic = the server's own working-day count of the Expected
     // dates (null unless BOTH are present); an explicit expectedDaysOverride
     // number makes it MANUAL (persisted, survives later date changes).
+    // Working Days Calendar: one query for every duration of this request.
+    const workingCalendar = await loadWorkingCalendar();
     const expectedDaysResolution = resolveActivityExpectedDays({
+      calendar: workingCalendar,
       override: expectedDaysOverride,
       expectedDatesChanged: true,
       start: expectedStartDate ?? null,
@@ -344,7 +352,7 @@ export async function POST(req: NextRequest) {
       ? expectedStartDate ? new Date(expectedStartDate) : startDate ? new Date(startDate) : null
       : startDate ? new Date(startDate) : null;
     const actualDays =
-      createdAsCompleted && actualDaysStartReference ? actualDaysFromCompletion(actualDaysStartReference, completionDate!) : null;
+      createdAsCompleted && actualDaysStartReference ? actualDaysFromCompletion(actualDaysStartReference, completionDate!, workingCalendar) : null;
 
     // Sequence (request-origin Projects only) — the server-derived APPEND
     // position, never client-authoritative (createActivitySchema doesn't

@@ -26,6 +26,7 @@ import { WorkspaceMultiSelect } from "@/components/projects/workspace-multi-sele
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ProjectDurationField, parseDurationOverride } from "@/components/projects/project-duration-field";
 import { calculateProjectDurationDays } from "@/lib/project-duration";
+import { useWorkingCalendar } from "@/lib/use-working-calendar";
 import { PROJECT_IMPORTANCE_OPTIONS, PROJECT_SCORE_OPTIONS, getImportanceScoreFraction, formatScorePercent } from "@/lib/project-scoring-shared";
 
 interface AssignableUser {
@@ -49,6 +50,8 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
   const router = useRouter();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  // Working Days Calendar for the duration previews (null until loaded).
+  const workingCalendar = useWorkingCalendar();
   const [assignableUsers, setAssignableUsers] = useState<AssignableUser[]>([]);
   // ─── Workspace (canonical Project department) — editable; a change is a
   // Workspace TRANSFER of the Project and all its Activities (see
@@ -63,12 +66,11 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
   const transferConfirmedRef = useRef(false);
   const formRef = useRef<HTMLFormElement>(null);
   // ─── "Implemented by" (implementation Workspaces) — independent of the
-  // business Department above. Workspaces still referenced by Activities are
-  // locked (the server refuses removing them anyway).
+  // business Department above, and of its Activities' own implementation
+  // Workspaces (any Workspace may be removed; Activities are unaffected).
   const [persistedWorkspaces, setPersistedWorkspaces] = useState<{ departmentId: string; subDepartmentId: string | null; name: string; companyName: string | null; inactive: boolean }[]>([]);
   const [selectedWorkspaceIds, setSelectedWorkspaceIds] = useState<string[]>([]);
   const [implementationOptions, setImplementationOptions] = useState<{ id: string; name: string; companyName?: string | null }[]>([]);
-  const [workspaceActivityCounts, setWorkspaceActivityCounts] = useState<Record<string, number>>({});
   const [facilitiesServicesDepartmentId, setFacilitiesServicesDepartmentId] = useState<string | null>(null);
   const [businessChangePreview, setBusinessChangePreview] = useState<{ follow: { id: string; title: string; clearsSubDepartment: string | null; subDepartmentDepartmentId?: string | null }[]; kept: { id: string; title: string }[] } | null>(null);
   const workspacesChanged = selectedWorkspaceIds.slice().sort().join(",") !== persistedWorkspaces.map((w) => w.departmentId).sort().join(",");
@@ -221,7 +223,6 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
           setPersistedWorkspaces(ws);
           setSelectedWorkspaceIds(ws.map((w: { departmentId: string }) => w.departmentId));
           setImplementationOptions(p.implementationOptions ?? []);
-          setWorkspaceActivityCounts(p.workspaceActivityCounts ?? {});
           setFacilitiesServicesDepartmentId(p.facilitiesServicesDepartmentId ?? null);
           setTransferCounts({ activityCount: p.workspaceTransfer?.activityCount ?? 0, linkedTicketCount: p.workspaceTransfer?.linkedTicketCount ?? 0 });
           setExistingMembers((p.members ?? []).map((m: AssignableUser) => ({ id: m.id, name: m.name ?? null, email: m.email })));
@@ -655,7 +656,6 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
                 onChange={setSelectedWorkspaceIds}
                 alwaysShowCompany
                 disabled={saving}
-                lockedIds={Object.fromEntries(Object.entries(workspaceActivityCounts).filter(([, n]) => n > 0).map(([d, n]) => [d, `${n} activit${n === 1 ? "y is" : "ies are"} implemented by this department — reassign ${n === 1 ? "it" : "them"} first`]))}
                 invalid={selectedWorkspaceIds.length === 0}
                 aria-describedby="project-implemented-by-help"
               />
@@ -790,12 +790,15 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
                 id="actualTotalDays"
                 label="Actual Total Days"
                 calculatedValue={
-                  facilitiesActive
+                  !workingCalendar
+                    ? null
+                    : facilitiesActive
                     ? calculateProjectDurationDays(
                         facilitiesBoundaryPreview("start", facStartPrecision, startDate, facStartQuarter, facStartYear),
-                        facilitiesBoundaryPreview("end", facEndPrecision, endDate, facEndQuarter, facEndYear)
+                        facilitiesBoundaryPreview("end", facEndPrecision, endDate, facEndQuarter, facEndYear),
+                        workingCalendar
                       )
-                    : calculateProjectDurationDays(startDate, endDate)
+                    : calculateProjectDurationDays(startDate, endDate, workingCalendar)
                 }
                 manualText={actualDaysManual}
                 onManualTextChange={setActualDaysManual}
@@ -1024,7 +1027,7 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
                   <ProjectDurationField
                     id="expectedTotalInitialDays"
                     label="Expected Total Initial Days"
-                    calculatedValue={calculateProjectDurationDays(expectedStartDate, expectedFinishDate)}
+                    calculatedValue={workingCalendar && calculateProjectDurationDays(expectedStartDate, expectedFinishDate, workingCalendar)}
                     manualText={expectedDaysManual}
                     onManualTextChange={setExpectedDaysManual}
                     sourceLabel="Expected Start/Finish Date"

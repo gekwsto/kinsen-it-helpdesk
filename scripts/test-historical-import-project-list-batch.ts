@@ -302,7 +302,7 @@ async function main() {
     check("Empty Workspaces are audited (explicitlyEmpty)", (emptyAudit?.metadata as any)?.explicitlyEmpty === true);
     check("Expected Total Initial Days = Total Days verbatim, MANUAL", p2.expectedTotalInitialDays === 155 && p2.expectedTotalInitialDaysOverridden && p4.expectedTotalInitialDays === 0 && p4.expectedTotalInitialDaysOverridden);
     check("Blank Total Days → null, still MANUAL (never calculated)", p3.expectedTotalInitialDays === null && p3.expectedTotalInitialDaysOverridden);
-    check("Actual Total Days: working days when both actual dates exist (Tue 23 → Fri 26 June = 3; 2025-06-02 → 06-27 = 19)", p3.actualTotalDays === 3 && p2.actualTotalDays === 19 && !p3.actualTotalDaysOverridden, `${p3.actualTotalDays} ${p2.actualTotalDays}`);
+    check("Actual Total Days: working days when both actual dates exist (both days included, holidays excluded: Tue 23 → Fri 26 June = 4; Mon 2025-06-02 → Fri 06-27 = 20)", p3.actualTotalDays === 4 && p2.actualTotalDays === 20 && !p3.actualTotalDaysOverridden, `${p3.actualTotalDays} ${p2.actualTotalDays}`);
     check("Actual Total Days null when an actual date is missing", p4.actualTotalDays === null && p7.actualTotalDays === null);
     const iso = (x: Date | null) => x?.toISOString() ?? null;
     check("Dates stored as exact calendar dates (UTC midnight), blanks null", iso(p2.expectedStartDate) === "2025-06-02T00:00:00.000Z" && iso(p2.expectedFinishDate) === "2026-06-30T00:00:00.000Z" && iso(p2.startDate) === "2025-06-02T00:00:00.000Z" && iso(p2.endDate) === "2025-06-27T00:00:00.000Z" && p3.expectedStartDate === null && p4.endDate === null);

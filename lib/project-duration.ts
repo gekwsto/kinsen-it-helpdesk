@@ -1,4 +1,4 @@
-import { calculateWorkingDays } from "@/lib/date-only";
+import { calculateWorkingDays, type WorkingCalendar } from "@/lib/date-only";
 
 /**
  * Project duration resolution — the ONE canonical mechanism for both
@@ -10,7 +10,8 @@ import { calculateWorkingDays } from "@/lib/date-only";
  *     stored as Project.actualTotalDays / actualTotalDaysOverridden
  *
  * Each duration is either AUTOMATIC (overridden = false: the value is the
- * WORKING-DAY count between its own two dates — lib/date-only.ts —
+ * WORKING-DAY count of its own two dates, both included, excluding the
+ * Working Days Calendar's holidays — lib/date-only.ts —
  * recalculated whenever those dates change) or MANUAL (overridden = true:
  * a user-entered non-negative number of working days that date changes
  * never touch). A
@@ -27,12 +28,13 @@ export const MAX_PROJECT_DURATION_DAYS = 100000;
 type DateInput = Date | string | null | undefined;
 
 /**
- * The automatic (calculated) duration in WORKING DAYS (Mon–Fri, [start,
- * finish) — see lib/date-only.ts, the single canonical calculation). Null
- * when either date is missing/invalid, or when finish is before start.
+ * The automatic (calculated) duration in WORKING DAYS (Mon–Fri minus the
+ * calendar's holidays, [start, finish] both included — see lib/date-only.ts,
+ * the single canonical calculation). Null when either date is
+ * missing/invalid, or when finish is before start.
  */
-export function calculateProjectDurationDays(start: DateInput, finish: DateInput): number | null {
-  return calculateWorkingDays(start, finish);
+export function calculateProjectDurationDays(start: DateInput, finish: DateInput, calendar: WorkingCalendar): number | null {
+  return calculateWorkingDays(start, finish, calendar);
 }
 
 export interface ResolvedProjectDuration {
@@ -58,11 +60,13 @@ export function resolveProjectDuration(params: {
   finish: DateInput;
   override: number | null | undefined;
   current?: ResolvedProjectDuration | null;
+  /** The Working Days Calendar (lib/services/working-calendar-service.ts / useWorkingCalendar). */
+  calendar: WorkingCalendar;
 }): ResolvedProjectDuration {
-  const { start, finish, override, current } = params;
+  const { start, finish, override, current, calendar } = params;
   if (typeof override === "number") return { value: override, overridden: true };
   if (override === undefined && current?.overridden) return { value: current.value, overridden: true };
-  return { value: calculateProjectDurationDays(start, finish), overridden: false };
+  return { value: calculateProjectDurationDays(start, finish, calendar), overridden: false };
 }
 
 /**
@@ -87,8 +91,9 @@ export function resolveActivityExpectedDays(params: {
   start: DateInput;
   finish: DateInput;
   current: ResolvedProjectDuration | null;
+  calendar: WorkingCalendar;
 }): ResolvedProjectDuration | null {
-  const { override, expectedDatesChanged, start, finish, current } = params;
+  const { override, expectedDatesChanged, start, finish, current, calendar } = params;
   if (override === undefined && !expectedDatesChanged) return null;
-  return resolveProjectDuration({ start, finish, override, current });
+  return resolveProjectDuration({ start, finish, override, current, calendar });
 }

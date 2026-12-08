@@ -1,4 +1,5 @@
 import { resolveProjectStatusWrite, type ProjectStatusWriteError } from "@/lib/services/project-status-service";
+import { loadWorkingCalendar } from "@/lib/services/working-calendar-service";
 import { prisma } from "@/lib/prisma";
 import { getUserDepartmentMemberships } from "@/lib/services/department-membership-service";
 import { hasDepartmentPermission, canViewAllDepartments } from "@/lib/permissions";
@@ -1010,12 +1011,15 @@ export async function createProjectFromApprovedRequest(
   // (lib/project-duration.ts): calculated from their dates unless the
   // creator supplied an explicit manual override. The client only previews
   // the same calculation; a raw duration value is never accepted.
+  const workingCalendar = await loadWorkingCalendar();
   const expectedDuration = resolveProjectDuration({
+    calendar: workingCalendar,
     start: data.expectedStartDate,
     finish: data.expectedFinishDate,
     override: data.expectedTotalInitialDaysOverride ?? undefined,
   });
   const actualDuration = resolveProjectDuration({
+    calendar: workingCalendar,
     start: facilitiesWrite ? facilitiesWrite.startDate : data.startDate,
     finish: facilitiesWrite ? facilitiesWrite.endDate : data.endDate,
     override: data.actualTotalDaysOverride ?? undefined,

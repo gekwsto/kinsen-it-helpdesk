@@ -4,6 +4,7 @@ import { SearchableCheckList } from "@/components/shared/searchable-check-list";
 import { DateInput } from "@/components/ui/date-input";
 import { useState, useEffect, useRef } from "react";
 import { calculateWorkingDays } from "@/lib/date-only";
+import { useWorkingCalendar } from "@/lib/use-working-calendar";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import Link from "next/link";
@@ -42,7 +43,7 @@ interface Project {
   /** The Project's "Department Belongs to" — a Project Activity INHERITS it (POST /api/activities enforces). */
   departmentId?: string | null;
   department?: { id: string; name: string } | null;
-  /** "Implemented by" of the Project — an Activity's Workspaces must be a subset. */
+  /** "Implemented by" of the Project — informational only; an Activity's Workspaces are independent of it. */
   implementationWorkspaces?: { departmentId: string; department: { id: string; name: string; isActive: boolean; company?: { name: string } | null } }[];
 }
 interface AssignableUser { id: string; name: string | null; email: string }
@@ -139,12 +140,14 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
   // business Department or from all of the Project's Workspaces).
   const [implementedBy, setImplementedBy] = useState<string[]>([]);
   const [implementedByError, setImplementedByError] = useState<string | null>(null);
-  // Standalone options when the caller didn't pass them (e.g. the inline
-  // dialog): Workspaces where this user may create Activities.
-  const [fetchedImplementationOptions, setFetchedImplementationOptions] = useState<{ id: string; name: string }[] | null>(null);
+  // "Implemented by" options when the caller didn't pass them (e.g. the
+  // inline dialog): every active Department of every Company — the same
+  // list GET /api/departments returns (implementation needs no permission
+  // in the implementing Department).
+  const [fetchedImplementationOptions, setFetchedImplementationOptions] = useState<{ id: string; name: string; companyName?: string | null }[] | null>(null);
   useEffect(() => {
     if (implementationOptions.length > 0) return;
-    fetch("/api/departments?permission=activity.create")
+    fetch("/api/departments")
       .then((r) => (r.ok ? r.json() : []))
       .then((d) => setFetchedImplementationOptions(Array.isArray(d) ? d : []))
       .catch(() => setFetchedImplementationOptions([]));
@@ -387,15 +390,12 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
       cancelled = true;
     };
   }, [effectiveDepartmentId]);
-  const workspaceOptions = selectedProject
-    ? (selectedProject.implementationWorkspaces ?? []).map((w) => ({ id: w.departmentId, name: w.department.name, companyName: w.department.company?.name ?? null, inactive: !w.department.isActive }))
-    : (implementationOptions.length > 0 ? implementationOptions : fetchedImplementationOptions ?? []).map((o) => ({ id: o.id, name: o.name, companyName: (o as { companyName?: string | null }).companyName ?? null }));
-  const workspaceOptionsKey = workspaceOptions.map((o) => o.id).join(",");
-  // A Project change narrows the options: drop selections that no longer apply.
-  useEffect(() => {
-    setImplementedBy((prev) => prev.filter((id) => workspaceOptions.some((o) => o.id === id)));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [workspaceOptionsKey]);
+  // "Implemented by" options: every active Department of every Company —
+  // with or without a Project (Activity implementation is independent of the
+  // Project's own Workspaces).
+  const workspaceOptions = (implementationOptions.length > 0 ? implementationOptions : fetchedImplementationOptions ?? []).map((o) => ({ id: o.id, name: o.name, companyName: (o as { companyName?: string | null }).companyName ?? null }));
+  // No auto-assignment: Implemented by starts empty (as before) and is never
+  // narrowed or rewritten when the Project changes.
   // Assignees/Owner are eligible in ANY selected implementation Workspace.
   const implementedByKey = implementedBy.slice().sort().join(",");
   useEffect(() => {
@@ -424,7 +424,8 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
   // relevant at all. `false` while nothing is selected yet.
   const taskSubTypeNeedsManualCost = !!selectedTaskSubType && selectedTaskSubType.cost === null;
   // Working days, same canonical calculation the server persists (lib/date-only.ts).
-  const previewExpectedDays = calculateWorkingDays(expectedStartDate, expectedFinishDate);
+  const workingCalendar = useWorkingCalendar();
+  const previewExpectedDays = workingCalendar && calculateWorkingDays(expectedStartDate, expectedFinishDate, workingCalendar);
   // The Expected Days this Activity will be created with — the manual value
   // when overridden (and valid), otherwise the working-day calculation.
   const expectedDaysParsed = parseDurationOverride(expectedDaysManualText);
@@ -735,6 +736,7 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
               <WorkspaceMultiSelect
                 id="activity-implemented-by"
                 options={workspaceOptions}
+                alwaysShowCompany
                 value={implementedBy}
                 onChange={(ids) => {
                   setImplementedBy(ids);

@@ -26,7 +26,7 @@ export async function attachProjectWorkspaces(projectId: string, workspaces: Wor
   }
 }
 
-/** Attach implementation Workspaces to an Activity (idempotent). Callers keep them a subset of the Project's Workspaces. */
+/** Attach implementation Workspaces to an Activity (idempotent). */
 export async function attachActivityWorkspaces(activityId: string, workspaces: WorkspaceSpec[]) {
   for (const w of workspaces.map(norm)) {
     await prisma.activityImplementationWorkspace.upsert({
@@ -130,14 +130,20 @@ async function inTx<T>(client: AnyClient, fn: (tx: AnyClient) => Promise<T>): Pr
  * migrated form: implemented by the legacy default Department (migration
  * steps 3/5). Test-only; production code never resolves a Workspace.
  */
-async function legacyWorkspace(): Promise<string | null> {
-  const { getDefaultLegacyDepartmentId } = await import("@/lib/services/department-service");
-  return getDefaultLegacyDepartmentId();
+async function legacyWorkspace(client: AnyClient): Promise<string | null> {
+  // Resolved through the SAME client the fixture writes with (never the
+  // global app client): an isolated database — e.g. the temporary databases
+  // of verify-working-days-backfill.ts — must get ITS OWN legacy Department,
+  // not the id of the one in the default database. Same slug rule as
+  // getDefaultLegacyDepartmentId (lib/services/department-service.ts).
+  const slug = process.env.DEFAULT_DEPARTMENT_SLUG || "it";
+  const department = await client.department.findUnique({ where: { slug }, select: { id: true } });
+  return department?.id ?? null;
 }
 
 async function ensureProjectWorkspaces(tx: AnyClient, projectId: string, workspaces?: WorkspaceSpec[]) {
   const row = await tx.project.findUniqueOrThrow({ where: { id: projectId }, select: { departmentId: true, subDepartmentId: true, subDepartment: { select: { departmentId: true } } } });
-  const legacy = !workspaces && !row.departmentId ? await legacyWorkspace() : null;
+  const legacy = !workspaces && !row.departmentId ? await legacyWorkspace(tx) : null;
   const specs = (workspaces?.map(norm)) ?? (row.departmentId ? [{ departmentId: row.departmentId, subDepartmentId: row.subDepartment?.departmentId === row.departmentId ? row.subDepartmentId : null }] : legacy ? [{ departmentId: legacy, subDepartmentId: null }] : []);
   if (specs.length === 0) throw new Error(`fixture: Project ${projectId} has no Department Belongs to and no explicit Workspaces — not a valid post-migration Project`);
   for (const w of specs) {
@@ -151,11 +157,12 @@ async function ensureProjectWorkspaces(tx: AnyClient, projectId: string, workspa
 
 async function ensureActivityWorkspaces(tx: AnyClient, activityId: string, workspaces?: WorkspaceSpec[]) {
   const row = await tx.projectActivity.findUniqueOrThrow({ where: { id: activityId }, select: { departmentId: true, subDepartmentId: true, projectId: true, subDepartment: { select: { departmentId: true } } } });
-  const legacy = !workspaces && !row.departmentId ? await legacyWorkspace() : null;
+  const legacy = !workspaces && !row.departmentId ? await legacyWorkspace(tx) : null;
   const specs = (workspaces?.map(norm)) ?? (row.departmentId ? [{ departmentId: row.departmentId, subDepartmentId: row.subDepartment?.departmentId === row.departmentId ? row.subDepartmentId : null }] : legacy ? [{ departmentId: legacy, subDepartmentId: null }] : []);
   if (specs.length === 0) throw new Error(`fixture: Activity ${activityId} has no Department Belongs to and no explicit Workspaces — not a valid post-migration Activity`);
   for (const w of specs) {
-    // Keep the subset rule: the parent Project must be implemented by it too.
+    // Fixture convenience (no longer a rule — Activity Workspaces are independent):
+    // the parent Project is implemented by it too, so existing fixtures keep their shape.
     if (row.projectId) {
       await tx.projectImplementationWorkspace.upsert({
         where: { projectId_departmentId: { projectId: row.projectId, departmentId: w.departmentId } },
@@ -182,7 +189,7 @@ export async function fixtureCreateProject<A extends Prisma.ProjectCreateArgs>(c
   });
 }
 
-/** Drop-in for `client.projectActivity.create(args)`: Activity + Workspaces in one transaction (its Project gains a missing Workspace — subset rule). */
+/** Drop-in for `client.projectActivity.create(args)`: Activity + Workspaces in one transaction (its Project gains a missing Workspace — fixture convenience). */
 export async function fixtureCreateActivity<A extends Prisma.ProjectActivityCreateArgs>(client: AnyClient, args: Prisma.SelectSubset<A, Prisma.ProjectActivityCreateArgs>, opts: { workspaces?: WorkspaceSpec[] } = {}): Promise<Prisma.ProjectActivityGetPayload<A>> {
   return inTx(client, async (tx) => {
     const created = await tx.projectActivity.create(args);

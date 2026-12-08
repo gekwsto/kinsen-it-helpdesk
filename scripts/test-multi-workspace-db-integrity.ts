@@ -1,6 +1,8 @@
 /**
  * Database-level Multi-Workspace integrity (migration
- * 20261209100000_multi_workspace_integrity — deferred constraint triggers).
+ * 20261209100000_multi_workspace_integrity — deferred constraint triggers;
+ * the Activity ⊆ Project subset rule was removed by
+ * 20261216090000_activity_workspaces_independent_of_project).
  * Exercised with RAW SQL connections (an "old application writer" that knows
  * nothing about Workspaces and takes no application locks), plus
  * deterministic interleavings of two concurrent transactions.
@@ -30,6 +32,8 @@ const isViolation = (e: any, constraint: string) => !!e && e.code === "23514" &&
 async function main() {
   const triggers = await prisma.$queryRawUnsafe<{ tgname: string }[]>(`SELECT tgname FROM pg_trigger WHERE tgname LIKE 'mw_%' AND tgdeferrable AND tginitdeferred ORDER BY tgname`);
   check("Four DEFERRABLE INITIALLY DEFERRED constraint triggers installed", triggers.length === 4, triggers.map((t) => t.tgname));
+  const fnSrc = await prisma.$queryRawUnsafe<{ proname: string; src: string }[]>(`SELECT proname, prosrc AS src FROM pg_proc WHERE proname IN ('mw_assert_project_workspaces', 'mw_assert_activity_workspaces')`);
+  check("Neither integrity function enforces the removed subset rule any more", fnSrc.length === 2 && fnSrc.every((f) => !f.src.includes("activity_workspaces_subset_of_project")), fnSrc.map((f) => f.proname));
 
   const mkDept = async (tag: string, isActive = true) => prisma.department.create({ data: { name: `DBI ${tag} ${RUN}`, slug: `dbi-${tag}-${RUN}`, isActive } });
   const X = await mkDept("x"); const Y = await mkDept("y"); const Z = await mkDept("z");
@@ -69,7 +73,8 @@ async function main() {
       await c.query(`INSERT INTO "ProjectActivity" (id, title, "departmentId", "projectId", "updatedAt") VALUES ($1, 'DBI bad act', $2, $3, now())`, [badAct, X.id, pid]);
       await c.query(`INSERT INTO "ActivityImplementationWorkspace" ("activityId", "departmentId") VALUES ($1, $2)`, [badAct, Z.id]);
     });
-    check("Activity implemented by a Workspace NOT on its Project is rejected (activity_workspaces_subset_of_project)", isViolation(e, "activity_workspaces_subset_of_project"), e);
+    activityIds.push(badAct);
+    check("Activity implemented by a Workspace NOT on its Project commits (independent Workspaces)", e === null, e);
     const viaFixture = await fixtureCreateProject(prisma, { data: { title: `DBI fixture ${RUN}`, departmentId: Z.id, ownerId: owner.id } }, { workspaces: [Z.id] });
     projectIds.push(viaFixture.id);
     check("Transactional helper creation commits", !!viaFixture.id);
@@ -83,16 +88,17 @@ async function main() {
     });
     check("Replacing the Workspace set within one transaction commits", e === null, e);
     e = await tx(a, (c) => c.query(`DELETE FROM "ProjectImplementationWorkspace" WHERE "projectId" = $1 AND "departmentId" = $2`, [pid, X.id]));
-    check("Removing a Project Workspace still used by an Activity cannot commit (subset)", isViolation(e, "activity_workspaces_subset_of_project"), e);
+    check("Removing a Project Workspace an Activity still uses commits (independent)", e === null, e);
+    check("...and the Activity keeps that Workspace", (await prisma.activityImplementationWorkspace.count({ where: { activityId: aid, departmentId: X.id } })) === 1);
     e = await tx(a, (c) => c.query(`DELETE FROM "ActivityImplementationWorkspace" WHERE "activityId" = $1`, [aid]));
     check("Removing an Activity's FINAL Workspace cannot commit", isViolation(e, "activity_implementation_workspace_required"), e);
     e = await tx(a, (c) => c.query(`UPDATE "ProjectActivity" SET "projectId" = $2 WHERE id = $1`, [aid, viaFixture.id]));
-    check("Moving an Activity into a Project that lacks its Workspace cannot commit", isViolation(e, "activity_workspaces_subset_of_project"), e);
+    check("Moving an Activity into a Project that lacks its Workspace commits (independent)", e === null, e);
     e = await tx(a, async (c) => {
       await c.query(`INSERT INTO "ActivityImplementationWorkspace" ("activityId", "departmentId") VALUES ($1, $2)`, [aid, Y.id]);
       await c.query(`DELETE FROM "ActivityImplementationWorkspace" WHERE "activityId" = $1 AND "departmentId" = $2`, [aid, X.id]);
     });
-    check("Valid Activity Workspace replacement (X → Y, both on the Project) commits", e === null, e);
+    check("Activity Workspace replacement (X → Y) commits", e === null, e);
 
     console.log("\n=== Concurrency (deterministic interleavings, no application locks) ===\n");
     // Project P2 {X,Y}; Activity A2 {X}.
@@ -105,15 +111,16 @@ async function main() {
     await b.query(`INSERT INTO "ActivityImplementationWorkspace" ("activityId", "departmentId") VALUES ($1, $2)`, [a2.id, Y.id]);
     const c1 = await a.query("COMMIT").then(() => null, (err) => err);
     const c2 = await b.query("COMMIT").then(() => null, (err) => err);
-    check("Removal commits first → the concurrent Activity addition of that Workspace is rejected at its commit", c1 === null && isViolation(c2, "activity_workspaces_subset_of_project"), { c1: c1?.message, c2: c2?.message });
+    check("Removal commits first → the concurrent Activity addition of that Workspace also commits (independent)", c1 === null && c2 === null, { c1: c1?.message, c2: c2?.message });
     await prisma.projectImplementationWorkspace.create({ data: { projectId: p2.id, departmentId: Y.id } });
+    await prisma.activityImplementationWorkspace.delete({ where: { activityId_departmentId: { activityId: a2.id, departmentId: Y.id } } });
     // Reverse order: T2 (activity adds Y) commits first, then T1 (project removes Y).
     await a.query("BEGIN"); await b.query("BEGIN");
     await a.query(`DELETE FROM "ProjectImplementationWorkspace" WHERE "projectId" = $1 AND "departmentId" = $2`, [p2.id, Y.id]);
     await b.query(`INSERT INTO "ActivityImplementationWorkspace" ("activityId", "departmentId") VALUES ($1, $2)`, [a2.id, Y.id]);
     const d2 = await b.query("COMMIT").then(() => null, (err) => err);
     const d1 = await a.query("COMMIT").then(() => null, (err) => err);
-    check("Addition commits first → the concurrent Project removal is rejected at its commit", d2 === null && isViolation(d1, "activity_workspaces_subset_of_project"), { d1: d1?.message, d2: d2?.message });
+    check("Addition commits first → the concurrent Project removal also commits (independent)", d2 === null && d1 === null, { d1: d1?.message, d2: d2?.message });
     // Concurrent removal of the two remaining Workspaces of a Project with no Activities.
     const p3 = await fixtureCreateProject(prisma, { data: { title: `DBI final ${RUN}`, departmentId: X.id, ownerId: owner.id } }, { workspaces: [X.id, Y.id] });
     projectIds.push(p3.id);
@@ -123,8 +130,8 @@ async function main() {
     const f1 = await a.query("COMMIT").then(() => null, (err) => err);
     const f2 = await b.query("COMMIT").then(() => null, (err) => err);
     check("Concurrent removal of the last two Workspaces: exactly one commits, the Project keeps one", (f1 === null) !== (f2 === null) && (await prisma.projectImplementationWorkspace.count({ where: { projectId: p3.id } })) === 1, { f1: f1?.message, f2: f2?.message });
-    const orphans = await prisma.$queryRawUnsafe<any[]>(`SELECT 1 FROM "Project" p WHERE NOT EXISTS (SELECT 1 FROM "ProjectImplementationWorkspace" w WHERE w."projectId" = p.id) UNION ALL SELECT 1 FROM "ProjectActivity" x WHERE NOT EXISTS (SELECT 1 FROM "ActivityImplementationWorkspace" w WHERE w."activityId" = x.id) UNION ALL SELECT 1 FROM "ActivityImplementationWorkspace" w JOIN "ProjectActivity" x ON x.id = w."activityId" WHERE x."projectId" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM "ProjectImplementationWorkspace" pw WHERE pw."projectId" = x."projectId" AND pw."departmentId" = w."departmentId")`);
-    check("After all interleavings every invariant holds database-wide", orphans.length === 0, orphans.length);
+    const orphans = await prisma.$queryRawUnsafe<any[]>(`SELECT 1 FROM "Project" p WHERE NOT EXISTS (SELECT 1 FROM "ProjectImplementationWorkspace" w WHERE w."projectId" = p.id) UNION ALL SELECT 1 FROM "ProjectActivity" x WHERE NOT EXISTS (SELECT 1 FROM "ActivityImplementationWorkspace" w WHERE w."activityId" = x.id)`);
+    check("After all interleavings every remaining invariant (>= 1 Workspace per Project / Activity) holds database-wide", orphans.length === 0, orphans.length);
 
     console.log("\n=== Historical inactive Workspaces ===\n");
     await prisma.department.update({ where: { id: Y.id }, data: { isActive: false } });

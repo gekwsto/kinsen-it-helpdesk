@@ -26,6 +26,7 @@ import type { ProjectStatus } from "@prisma/client";
 import type { SourceRow } from "./read-source-rows";
 import { findManifestEntries, type Manifest } from "./manifest";
 import { calculateProjectDurationDays } from "@/lib/project-duration";
+import { buildWorkingCalendar } from "@/lib/date-only";
 
 const IGNORED_AUDIENCE_TOKENS = new Set(["group"]);
 const MAX_PROJECT_DURATION_DAYS = 100000; // mirrors lib/project-duration.ts
@@ -81,6 +82,8 @@ export interface ReferenceData {
   statusDefs: { id: string; key: string; label: string; canonicalStatus: string; isActive: boolean }[];
   projects: { id: string; title: string; projectRequestId: string | null }[];
   requests: { id: string; title: string; externalSourceId: string | null; source: string; status: string; historicalImportFingerprint: string | null; project: { id: string } | null }[];
+  /** ACTIVE holiday dates ("YYYY-MM-DD") of the default Working Days Calendar — read in the same snapshot. */
+  holidays: string[];
 }
 
 export function buildIndexes(ref: ReferenceData) {
@@ -97,6 +100,7 @@ export function buildIndexes(ref: ReferenceData) {
   for (const r of ref.requests) requestsByTitle.set(norm(r.title), [...(requestsByTitle.get(norm(r.title)) ?? []), r]);
   return {
     ref,
+    workingCalendar: buildWorkingCalendar(ref.holidays),
     userIdx: index(ref.users),
     deptIdx: index(ref.departments),
     statusIdx,
@@ -174,8 +178,8 @@ export function mapProjectListRow(row: SourceRow, ix: Indexes, manifest: Manifes
   if (dates.expectedStart && dates.expectedFinish && dates.expectedFinish < dates.expectedStart) warnings.push("Expected Finish is before Expected Start (imported as given).");
   if (dates.actualStart && dates.actualFinish && dates.actualFinish < dates.actualStart) warnings.push("Actual Finish is before Actual Start (imported as given).");
 
-  // Actual Total Days — existing working-day rule, both actual dates required.
-  const actualTotalDays = dates.actualStart && dates.actualFinish ? calculateProjectDurationDays(dates.actualStart, dates.actualFinish) : null;
+  // Actual Total Days — the canonical working-day rule (Working Days Calendar), both actual dates required.
+  const actualTotalDays = dates.actualStart && dates.actualFinish ? calculateProjectDurationDays(dates.actualStart, dates.actualFinish, ix.workingCalendar) : null;
 
   // Total Days — verbatim manual value.
   const td = row.totalDays;

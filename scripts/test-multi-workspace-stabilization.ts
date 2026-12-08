@@ -11,11 +11,14 @@
  *      editable (canEditActivity); unchanged rows are not written.
  *  IMP. Historical import creates Workspace associations (explicit /
  *       documented default / invalid).
- *  C1. Project Workspace removal vs Activity relinking.
+ *  C1. Project Workspace removal vs Activity relinking: independent — both
+ *      succeed and neither modifies the other.
  *  C2. Concurrent Workspace replacement / final Workspace.
  *  C3. Concurrent Activity Workspace reassignment (standalone: own row lock).
  *  C4. Authorization revoked between the initial read and the transactional
- *      write → refused, nothing changed.
+ *      write → refused, nothing changed. C4b: the same for a move into
+ *      another Department's Project (destination activity.create, membership
+ *      or role permission revoked) — 403, no partial update; controls pass.
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-multi-workspace-stabilization.ts
  */
@@ -98,7 +101,6 @@ async function main() {
     ids.activities.push(a.id);
     return a;
   };
-  const noOrphans = async (projectId: string) => (await prisma.activityImplementationWorkspace.count({ where: { activity: { projectId }, department: { projectImplementations: { none: { projectId } } } } })) === 0;
 
   const expenseIds: string[] = [];
   const admin = await user("admin", Role.ADMIN);
@@ -249,8 +251,10 @@ async function main() {
         activityRoute.PATCH(req({ projectId: P2.id }), ctx(S.id)),
       ]);
       const sNow = await prisma.projectActivity.findUniqueOrThrow({ where: { id: S.id } });
-      check(`Run ${i + 1}: exactly one of {remove Y, relink Y-implemented Activity} succeeded`, (rem.status === 200) !== (rel.status === 200), `remove=${rem.status} relink=${rel.status}`);
-      check(`Run ${i + 1}: no Activity Workspace outside the Project's`, (await noOrphans(P2.id)) && (sNow.projectId !== P2.id || (await prisma.projectImplementationWorkspace.count({ where: { projectId: P2.id, departmentId: Y.id } })) === 1));
+      check(`Run ${i + 1}: both {remove Y, relink Y-implemented Activity} succeed (independent)`, rem.status === 200 && rel.status === 200, `remove=${rem.status} relink=${rel.status}`);
+      const pWs = (await prisma.projectImplementationWorkspace.findMany({ where: { projectId: P2.id } })).map((w) => w.departmentId);
+      const sWs = (await prisma.activityImplementationWorkspace.findMany({ where: { activityId: S.id } })).map((w) => w.departmentId);
+      check(`Run ${i + 1}: Project ends with exactly X, the relinked Activity keeps Y`, sNow.projectId === P2.id && pWs.join() === X.id && sWs.join() === Y.id, JSON.stringify({ pWs, sWs }));
     }
 
     // ═══ C2. Concurrent replacement / final Workspace ═══
@@ -283,12 +287,81 @@ async function main() {
     const A4 = await activity("C4 A", B.id, P4.id, [X.id]);
     const editor = await user("c4-editor");
     await member(editor.id, X.id, { role: DepartmentRole.PROJECT_MANAGER });
-    const yMembership = await member(editor.id, Y.id, { role: DepartmentRole.PROJECT_MANAGER });
-    afterActivityLock = async () => { await membershipFixture.update({ where: { id: yMembership.id }, data: { isActive: false } }); };
+    // Implemented by is managed with activity.edit where the Activity belongs (B).
+    const editorB = await member(editor.id, B.id, { role: DepartmentRole.PROJECT_MANAGER });
+    afterActivityLock = async () => { await membershipFixture.update({ where: { id: editorB.id }, data: { isActive: false } }); };
     as(editor);
     const revoked = await activityRoute.PATCH(req({ implementationWorkspaces: [{ departmentId: X.id }, { departmentId: Y.id }] }), ctx(A4.id));
-    check("Adding Y after activity.create@Y was revoked mid-request → 403 (re-authorized inside the transaction)", revoked.status === 403, String(revoked.status));
+    check("Adding Y after activity.edit@B was revoked mid-request → 403 (re-authorized inside the transaction)", revoked.status === 403, String(revoked.status));
     check("...Activity Workspaces unchanged", (await prisma.activityImplementationWorkspace.findMany({ where: { activityId: A4.id } })).map((w) => w.departmentId).join() === X.id);
+
+    // ═══ C4b. Cross-Department move: destination activity.create revoked mid-request ═══
+    console.log("\n=== C4b. Move into another Department's Project: destination authorization re-checked in the transaction ===\n");
+    {
+      const src = await project("C4b src", B.id, [X.id]);
+      const dst = await project("C4b dst", Y.id, [Y.id]);
+      const snapshot = async (aid: string) => {
+        const a = await prisma.projectActivity.findUniqueOrThrow({ where: { id: aid }, select: { projectId: true, departmentId: true, subDepartmentId: true, sequence: true, updatedAt: true } });
+        const ws = (await prisma.activityImplementationWorkspace.findMany({ where: { activityId: aid }, select: { departmentId: true, subDepartmentId: true }, orderBy: { departmentId: "asc" } }));
+        const audits = await prisma.workspaceAssignmentAuditEvent.count({ where: { entityId: aid } });
+        const projects = JSON.stringify(await prisma.projectImplementationWorkspace.findMany({ where: { projectId: { in: [src.id, dst.id] } }, select: { projectId: true, departmentId: true }, orderBy: [{ projectId: "asc" }, { departmentId: "asc" }] }));
+        return JSON.stringify({ a, ws, audits, projects });
+      };
+      const moveTo = (aid: string) => activityRoute.PATCH(req({ projectId: dst.id }), ctx(aid));
+
+      // (1) Destination MEMBERSHIP revoked between the initial check and the transactional re-check.
+      const A = await activity("C4b A", B.id, src.id, [X.id]);
+      const mover = await user("c4b-mover");
+      await member(mover.id, B.id, { role: DepartmentRole.PROJECT_MANAGER });
+      const moverY = await member(mover.id, Y.id, { role: DepartmentRole.PROJECT_MANAGER });
+      const before = await snapshot(A.id);
+      afterActivityLock = async () => { await membershipFixture.update({ where: { id: moverY.id }, data: { isActive: false } }); };
+      as(mover);
+      let res = await moveTo(A.id);
+      let body = await res.json().catch(() => ({}));
+      check("C4b-1. destination membership revoked mid-request → 403 forbidden_department (re-checked inside the transaction)", res.status === 403 && body.code === "forbidden_department", `${res.status} ${JSON.stringify(body)}`);
+      check("C4b-1. ...no partial update: Activity row, Workspaces, audit trail and both Projects unchanged", (await snapshot(A.id)) === before);
+
+      // (2) Destination ROLE PERMISSION (activity.create) removed mid-request — proves the re-check reads fresh permissions, not the request memo.
+      const yCreate = await role("C4B_YCREATE", ["activity.view", "activity.create"]);
+      const A2 = await activity("C4b A2", B.id, src.id, [X.id]);
+      const mover2 = await user("c4b-mover2");
+      await member(mover2.id, B.id, { role: DepartmentRole.PROJECT_MANAGER });
+      await member(mover2.id, Y.id, { customRoleId: yCreate.id });
+      const before2 = await snapshot(A2.id);
+      const createPermId = (await prisma.permission.findUniqueOrThrow({ where: { key: "activity.create" } })).id;
+      afterActivityLock = async () => { await prisma.rolePermission.deleteMany({ where: { roleKey: yCreate.key, permissionId: createPermId } }); };
+      as(mover2);
+      res = await moveTo(A2.id);
+      body = await res.json().catch(() => ({}));
+      check("C4b-2. destination role loses activity.create mid-request → 403 forbidden_department", res.status === 403 && body.code === "forbidden_department", `${res.status} ${JSON.stringify(body)}`);
+      check("C4b-2. ...no partial update", (await snapshot(A2.id)) === before2);
+
+      // (3) Controls: the same move with nothing revoked, by ADMIN, and by a global-scope role — all succeed (semantics preserved).
+      const A3 = await activity("C4b A3", B.id, src.id, [X.id]);
+      const mover3 = await user("c4b-mover3");
+      await member(mover3.id, B.id, { role: DepartmentRole.PROJECT_MANAGER });
+      await member(mover3.id, Y.id, { role: DepartmentRole.PROJECT_MANAGER });
+      afterActivityLock = async () => {}; // hook runs, revokes nothing
+      as(mover3);
+      res = await moveTo(A3.id);
+      const a3 = await prisma.projectActivity.findUniqueOrThrow({ where: { id: A3.id } });
+      check("C4b-3. control (nothing revoked) → 200; moved, Belongs to Y, Workspaces kept", res.status === 200 && a3.projectId === dst.id && a3.departmentId === Y.id && (await prisma.activityImplementationWorkspace.findMany({ where: { activityId: A3.id } })).map((w) => w.departmentId).join() === X.id, String(res.status));
+      const A4b = await activity("C4b A4", B.id, src.id, [X.id]);
+      as(admin, Role.ADMIN);
+      res = await moveTo(A4b.id);
+      check("C4b-4. ADMIN (no memberships) → 200", res.status === 200, String(res.status));
+      const globalRole = await prisma.customRole.create({ data: { key: `MWSS_C4BGLOBAL_${RUN_ID}`, name: `MWSS C4b global ${RUN_ID}`, isBuiltIn: false, scope: "GLOBAL" as any, isActive: true } });
+      ids.roles.push(globalRole.id); ids.roleKeys.push(globalRole.key);
+      for (const k of ["activity.view", "activity.edit", "activity.create", "activity.scope.all"]) await prisma.rolePermission.create({ data: { roleKey: globalRole.key, permissionId: (await prisma.permission.findUniqueOrThrow({ where: { key: k } })).id } });
+      const globalUser = await user("c4b-global");
+      await prisma.user.update({ where: { id: globalUser.id }, data: { customRoleId: globalRole.id } });
+      const A5 = await activity("C4b A5", B.id, src.id, [X.id]);
+      currentSession = { user: { id: globalUser.id, role: Role.USER, customRoleId: globalRole.id } };
+      res = await moveTo(A5.id);
+      check("C4b-5. global scope role (activity.scope.all + create + edit, no memberships) → 200 — re-check honours global scope", res.status === 200, `${res.status} ${res.status === 200 ? "" : await res.clone().text()}`);
+      afterActivityLock = null;
+    }
 
     // ═══ C5. Project side: permission revoked between read and write ═══
     console.log("\n=== C5. Project: authorization revoked between the initial read and the transactional write ===\n");

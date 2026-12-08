@@ -9,7 +9,6 @@ import { parsePageParam, parsePageSizeParam, computePagination } from "@/lib/pag
 import { resolveApprovalScope, buildAwaitingMyApprovalWhere, buildAwaitingMyIntermediateApprovalWhere, buildHistoryWhere } from "@/lib/services/project-request-service";
 import { ProjectRequestTable } from "@/components/project-requests/project-request-table";
 import { ProjectRequestFilters } from "@/components/project-requests/project-request-filters";
-import { AdminHistoryIndicator } from "@/components/project-requests/admin-history-indicator";
 import { isActiveGlobalAdmin } from "@/lib/services/project-request-admin-service";
 import { parseProjectRequestListFilters, applyProjectRequestFilters, getProjectRequestFilterOptions, sanitizeProjectRequestListFilters, projectRequestFilterQuery } from "@/lib/services/project-request-list-filters";
 import { hasExplicitGlobalGrant, APPROVE_PERMISSION_KEY } from "@/lib/services/project-request-approver-eligibility-service";
@@ -204,8 +203,6 @@ export default async function ProjectRequestsPage({
           </Link>
         ))}
       </div>
-
-      {adminHistory && <AdminHistoryIndicator />}
 
       <ProjectRequestFilters
         companies={filterOptions.companies}

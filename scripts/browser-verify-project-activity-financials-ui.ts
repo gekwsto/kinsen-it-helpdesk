@@ -17,7 +17,8 @@
  *      Activity's costs; a manual Project/Activity never shows
  *      Activity-cost Financial Information at all.
  *
- * Durations are WORKING days (Mon–Fri, start-inclusive / finish-exclusive,
+ * Durations are WORKING days (Mon–Fri, both days included, Working Days
+ * Calendar holidays excluded,
  * UTC calendar dates). The server derives Actual Days from its real clock at
  * completion — never a client-supplied date — so every expected value here
  * is computed with an independent weekday count relative to the real
@@ -74,12 +75,14 @@ function todayUtc(): Date {
 function dateOffset(offsetDays: number): string {
   return new Date(todayUtc().getTime() + offsetDays * DAY_MS).toISOString().slice(0, 10);
 }
-/** Independent reference for the app's working-day rule: Mon–Fri in [start, finish), UTC calendar dates. */
+/** Active holidays of the Working Days Calendar (loaded in main(), straight from the table). */
+let HOLIDAYS = new Set<string>();
+/** Independent reference for the app's working-day rule: Mon–Fri in [start, finish] minus calendar holidays, UTC calendar dates. */
 function workingDays(startYmd: string, finishYmd: string): number {
   let n = 0;
-  for (let t = Date.parse(`${startYmd}T00:00:00Z`); t < Date.parse(`${finishYmd}T00:00:00Z`); t += DAY_MS) {
+  for (let t = Date.parse(`${startYmd}T00:00:00Z`); t <= Date.parse(`${finishYmd}T00:00:00Z`); t += DAY_MS) {
     const w = new Date(t).getUTCDay();
-    if (w !== 0 && w !== 6) n++;
+    if (w !== 0 && w !== 6 && !HOLIDAYS.has(new Date(t).toISOString().slice(0, 10))) n++;
   }
   return n;
 }
@@ -92,6 +95,7 @@ async function main() {
     console.log(String(err instanceof Error ? err.message : err));
     process.exit(0);
   });
+  HOLIDAYS = new Set((await prisma.workingCalendarHoliday.findMany({ where: { isActive: true, calendar: { isDefault: true } }, select: { date: true } })).map((h) => h.date.toISOString().slice(0, 10)));
 
   const deptIds: string[] = [];
   // Intermediate approver fixture user — the requester (admin) can never

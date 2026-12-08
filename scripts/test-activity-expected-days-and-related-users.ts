@@ -64,6 +64,7 @@ async function main() {
   const { createDepartment } = await import("@/lib/services/department-service");
   const { normalizeCompanyName } = await import("@/lib/services/organization-normalization");
   const { calculateWorkingDays } = await import("@/lib/date-only");
+  const { loadWorkingCalendar } = await import("@/lib/services/working-calendar-service");
   const activitiesPOST = (await import("@/app/api/activities/route")).POST;
   const activityRoute = await import("@/app/api/activities/[id]/route");
   const usersGET = (await import("@/app/api/users/route")).GET;
@@ -122,7 +123,8 @@ async function main() {
     const laterInactive = await makeUser("later-inactive");
 
     const base = (title: string) => ({ title: `${T} ${title}`, taskTypeId: taskType.id, implementationWorkspaces: [{ departmentId: A.id }] });
-    const wd = (s: string, f: string) => calculateWorkingDays(s, f);
+    const CAL = await loadWorkingCalendar();
+    const wd = (s: string, f: string) => calculateWorkingDays(s, f, CAL);
 
     // ═══ M. Migration ═══
     console.log("\n=== M. Migration ===\n");
@@ -143,9 +145,9 @@ async function main() {
     as(pmA);
     let r = await post({ ...base("standalone auto"), departmentId: A.id, expectedStartDate: "2026-06-22", expectedFinishDate: "2026-06-26" });
     const sAuto = r.body;
-    check("Create without override → automatic working days (22–26 Jun = 4), not manual", r.status === 201 && sAuto.expectedDays === 4 && sAuto.expectedDaysOverridden === false, r.body);
+    check("Create without override → automatic working days (Mon 22 – Fri 26 Jun = 5, both days included), not manual", r.status === 201 && sAuto.expectedDays === 5 && sAuto.expectedDaysOverridden === false, r.body);
     r = await patch(sAuto.id, { expectedFinishDate: "2026-07-03" });
-    check("Automatic value recalculates on a date change (22 Jun → 3 Jul = 9)", r.status === 200 && r.body.expectedDays === wd("2026-06-22", "2026-07-03") && r.body.expectedDays === 9, r.body.expectedDays);
+    check("Automatic value recalculates on a date change (22 Jun → 3 Jul = 10)", r.status === 200 && r.body.expectedDays === wd("2026-06-22", "2026-07-03") && r.body.expectedDays === 10, r.body.expectedDays);
     r = await patch(sAuto.id, { expectedDaysOverride: 12 });
     check("Edit: manual override 12 → persisted, marked manual", r.status === 200 && r.body.expectedDays === 12 && r.body.expectedDaysOverridden === true, r.body);
     r = await patch(sAuto.id, { expectedStartDate: "2026-06-29", expectedFinishDate: "2026-07-31" });
@@ -165,7 +167,7 @@ async function main() {
     r = await post({ ...base("standalone negative"), departmentId: A.id, expectedDaysOverride: -1 });
     check("Negative override rejected by validation (422)", r.status === 422, r.status);
     r = await post({ ...base("standalone forged"), departmentId: A.id, expectedStartDate: "2026-06-22", expectedFinishDate: "2026-06-26", expectedDays: 999 });
-    check("A forged client `expectedDays` is still ignored (server value 4)", r.status === 201 && r.body.expectedDays === 4 && r.body.expectedDaysOverridden === false, r.body);
+    check("A forged client `expectedDays` is still ignored (server value 5)", r.status === 201 && r.body.expectedDays === 5 && r.body.expectedDaysOverridden === false, r.body);
 
     console.log("\n=== E2. Regular Project Activity ===\n");
     as(admin, Role.ADMIN);
@@ -176,7 +178,7 @@ async function main() {
     as(pmA);
     r = await post({ ...base("project auto"), projectId: project.id, expectedStartDate: "2026-06-22", expectedFinishDate: "2026-06-26" });
     const pAct = r.body;
-    check("Project Activity without override → automatic (4)", r.status === 201 && pAct.expectedDays === 4 && pAct.expectedDaysOverridden === false, r.body);
+    check("Project Activity without override → automatic (5)", r.status === 201 && pAct.expectedDays === 5 && pAct.expectedDaysOverridden === false, r.body);
     r = await patch(pAct.id, { expectedDaysOverride: 6 });
     check("Project Activity: manual override 6 (previously rejected for non-request-origin)", r.status === 200 && r.body.expectedDays === 6 && r.body.expectedDaysOverridden === true, r.body);
     r = await patch(pAct.id, { expectedFinishDate: "2026-07-17" });
@@ -192,9 +194,9 @@ async function main() {
     const roBase = (title: string, extra: Record<string, unknown> = {}) => ({ ...base(title), projectId: roProject.id, taskSubTypeId: subType.id, ownerId: pmA.id, expectedStartDate: "2026-06-22", expectedFinishDate: "2026-07-03", ...extra });
     r = await post(roBase("ro auto"));
     const roAuto = r.body;
-    check("Request-origin without override → automatic 9; Estimated Cost 100 × 9 = 900", r.status === 201 && roAuto.expectedDays === 9 && roAuto.expectedDaysOverridden === false && Number(roAuto.estimatedCost) === 900, r.body);
+    check("Request-origin without override → automatic 10; Estimated Cost 100 × 10 = 1000", r.status === 201 && roAuto.expectedDays === 10 && roAuto.expectedDaysOverridden === false && Number(roAuto.estimatedCost) === 1000, r.body);
     r = await patch(roAuto.id, { expectedFinishDate: "2026-07-10" });
-    check("…automatic: a date change recalculates (14) and Estimated Cost follows (1400)", r.status === 200 && r.body.expectedDays === 14 && Number(r.body.estimatedCost) === 1400, { d: r.body.expectedDays, c: r.body.estimatedCost });
+    check("…automatic: a date change recalculates (22 Jun → 10 Jul = 15) and Estimated Cost follows (1500)", r.status === 200 && r.body.expectedDays === 15 && Number(r.body.estimatedCost) === 1500, { d: r.body.expectedDays, c: r.body.estimatedCost });
     r = await post(roBase("ro manual", { expectedDaysOverride: 6 }));
     const roManual = r.body;
     check("Request-origin with manual 6 → 6; Estimated Cost uses it (600)", r.status === 201 && roManual.expectedDays === 6 && roManual.expectedDaysOverridden === true && Number(roManual.estimatedCost) === 600, r.body);

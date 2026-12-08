@@ -117,12 +117,12 @@ async function main() {
 
     console.log("\n=== B1. ADMIN History ===\n");
     await page.goto(`${BASE}/project-requests?tab=history`);
-    await page.getByTestId("admin-history-indicator").waitFor({ timeout: 120000 });
+    await page.getByTestId("project-request-filters").waitFor({ timeout: 120000 });
     let titles = await rowTitles(page);
     check("B1a. all four fixture requests (2 companies, every status) listed for an admin with no memberships", [rInter, rFinalB, rRejected, rEdit].every((r) => titles.includes(T(r))), titles.length);
     check("B1b. rows offer Manage", (await page.getByTestId("pr-manage-link").count()) >= 4);
     if (SHOTS) await page.screenshot({ path: `${SHOTS}/am-history.png` });
-    check("B1a-2. the shared filter bar is shown next to the Administrator indicator", (await page.getByTestId("project-request-filters").count()) === 1);
+    check("B1a-2. the shared filter bar is shown; the removed \"Administrator view\" indicator is not", (await page.getByTestId("project-request-filters").count()) === 1 && (await page.getByText("Administrator view").count()) === 0);
     await page.locator("#pr-filter-company").click();
     await Promise.all([page.waitForURL((u) => u.searchParams.get("companyId") === c2.id, { timeout: 60000 }), page.getByRole("option", { name: c2.name, exact: true }).click()]);
     await page.getByRole("button", { name: T(rFinalB), exact: true }).waitFor({ timeout: 60000 });
@@ -138,7 +138,7 @@ async function main() {
     await m.page.goto(`${BASE}/project-requests?tab=history&status=PENDING_APPROVAL`);
     await m.page.locator("table").waitFor({ timeout: 120000 });
     const mTitles = await rowTitles(m.page);
-    check("B2a. no Administrator indicator, no Manage links — but the shared filter bar (every user)", (await m.page.getByTestId("admin-history-indicator").count()) === 0 && (await m.page.getByTestId("pr-manage-link").count()) === 0 && (await m.page.getByTestId("project-request-filters").count()) === 1);
+    check("B2a. no Administrator indicator, no Manage links — but the shared filter bar (every user)", (await m.page.getByText("Administrator view").count()) === 0 && (await m.page.getByTestId("pr-manage-link").count()) === 0 && (await m.page.getByTestId("project-request-filters").count()) === 1);
     check("B2b. History still only their decided in-scope requests (a ?status the tab doesn't contain is dropped)", mTitles.includes(T(rRejected)) && !mTitles.includes(T(rInter)) && !mTitles.includes(T(rEdit)) && !mTitles.includes(T(rFinalB)), mTitles);
     const forged = await m.page.request.post(`${BASE}/api/project-requests/${rEdit.id}/admin`, { data: { action: "skip_final", reason: "Not an admin." } });
     check("B2c. direct admin API call → 403, request unchanged", forged.status() === 403 && (await prisma.projectRequest.findUniqueOrThrow({ where: { id: rEdit.id } })).status === "PENDING_APPROVAL");
@@ -146,7 +146,7 @@ async function main() {
 
     console.log("\n=== B3. Reassign (request assigned to another approver) ===\n");
     await page.goto(`${BASE}/project-requests?tab=history`);
-    await page.getByTestId("admin-history-indicator").waitFor({ timeout: 120000 });
+    await page.getByTestId("project-request-filters").waitFor({ timeout: 120000 });
     await Promise.all([page.waitForURL((u) => u.pathname === `/project-requests/${rInter.id}`, { timeout: 60000 }), page.locator("tbody tr", { hasText: T(rInter) }).getByTestId("pr-manage-link").click()]);
     await adminPanel(page).waitFor({ timeout: 60000 });
     check("B3a. Manage opens the request with the Administration panel", await adminPanel(page).isVisible());

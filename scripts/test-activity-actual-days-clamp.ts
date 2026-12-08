@@ -30,7 +30,7 @@ import { mock } from "node:test";
 import { prisma } from "@/lib/prisma";
 import { Role, AuthProvider, DepartmentRole, MembershipSource } from "@prisma/client";
 import { createDepartment } from "@/lib/services/department-service";
-import { actualDaysFromCompletion, workingDaysBetween } from "@/lib/date-only";
+import { actualDaysFromCompletion, workingDaysBetween, NO_HOLIDAYS } from "@/lib/date-only";
 
 let passed = 0;
 let failed = 0;
@@ -52,11 +52,14 @@ let currentSession: { user: { id: string; role: Role; customRoleId: string | nul
 mock.module("@/lib/auth", { namedExports: { auth: async () => currentSession, handlers: {}, signIn: async () => {}, signOut: async () => {} } });
 
 /** Independent reference: Mon–Fri UTC days in [start, finish), never negative. */
+/** Active Working Days Calendar holidays (loaded from the table in main()). */
+let HOLIDAYS = new Set<string>();
+/** Independent reference: Mon–Fri in [start, finish], both included, minus calendar holidays (UTC dates). */
 function naiveWorkingDays(startIso: string, finishIso: string): number {
   const s = new Date(startIso.slice(0, 10) + "T00:00:00Z");
   const f = new Date(finishIso.slice(0, 10) + "T00:00:00Z");
   let n = 0;
-  for (const d = new Date(s); d < f; d.setUTCDate(d.getUTCDate() + 1)) if (d.getUTCDay() !== 0 && d.getUTCDay() !== 6) n++;
+  for (const d = new Date(s); d <= f; d.setUTCDate(d.getUTCDate() + 1)) if (d.getUTCDay() !== 0 && d.getUTCDay() !== 6 && !HOLIDAYS.has(d.toISOString().slice(0, 10))) n++;
   return n;
 }
 
@@ -75,14 +78,17 @@ async function main() {
   console.log("\n=== SECTION A — actualDaysFromCompletion: the clamp itself ===\n");
   const future = new Date("2026-10-10T00:00:00.000Z");
   const earlierCompletion = new Date("2026-10-08T00:00:00.000Z");
-  check("1. Expected Start 10 Oct, Completed 08 Oct -> raw would be -2, clamped actualDays = 0", actualDaysFromCompletion(future, earlierCompletion) === 0);
-  check("...confirms the RAW (unclamped) helper really would have been negative, proving this is a genuine floor, not a no-op", workingDaysBetween(future, earlierCompletion) < 0);
+  // Pure helper section: no holidays in these October 2026 ranges, so NO_HOLIDAYS is exact.
+  check("1. Expected Start 10 Oct, Completed 08 Oct -> no valid range, actualDays = 0", actualDaysFromCompletion(future, earlierCompletion, NO_HOLIDAYS) === 0);
+  check("...confirms the RAW helper has no duration for a reversed range (null), so 0 is a genuine floor, not a no-op", workingDaysBetween(future, earlierCompletion, NO_HOLIDAYS) === null);
 
   const sameDay = new Date("2026-10-10T00:00:00.000Z");
-  check("4. Expected Start === Completed date -> actualDays = 0", actualDaysFromCompletion(future, sameDay) === 0);
+  check("4. Expected Start === Completed date on a weekend day (Sat 10 Oct) -> actualDays = 0", actualDaysFromCompletion(future, sameDay, NO_HOLIDAYS) === 0);
+  const monday = new Date("2026-10-12T00:00:00.000Z");
+  check("4b. Expected Start === Completed date on a working day (Mon 12 Oct) -> actualDays = 1 (both days included)", actualDaysFromCompletion(monday, new Date("2026-10-12T15:45:00.000Z"), NO_HOLIDAYS) === 1);
 
   const later = new Date("2026-10-13T00:00:00.000Z");
-  check("5. Completed AFTER Expected Start -> normal positive value, unaffected by the clamp (Sat 10-10 -> Tue 10-13 = 1 working day)", actualDaysFromCompletion(future, later) === 1);
+  check("5. Completed AFTER Expected Start -> normal positive value, unaffected by the clamp (Sat 10-10 -> Tue 10-13 = 2 working days: Mon, Tue)", actualDaysFromCompletion(future, later, NO_HOLIDAYS) === 2);
 
   try {
     await prisma.$connect();
@@ -92,6 +98,7 @@ async function main() {
     printSummaryAndExit();
     return;
   }
+  HOLIDAYS = new Set((await prisma.workingCalendarHoliday.findMany({ where: { isActive: true, calendar: { isDefault: true } }, select: { date: true } })).map((h) => h.date.toISOString().slice(0, 10)));
 
   // Intermediate approvers must be the requester's VERIFIED SQLGeneral
   // direct manager (see resolveIntermediateApproverCandidates). Mocked the
@@ -234,7 +241,9 @@ async function main() {
     const sameDayAct = await createActivity(`${TAG} SameDay`, dateOffset(0), dateOffset(2));
     const completeSameDayRes = await activitiesPATCH(jsonReq({ isCompleted: true, status: "COMPLETED" }, "PATCH"), { params: Promise.resolve({ id: sameDayAct.id }) });
     const completedSameDay = await completeSameDayRes.json();
-    check("4. actualDays = 0", completedSameDay.actualDays === 0);
+    // Inclusive rule: completed on the start day = 1 on a working day, 0 on a weekend day / holiday.
+    const sameDayExpected = naiveWorkingDays(dateOffset(0), completedSameDay.completedAt);
+    check(`4. actualDays = ${sameDayExpected} (same day, both days included — 1 on a working day, 0 on a weekend/holiday)`, completedSameDay.actualDays === sameDayExpected);
 
     // ══════════════════════ 5. Completed after Expected Start — unaffected ══════════════════════
     console.log("\n=== 5. A normal (positive) completion is completely unaffected by the clamp ===\n");

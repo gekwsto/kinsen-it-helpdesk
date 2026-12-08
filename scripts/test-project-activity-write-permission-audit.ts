@@ -341,15 +341,16 @@ async function main() {
       fs.readFile("app/api/dependencies/route.ts", "utf8"),
       fs.readFile("lib/services/department-scope-service.ts", "utf8"),
     ])).map(strip);
-    // Multi-Workspace (approved matrix): create requires *.create in EVERY
-    // selected implementation Workspace (canCreate*InWorkspaces → permAt =
-    // hasEffectiveEntityPermission); a standalone Activity's business
-    // Department still resolves through resolveDepartmentForCreate.
+    // Multi-Workspace (approved matrix): create requires *.create in the
+    // record's own Department (Belongs to) — never in the implementing
+    // Workspaces (canCreate*InDepartment → permAt = hasEffectiveEntityPermission);
+    // a standalone Activity's business Department resolves through
+    // resolveDepartmentForCreate, a Project Activity's is the Project's.
     const authzSrcR = strip(await fs.readFile("lib/services/workspace-authorization-service.ts", "utf8"));
-    check("R1. Project CREATE is gated by project.create in the destination (Department Belongs to) — never in the implementing Departments; Activity CREATE by activity.create in every selected Workspace; standalone Activity business Department via resolveDepartmentForCreate",
-      /canCreateProjectInDepartment\([^)]*belongsTo\.id\)/.test(projectsCreate) && !/canCreateProjectInWorkspaces/.test(projectsCreate) && /canCreateActivityInWorkspaces\(/.test(activitiesCreate) &&
+    check("R1. Project CREATE is gated by project.create in the destination (Department Belongs to) — never in the implementing Departments; Activity CREATE by activity.create where the Activity belongs (never in its Workspaces); standalone Activity business Department via resolveDepartmentForCreate",
+      /canCreateProjectInDepartment\([^)]*belongsTo\.id\)/.test(projectsCreate) && !/canCreateProjectInWorkspaces/.test(projectsCreate) && /canCreateActivityInDepartment\([^)]*inheritedBusinessDepartmentId\)/.test(activitiesCreate) && !/canCreateActivityInWorkspaces/.test(activitiesCreate) &&
       /resolveDepartmentForCreate\([^)]*"activity\.create"/.test(activitiesCreate) &&
-      /canCreateProjectInDepartment = \(a: Actor, departmentId: string\) => permAt\(a, departmentId, "project\.create"\)/.test(authzSrcR) && /canCreateActivityInWorkspaces[\s\S]*?permAt\(a, d, "activity\.create"\)/.test(authzSrcR));
+      /canCreateProjectInDepartment = \(a: Actor, departmentId: string\) => permAt\(a, departmentId, "project\.create"\)/.test(authzSrcR) && /canCreateActivityInDepartment = \(a: Actor, departmentId: string \| null, db\?: Db\) => permAt\(a, departmentId, "activity\.create", db\)/.test(authzSrcR));
     // R2: the Project move target check now lives in the canonical
     // Workspace transfer service but keeps the PREVIOUS semantics exactly:
     // ADMIN exception, otherwise hasDepartmentPermission on the target

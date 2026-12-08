@@ -10,7 +10,8 @@
  *  D. Project detail: "Department Belongs to" + "Implemented by" badges;
  *     no "Requester Department".
  *  A. Activities list: Workspace column after Department; New Activity for
- *     a Project offers ONLY that Project's Workspaces.
+ *     a Project offers EVERY active Department (independent of the
+ *     Project's Workspaces) and starts empty.
  *  G. Project Gantt is implementation-only: the Project appears under each
  *     implementing Workspace, not under its business-only Department.
  *  M. Mobile (390px): detail page shows both fields without horizontal page scroll.
@@ -121,13 +122,10 @@ async function main() {
     await page.goto(`${BASE}/activities/new?projectId=${project.id}`);
     await page.locator('[data-testid="activity-implemented-by-multiselect"][data-hydrated="true"]').waitFor({ timeout: 120000 });
     await page.locator("#activity-implemented-by").click();
-    // Options derive from the preselected Project, loaded asynchronously — wait for them (bounded), never a fixed sleep.
-    await page.waitForFunction((run) => {
-      const o = Array.from(document.querySelectorAll('[data-testid="workspace-option"]')).map((e) => e.textContent ?? "");
-      return o.length > 0 && o.every((t) => t.includes(String(run)) && t.includes("Impl"));
-    }, RUN, { timeout: 30000 }).catch(() => {});
-    const opts = (await page.getByTestId("workspace-option").allInnerTexts()).map((t) => t.trim());
-    check("A3. New Activity under the Project offers exactly the Project's Workspaces (X, Y)", opts.length === 2 && opts.some((o) => o.includes(`BMWS Impl X ${RUN}`)) && opts.some((o) => o.includes(`BMWS Impl Y ${RUN}`)), opts);
+    await page.getByLabel("Search departments").fill(`BMWS`);
+    await page.waitForFunction((run) => Array.from(document.querySelectorAll('[data-testid="workspace-option"]')).filter((e) => (e.textContent ?? "").includes(String(run))).length >= 3, RUN, { timeout: 30000 }).catch(() => {});
+    const opts = (await page.getByTestId("workspace-option").allInnerTexts()).map((t) => t.trim()).filter((t) => t.includes(String(RUN)));
+    check("A3. New Activity under the Project offers every active Department — X, Y AND the business-only B (not on the Project)", opts.length === 3 && [`BMWS Impl X ${RUN}`, `BMWS Impl Y ${RUN}`, `BMWS Business ${RUN}`].every((n) => opts.some((o) => o.includes(n))), opts);
     check("A4. ...and starts with nothing selected (no auto-assignment)", (await page.getByTestId("activity-implemented-by-multiselect").getByTestId("workspace-chip").count()) === 0);
 
     console.log("\n=== G. Project Gantt (implementation-only) ===\n");

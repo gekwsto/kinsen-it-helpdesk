@@ -14,7 +14,7 @@
  * negative-delta cases from the cross-month drag bug report.
  */
 import { shiftActivityDate, calendarDurationDays } from "@/lib/resource-planning-date-math";
-import { shiftDateOnly, toDateOnlyIso, workingDaysBetween } from "@/lib/date-only";
+import { shiftDateOnly, toDateOnlyIso, workingDaysBetween, NO_HOLIDAYS } from "@/lib/date-only";
 
 let passed = 0;
 let failed = 0;
@@ -82,7 +82,7 @@ for (const tz of ZONES) {
   {
     const s = utc(2027, 3, 26), e = utc(2027, 3, 30);
     const s2 = shiftActivityDate(s, 1), e2 = shiftActivityDate(e, 1);
-    check("Range across the Athens spring-forward keeps duration (4 calendar days) and working days", calendarDurationDays(s2, e2) === 4 && workingDaysBetween(new Date(s2), new Date(e2)) === workingDaysBetween(new Date(utc(2027, 3, 27)), new Date(utc(2027, 3, 31))));
+    check("Range across the Athens spring-forward keeps duration (4 calendar days) and working days", calendarDurationDays(s2, e2) === 4 && workingDaysBetween(new Date(s2), new Date(e2), NO_HOLIDAYS) === workingDaysBetween(new Date(utc(2027, 3, 27)), new Date(utc(2027, 3, 31)), NO_HOLIDAYS));
     outputs.push(s2, e2);
   }
 

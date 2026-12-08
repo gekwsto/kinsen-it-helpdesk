@@ -131,6 +131,8 @@ Then revert the image and start, as in R1.
 ```sh
 $OPS $BF rollback --run <runId> --confirm "ROLLBACK WORKING DAYS BACKFILL"
 ```
+This v1 rollback only accepts `working-days-v1` runs. A `working-days-v2` run, or any run carrying v2 audit data, is refused before anything is written, even with `--skip-conflicts`. Roll those back with the v2 tool (see `docs/working-days-v2-backfill.md`). Every legitimate v1 run is still accepted, including runs recorded before the v2 audit columns existed.
+
 Rollback only restores fields whose value is still exactly what the run wrote. If a field was edited since, rollback aborts and lists the conflicts. Review them, then re-run with `--skip-conflicts` to restore everything else, keeping users' later edits. Revert the image and start as in R1. Projects and Activities created after go-live keep their working-day values. List them with `updatedAt` / `createdAt` greater than the run's `appliedAt` and correct them manually if needed.
 
 The schema is never rolled back. The additive columns and ledger tables are harmless to the old application.

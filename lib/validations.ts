@@ -211,7 +211,7 @@ function projectDurationOverrideSchema(label: string) {
 // One or more implementing Departments (implementation Workspaces), each
 // with an optional implementation Sub-department within that Department.
 // Explicit, de-duplicated, >= 1 — validated again (active Departments,
-// Sub-department ownership, subset of the parent Project's) in
+// Sub-department ownership; an Activity's are independent of its Project's) in
 // lib/services/workspace-assignment-service.ts.
 export const implementationWorkspacesSchema = z
   .array(z.object({ departmentId: z.string().trim().min(1), subDepartmentId: z.string().trim().min(1).nullable().optional() }))

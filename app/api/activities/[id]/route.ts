@@ -1,9 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
-import { canEditActivity, canEditActivityCostDrivers, canAssignActivityUser, canAddActivityRelatedUser, canAddActivityWorkspace, canRemoveActivityWorkspace, canEditActivityWorkspaceSubDepartment, canViewActivity, canDeleteActivity, getActivityWorkspaceIds } from "@/lib/services/workspace-authorization-service";
+import { loadWorkingCalendar } from "@/lib/services/working-calendar-service";
+import { canEditActivity, canEditActivityCostDrivers, canAssignActivityUser, canAddActivityRelatedUser, canAddActivityWorkspace, canRemoveActivityWorkspace, canEditActivityWorkspaceSubDepartment, canViewActivity, canDeleteActivity, getActivityWorkspaceIds, canCreateActivityInDepartment } from "@/lib/services/workspace-authorization-service";
 import { diffActivityWorkspaces, setActivityWorkspaces, linkActivityToProject, auditActorFor, WorkspaceRuleError, lockProject, lockActivity } from "@/lib/services/workspace-assignment-service";
 
 /** Thrown inside the PATCH transaction when a Workspace change isn't authorized (rolls everything back). */
 class WorkspaceAuthorizationError extends Error {}
+/** In-transaction destination re-check of a cross-Department move — same 403 contract as the pre-transaction check. */
+class DestinationDepartmentAuthorizationError extends WorkspaceAuthorizationError {}
 import { prisma } from "@/lib/prisma";
 import { requireAuth, hasDepartmentPermission } from "@/lib/permissions";
 import { canActOnEntity, hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
@@ -178,6 +181,8 @@ export async function PATCH(
         expectedDaysOverridden: true,
         ownerId: true,
         taskSubTypeId: true,
+        taskTypeId: true,
+        taskSubTypeCost: true,
       },
     });
     if (!existing) return NextResponse.json({ error: "Not found", code: "activity_not_found" }, { status: 404 });
@@ -205,7 +210,22 @@ export async function PATCH(
     if ((operationalKeys.length > 0 || touched.length === 0) && !(await canEditActivity(actorRef, activityRef))) {
       return NextResponse.json({ error: "Forbidden", code: "missing_permission" }, { status: 403 });
     }
-    if (touched.some((k) => (COST_DRIVER_KEYS as readonly string[]).includes(k)) && !(await canEditActivityCostDrivers(actorRef, activityRef))) {
+    // A cost driver counts only when it actually CHANGES: the edit form
+    // re-sends the unchanged Task Type / Sub Type / manual cost on every save,
+    // which must not lock out an operational editor (e.g. the Belongs-to
+    // editor of an Activity implemented only by other Departments).
+    const costDriverUnchanged: Record<(typeof COST_DRIVER_KEYS)[number], boolean> = {
+      taskTypeId: data.taskTypeId !== undefined && data.taskTypeId === existing.taskTypeId,
+      taskSubTypeId: data.taskSubTypeId !== undefined && (data.taskSubTypeId ?? null) === existing.taskSubTypeId,
+      manualEstimatedCost:
+        data.manualEstimatedCost !== undefined &&
+        existing.taskSubTypeCost !== null &&
+        Math.round(Number(existing.taskSubTypeCost) * 100) === Math.round(data.manualEstimatedCost * 100) &&
+        (data.taskSubTypeId === undefined || (data.taskSubTypeId ?? null) === existing.taskSubTypeId),
+      expectedDaysOverride: false,
+    };
+    const costDriversChanging = touched.some((k) => (COST_DRIVER_KEYS as readonly string[]).includes(k) && !costDriverUnchanged[k as (typeof COST_DRIVER_KEYS)[number]]);
+    if (costDriversChanging && !(await canEditActivityCostDrivers(actorRef, activityRef))) {
       return NextResponse.json({ error: "Changing cost drivers (task type, expected days, estimated cost) requires activity edit rights in one of the implementing departments.", code: "missing_permission" }, { status: 403 });
     }
     const effectiveWorkspaceIds = data.implementationWorkspaces ? data.implementationWorkspaces.map((w) => w.departmentId) : currentWorkspaceIds;
@@ -291,9 +311,10 @@ export async function PATCH(
     // reject) an unchanged value, e.g. for a legacy activity with no
     // departmentId of its own being compared against its own already-valid
     // project. Clearing to null needs no extra check; moving into a real
-    // project requires it to exist and to belong to this activity's own
-    // (effective) department — cross-department moves are blocked outright,
-    // never silently reparented.
+    // project requires it to exist; moving into a project of ANOTHER
+    // department additionally requires activity.create there (below), on top
+    // of the activity.edit authorization every Project change already needs
+    // (canEditActivity — before and inside the transaction).
     const projectChanged = data.projectId !== undefined && data.projectId !== existing.projectId;
     // Set only in the "moving INTO a real project" branch below — used
     // after this whole validation block to decide this Activity's new
@@ -309,10 +330,13 @@ export async function PATCH(
       }
       targetProjectIsRequestOrigin = targetProject.projectRequestId !== null;
       // Moving/linking into a Project: the Activity INHERITS the Project's
-      // business Department; its implementation Workspaces must already be a
-      // subset of the Project's (validated under the Project's lock in
-      // linkActivityToProject — never rewritten).
+      // business Department (its implementation Workspaces are kept —
+      // independent of the Project's). Moving into ANOTHER Department needs
+      // activity.create there, the same right as creating an Activity in it.
       effectiveDepartmentId = targetProject.departmentId;
+      if (targetProject.departmentId !== existing.departmentId && !(await canCreateActivityInDepartment(actorRef, targetProject.departmentId))) {
+        return NextResponse.json({ error: "You can't move this activity into a project of a department where you can't create activities.", code: "forbidden_department", field: "projectId" }, { status: 403 });
+      }
 
       // Relinking an Activity INTO a request-origin Project must never
       // bypass the same invariant creation enforces — block the relink
@@ -467,7 +491,10 @@ export async function PATCH(
     // Planning drag, API): a manual value (expectedDaysOverridden) survives
     // Expected date changes; an automatic one is recalculated when a date
     // changes; expectedDaysOverride sets (number) or resets (null) it.
+    // Working Days Calendar: one query for every duration of this request.
+    const workingCalendar = await loadWorkingCalendar();
     const expectedDaysResolution = resolveActivityExpectedDays({
+      calendar: workingCalendar,
       override: expectedDaysOverride,
       expectedDatesChanged: expectedDatesChanging,
       start: effectiveExpectedStart,
@@ -550,7 +577,7 @@ export async function PATCH(
     //    Actual Start ONLY; Expected Start never substitutes for it, so no
     //    Actual Start → Actual Days stays null. Same rule as POST.
     const actualDaysStartReference = effectiveProjectIsRequestOrigin ? (effectiveExpectedStart ?? effectiveStart) : effectiveStart;
-    const newActualDays = justCompleted && actualDaysStartReference ? actualDaysFromCompletion(actualDaysStartReference, completionDate!) : null;
+    const newActualDays = justCompleted && actualDaysStartReference ? actualDaysFromCompletion(actualDaysStartReference, completionDate!, workingCalendar) : null;
 
     // Sequence — ONLY touched when the PROJECT itself is changing (a plain
     // field edit, status change, etc. never alters it; reordering within a
@@ -575,7 +602,19 @@ export async function PATCH(
         const curWs = (await tx.activityImplementationWorkspace.findMany({ where: { activityId: id }, select: { departmentId: true } })).map((w) => w.departmentId);
         const curRef = { id, departmentId: cur.departmentId, workspaceIds: curWs };
         if ((operationalKeys.length > 0 || touched.length === 0) && !(await canEditActivity(actorRef, curRef))) throw new WorkspaceAuthorizationError("Editing this activity requires activity edit rights in the department it belongs to or one of its implementing departments.");
-        if (touched.some((k) => (COST_DRIVER_KEYS as readonly string[]).includes(k)) && !(await canEditActivityCostDrivers(actorRef, curRef))) throw new WorkspaceAuthorizationError("Changing cost drivers requires activity edit rights in one of the implementing departments.");
+        // Moving into a Project of ANOTHER Department: re-check activity.create
+        // there against the CURRENT rows (destination Project locked above,
+        // Activity locked) — through this transaction's client, permissions
+        // read fresh (never the request memo). Throwing rolls back the whole
+        // transaction: no partial update. (A Project deleted meanwhile is
+        // reported by linkActivityToProject below.)
+        if (projectChanged && data.projectId) {
+          const dest = await tx.project.findUnique({ where: { id: data.projectId }, select: { departmentId: true } });
+          if (dest && dest.departmentId !== cur.departmentId && !(await canCreateActivityInDepartment(actorRef, dest.departmentId, tx))) {
+            throw new DestinationDepartmentAuthorizationError("You can't move this activity into a project of a department where you can't create activities.");
+          }
+        }
+        if (costDriversChanging && !(await canEditActivityCostDrivers(actorRef, curRef))) throw new WorkspaceAuthorizationError("Changing cost drivers requires activity edit rights in one of the implementing departments.");
         const assignWs = requestedWorkspaces ? requestedWorkspaces.map((w) => w.departmentId) : curWs;
         const curAssignees = new Set(cur.assignedUsers.map((u) => u.id));
         for (const uid of Array.from(new Set(assignedUserIds ?? [])).filter((u) => !curAssignees.has(u))) {
@@ -588,8 +627,8 @@ export async function PATCH(
       // same Project can never land on the same position.
       const appendSequence = projectChanged && targetProjectIsRequestOrigin ? await getAppendSequenceLocked(tx, data.projectId!) : undefined;
       const actor = await auditActorFor(session.user.id);
-      // Workspace changes first (validated against the CURRENT Project — or
-      // the destination Project's — Workspaces under its row lock).
+      // Workspace changes first (independent of the Project's Workspaces;
+      // the Project is locked only for a consistent lock order).
       if (requestedWorkspaces) {
         // Lock order everywhere: Project row(s) (id order) → Activity row.
         // Then re-read the CURRENT associations and authorize against them —
@@ -599,9 +638,9 @@ export async function PATCH(
         const { diff } = await diffActivityWorkspaces(tx, id, requestedWorkspaces);
         const lockedWorkspaceIds = (await tx.activityImplementationWorkspace.findMany({ where: { activityId: id }, select: { departmentId: true } })).map((w) => w.departmentId);
         const lockedRef = { id, departmentId: existing.departmentId, workspaceIds: lockedWorkspaceIds };
-        for (const a of diff.added) if (!(await canAddActivityWorkspace(actorRef, lockedRef, a.departmentId))) throw new WorkspaceAuthorizationError("Adding an implementing department requires activity edit rights and activity creation rights in the added department.");
-        for (const r of diff.removed) if (!(await canRemoveActivityWorkspace(actorRef, lockedRef, r))) throw new WorkspaceAuthorizationError("Removing an implementing department requires activity edit rights in that department.");
-        for (const c of diff.subDepartmentChanged) if (!(await canEditActivityWorkspaceSubDepartment(actorRef, lockedRef, c.departmentId))) throw new WorkspaceAuthorizationError("Changing an implementation sub-department requires activity edit rights in that department.");
+        for (const a of diff.added) if (!(await canAddActivityWorkspace(actorRef, lockedRef, a.departmentId))) throw new WorkspaceAuthorizationError("Changing the implementing departments requires activity edit rights in the department the activity belongs to.");
+        for (const r of diff.removed) if (!(await canRemoveActivityWorkspace(actorRef, lockedRef, r))) throw new WorkspaceAuthorizationError("Changing the implementing departments requires activity edit rights in the department the activity belongs to.");
+        for (const c of diff.subDepartmentChanged) if (!(await canEditActivityWorkspaceSubDepartment(actorRef, lockedRef, c.departmentId))) throw new WorkspaceAuthorizationError("Changing an implementation sub-department requires activity edit rights in the department the activity belongs to.");
         await setActivityWorkspaces(tx, { id, title: data.title ?? (await tx.projectActivity.findUniqueOrThrow({ where: { id }, select: { title: true } })).title, projectId: projectChanged ? (data.projectId ?? null) : existing.projectId }, requestedWorkspaces, actor);
       }
       let linkedBusiness: { departmentId: string | null; subDepartmentId: string | null } | null = null;
@@ -718,6 +757,7 @@ export async function PATCH(
     const { estimatedCost, actualCost } = computeActivityFinancials(activity);
     return NextResponse.json({ ...activity, estimatedCost: estimatedCost.toString(), actualCost: actualCost.toString(), statusLabel: statusDisplay.label, statusColor: statusDisplay.color, projectRollups });
   } catch (error: any) {
+    if (error instanceof DestinationDepartmentAuthorizationError) return NextResponse.json({ error: error.message, code: "forbidden_department", field: "projectId" }, { status: 403 });
     if (error instanceof WorkspaceAuthorizationError) return NextResponse.json({ error: error.message, code: "forbidden_workspace" }, { status: 403 });
     if (error instanceof WorkspaceRuleError) {
       return NextResponse.json({ error: error.message, code: error.code, field: "implementationWorkspaces", details: error.details }, { status: 400 });

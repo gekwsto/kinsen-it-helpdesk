@@ -25,7 +25,11 @@ import { chromium, type Page } from "playwright";
 import { prisma } from "@/lib/prisma";
 import { Role, AuthProvider, DepartmentRole, MembershipSource } from "@prisma/client";
 import { createDepartment } from "@/lib/services/department-service";
-import { calculateWorkingDays } from "@/lib/date-only";
+import { calculateWorkingDays, type WorkingCalendar } from "@/lib/date-only";
+import { loadWorkingCalendar } from "@/lib/services/working-calendar-service";
+// The Working Days Calendar the server uses (active holidays of the default
+// calendar) — loaded once in main(), so expectations equal what the app persists.
+let CAL!: WorkingCalendar;
 
 let fixtureSession: { user: { id: string; role: Role; customRoleId: string | null } } | null = null;
 mock.module("@/lib/auth", { namedExports: { auth: async () => fixtureSession, handlers: {}, signIn: async () => {}, signOut: async () => {} } });
@@ -59,6 +63,7 @@ async function login(page: Page) {
 }
 
 async function main() {
+  CAL = await loadWorkingCalendar();
   await prisma.$connect().catch((err) => {
     console.log("No reachable DATABASE_URL — skipping.");
     console.log(String(err instanceof Error ? err.message : err));
@@ -219,7 +224,7 @@ async function main() {
     check("1. The Expected Total Initial Days field is a real <input> element (not a <p> aside)", (await readonlyInput.count()) === 1);
     // Current contract (approved Expected Days override): a CALCULATED
     // preview field that accepts an explicit manual override.
-    check("1. ...and it is the calculated-with-override field (helper explains the calculation + override)", (await page.getByText("Working days (Mon–Fri), calculated from Expected Start/Finish Date. Enter a value to override.").count()) > 0);
+    check("1. ...and it is the calculated-with-override field (helper explains the calculation + override)", (await page.getByText("Working days (Mon–Fri, both dates included, holidays excluded), calculated from Expected Start/Finish Date. Enter a value to override.").count()) > 0);
     check("1. ...and it is NOT disabled (full visual weight, not greyed out)", !(await readonlyInput.evaluate((el) => (el as HTMLInputElement).disabled)));
     const opacityBefore = await readonlyInput.evaluate((el) => getComputedStyle(el).opacity);
     check("1. ...its opacity is the SAME as a normal (non-disabled) input (1), not faded", opacityBefore === "1");
@@ -228,7 +233,7 @@ async function main() {
     await page.fill("#expected-finish", "2026-05-06");
     await page.waitForTimeout(150);
     const previewValue = await readonlyInput.inputValue();
-    const expectedPreview = String(calculateWorkingDays("2026-05-01", "2026-05-06"));
+    const expectedPreview = String(calculateWorkingDays("2026-05-01", "2026-05-06", CAL));
     check(`1. Once both dates are set, the preview shows the real calculated working-day value (${expectedPreview})`, previewValue === expectedPreview, previewValue);
 
     // 3. Typing a value is an explicit manual override — the calculated
@@ -310,16 +315,16 @@ async function main() {
     // Current contract (approved Expected Days override): automatic values
     // follow the Expected dates; an explicit override is never overwritten
     // by later date edits.
-    check("12. ...and it is the calculated-with-override field there too", (await page.getByText("Working days (Mon–Fri), calculated from Expected Start/Finish Date. Enter a value to override.").count()) > 0);
+    check("12. ...and it is the calculated-with-override field there too", (await page.getByText("Working days (Mon–Fri, both dates included, holidays excluded), calculated from Expected Start/Finish Date. Enter a value to override.").count()) > 0);
     const persisted = await prisma.project.findUniqueOrThrow({ where: { id: project.id }, select: { expectedTotalInitialDays: true, expectedTotalInitialDaysOverridden: true } });
     const baselineOnEditPage = await editReadonlyInput.inputValue();
-    check(`12. ...and shows the REAL persisted value (${persisted.expectedTotalInitialDays} working days from the Setup dates)`, !persisted.expectedTotalInitialDaysOverridden && baselineOnEditPage === String(persisted.expectedTotalInitialDays) && persisted.expectedTotalInitialDays === calculateWorkingDays("2026-03-01", "2026-03-11"), `${baselineOnEditPage} vs ${persisted.expectedTotalInitialDays}`);
+    check(`12. ...and shows the REAL persisted value (${persisted.expectedTotalInitialDays} working days from the Setup dates)`, !persisted.expectedTotalInitialDaysOverridden && baselineOnEditPage === String(persisted.expectedTotalInitialDays) && persisted.expectedTotalInitialDays === calculateWorkingDays("2026-03-01", "2026-03-11", CAL), `${baselineOnEditPage} vs ${persisted.expectedTotalInitialDays}`);
 
     // 13a: automatic mode follows edited Expected dates.
     await page.fill("#expectedStartDate", "2026-01-01");
     await page.fill("#expectedFinishDate", "2026-01-20");
     await page.waitForTimeout(150);
-    check("13. In automatic mode, editing Expected Start/Finish recalculates the value from the new dates", (await editReadonlyInput.inputValue()) === String(calculateWorkingDays("2026-01-01", "2026-01-20")));
+    check("13. In automatic mode, editing Expected Start/Finish recalculates the value from the new dates", (await editReadonlyInput.inputValue()) === String(calculateWorkingDays("2026-01-01", "2026-01-20", CAL)));
     // 13b: an explicit override survives later date edits.
     await editReadonlyInput.fill("7");
     await page.fill("#expectedFinishDate", "2026-01-30");

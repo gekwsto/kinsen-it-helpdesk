@@ -110,7 +110,7 @@ async function main() {
     const aManual = r.body;
     check("Manual-Project Activity with Expected dates + BOTH flags → 201", r.status === 201, JSON.stringify(r.body).slice(0, 200));
     let row = await prisma.projectActivity.findUniqueOrThrow({ where: { id: aManual.id } });
-    check("…Expected dates persisted (UTC calendar dates) and Expected Days = 4 working days (Mon 22 → Fri 26, end-exclusive)", row.expectedStartDate?.toISOString() === "2026-06-22T00:00:00.000Z" && row.expectedFinishDate?.toISOString() === "2026-06-26T00:00:00.000Z" && row.expectedDays === 4, `${row.expectedStartDate?.toISOString()} ${row.expectedDays}`);
+    check("…Expected dates persisted (UTC calendar dates) and Expected Days = 5 working days (Mon 22 → Fri 26, both days included)", row.expectedStartDate?.toISOString() === "2026-06-22T00:00:00.000Z" && row.expectedFinishDate?.toISOString() === "2026-06-26T00:00:00.000Z" && row.expectedDays === 5, `${row.expectedStartDate?.toISOString()} ${row.expectedDays}`);
     check("…both flags true (both may be set together)", row.isExtraRequirement && row.isDayToDayTask);
     r = await call(activitiesRoute.POST(req({ ...base, title: `${T} Standalone plain` })));
     const aPlain = r.body;
@@ -134,7 +134,7 @@ async function main() {
     console.log("\n=== E. Edit ===\n");
     r = await call(activityRoute.PATCH(req({ expectedFinishDate: "2026-07-03" }, "PATCH"), ctx(aManual.id)));
     row = await prisma.projectActivity.findUniqueOrThrow({ where: { id: aManual.id } });
-    check("Non-request-origin: changing Expected Finish recalculates Expected Days (22 Jun → 3 Jul = 9)", r.status === 200 && row.expectedDays === 9, `${r.status} ${row.expectedDays}`);
+    check("Non-request-origin: changing Expected Finish recalculates Expected Days (Mon 22 Jun → Fri 3 Jul = 10, both days included)", r.status === 200 && row.expectedDays === 10, `${r.status} ${row.expectedDays}`);
     r = await call(activityRoute.PATCH(req({ isExtraRequirement: false }, "PATCH"), ctx(aManual.id)));
     row = await prisma.projectActivity.findUniqueOrThrow({ where: { id: aManual.id } });
     check("Toggling one flag leaves the other untouched", r.status === 200 && !row.isExtraRequirement && row.isDayToDayTask);
@@ -166,21 +166,26 @@ async function main() {
     as(editor);
     r = await call(activityRoute.PATCH(req({ isExtraRequirement: true, expectedStartDate: "2026-08-03", expectedFinishDate: "2026-08-07" }, "PATCH"), ctx(aPlain.id)));
     row = await prisma.projectActivity.findUniqueOrThrow({ where: { id: aPlain.id } });
-    check("User with activity.edit can set flags and Expected dates (Expected Days 4)", r.status === 200 && row.isExtraRequirement && row.expectedDays === 4, `${r.status} ${JSON.stringify(r.body).slice(0, 150)}`);
+    check("User with activity.edit can set flags and Expected dates (Mon 3 → Fri 7 Aug: Expected Days 5)", r.status === 200 && row.isExtraRequirement && row.expectedDays === 5, `${r.status} ${JSON.stringify(r.body).slice(0, 150)}`);
     as(admin, Role.ADMIN);
     r = await call(activityRoute.GET(req(undefined, "GET"), ctx(aPlain.id)));
     check("GET /api/activities/[id] returns both flags and Expected dates", r.status === 200 && r.body.isExtraRequirement === true && r.body.isDayToDayTask === false && !!r.body.expectedStartDate);
 
     // ═══ D. Actual Days ═══
     console.log("\n=== D. Actual Days ===\n");
-    const { actualDaysFromCompletion } = await import("@/lib/date-only");
+    const { actualDaysFromCompletion, isWorkingDay } = await import("@/lib/date-only");
+    const { loadWorkingCalendar, listActiveHolidayDates } = await import("@/lib/services/working-calendar-service");
+    const CAL = await loadWorkingCalendar();
+    const HOLIDAYS = new Set(await listActiveHolidayDates());
     const DAY = 86400000;
     const utcMidnight = (x: Date) => new Date(Date.UTC(x.getUTCFullYear(), x.getUTCMonth(), x.getUTCDate()));
     const today = utcMidnight(new Date());
     const ymd = (x: Date) => x.toISOString().slice(0, 10);
     const daysAgo = (n: number) => new Date(today.getTime() - n * DAY);
-    // Independent reference: weekdays in [start, finish) by UTC calendar date.
-    const weekdays = (start: Date, finish: Date) => { let n = 0; for (let t = utcMidnight(start).getTime(); t < utcMidnight(finish).getTime(); t += DAY) { const w = new Date(t).getUTCDay(); if (w !== 0 && w !== 6) n++; } return n; };
+    // Independent reference (a per-day loop, unlike lib/date-only.ts): working
+    // days in [start, finish], both included, by UTC calendar date, minus the
+    // Working Days Calendar's active holidays.
+    const weekdays = (start: Date, finish: Date) => { let n = 0; for (let t = utcMidnight(start).getTime(); t <= utcMidnight(finish).getTime(); t += DAY) { const w = new Date(t).getUTCDay(); if (w !== 0 && w !== 6 && !HOLIDAYS.has(new Date(t).toISOString().slice(0, 10))) n++; } return n; };
     const complete = (id: string) => call(activityRoute.PATCH(req({ status: "COMPLETED" }, "PATCH"), ctx(id)));
     const reopen = (id: string) => call(activityRoute.PATCH(req({ status: "IN_PROGRESS" }, "PATCH"), ctx(id)));
     const mk = async (title: string, extra: Record<string, unknown>) => (await call(activitiesRoute.POST(req({ ...base, title: `${T} ${title}`, ...extra })))).body;
@@ -190,7 +195,7 @@ async function main() {
     r = await complete(d1.id);
     let x = await prisma.projectActivity.findUniqueOrThrow({ where: { id: d1.id } });
     check("Manual: Actual Days counts from Actual Start (14 calendar days ago), NOT Expected Start (60 days ago)", r.status === 200 && x.actualDays === weekdays(daysAgo(14), x.completedAt!) && x.actualDays !== weekdays(daysAgo(60), x.completedAt!), `actualDays=${x.actualDays} fromStart=${weekdays(daysAgo(14), x.completedAt!)} fromExpected=${weekdays(daysAgo(60), x.completedAt!)}`);
-    check("…and equals the shared working-day function (start-inclusive, finish-exclusive)", x.actualDays === actualDaysFromCompletion(x.startDate!, x.completedAt!));
+    check("…and equals the shared working-day function (both days included, calendar holidays excluded)", x.actualDays === actualDaysFromCompletion(x.startDate!, x.completedAt!, CAL));
     // 2. Missing Actual Start → null (Expected Start never substitutes).
     const d2 = await mk("D2 manual no actual start", { projectId: manualProject.id, expectedStartDate: ymd(daysAgo(20)), expectedFinishDate: ymd(daysAgo(5)) });
     r = await complete(d2.id);
@@ -202,13 +207,15 @@ async function main() {
     // 3. Same-day completion.
     const d3 = await mk("D3 same day", { startDate: ymd(today), expectedStartDate: ymd(daysAgo(10)) });
     await complete(d3.id);
-    check("Same-day completion → 0 (finish-exclusive)", (await prisma.projectActivity.findUniqueOrThrow({ where: { id: d3.id } })).actualDays === 0);
+    // Inclusive rule: a same-day completion is 1 on a working day, 0 on a weekend day / holiday.
+    const d3Days = (await prisma.projectActivity.findUniqueOrThrow({ where: { id: d3.id } })).actualDays;
+    check(`Same-day completion → ${weekdays(today, today)} (both days included: 1 on a working day, 0 on a weekend/holiday)`, d3Days === weekdays(today, today) && d3Days === (isWorkingDay(today, CAL) ? 1 : 0), String(d3Days));
     // 4. Weekends: start on the most recent Saturday at least 7 days ago.
     let sat = daysAgo(7); while (sat.getUTCDay() !== 6) sat = new Date(sat.getTime() - DAY);
     const d4 = await mk("D4 weekend start", { startDate: ymd(sat) });
     await complete(d4.id);
     x = await prisma.projectActivity.findUniqueOrThrow({ where: { id: d4.id } });
-    const calendarDays = Math.round((utcMidnight(x.completedAt!).getTime() - sat.getTime()) / DAY);
+    const calendarDays = Math.round((utcMidnight(x.completedAt!).getTime() - sat.getTime()) / DAY) + 1; // both days included
     check(`Weekend days excluded (start Saturday ${ymd(sat)}: ${calendarDays} calendar days → ${x.actualDays} working days)`, x.actualDays === weekdays(sat, x.completedAt!) && x.actualDays! < calendarDays);
     // 5. Reopen → null; recompletion recomputes from (possibly changed) Actual Start, never Expected Start.
     r = await reopen(d1.id);
@@ -271,7 +278,7 @@ async function main() {
       sheet.eachRow((rw, n) => { if (n > 1 && rw.getCell(1).value !== "TOTAL") rows.push(Object.fromEntries(headers.map((h, i) => [h, rw.getCell(i + 1).value]))); });
       if (p.id === manualProject.id) {
         const m = rows.find((x) => x.Title === `${T} Manual with expected`);
-        check("Manual-Project export: each column exactly once; Expected dates/days and flags (No / Yes) for a non-request-origin Activity", res.status === 200 && once && col("Extra Requirement") > 0 && m?.["Extra Requirement"] === "No" && m?.["Day-to-Day Task"] === "Yes" && m?.["Expected Days"] === 4 && m?.["Expected Start"] instanceof Date, JSON.stringify({ headers, m }));
+        check("Manual-Project export: each column exactly once; Expected dates/days and flags (No / Yes) for a non-request-origin Activity", res.status === 200 && once && col("Extra Requirement") > 0 && m?.["Extra Requirement"] === "No" && m?.["Day-to-Day Task"] === "Yes" && m?.["Expected Days"] === 5 && m?.["Expected Start"] instanceof Date, JSON.stringify({ headers, m }));
       } else {
         const m = rows.find((x) => x.Title === `${T} RO full renamed`);
         check("Request-origin export: flags Yes / Yes and Expected Days 9", res.status === 200 && once && m?.["Extra Requirement"] === "Yes" && m?.["Day-to-Day Task"] === "Yes" && m?.["Expected Days"] === 9, JSON.stringify(m));

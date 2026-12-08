@@ -83,7 +83,7 @@ export function ProjectDurationField({ id, label, calculatedValue, manualText, o
           ? "Enter a whole number of days (0 or more)."
           : isManual
           ? `Manually set (working days) — calculated value: ${calculatedValue !== null ? `${calculatedValue} day${calculatedValue === 1 ? "" : "s"}` : "not available"}.`
-          : `Working days (Mon–Fri), calculated from ${sourceLabel}. Enter a value to override.`}
+          : `Working days (Mon–Fri, both dates included, holidays excluded), calculated from ${sourceLabel}. Enter a value to override.`}
       </p>
     </div>
   );

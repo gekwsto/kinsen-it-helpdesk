@@ -77,6 +77,7 @@ import os from "os";
 import path from "path";
 import { readProjectListRows, type SourceRow } from "./read-source-rows";
 import { loadManifest } from "./manifest";
+import { queryActiveHolidayDates } from "@/lib/working-calendar-query";
 import { buildIndexes, mapProjectListRow, label, norm, type Resolution } from "./project-list-mapping";
 
 const DEFAULT_MANIFEST_JSON = path.join(__dirname, "manifests", "project-list-2026-11-23.json");
@@ -132,6 +133,8 @@ async function main() {
         ProjectStatusDefinition: ["id", "key", "label", "canonicalStatus", "isActive"],
         Project: ["id", "title", "projectRequestId"],
         ProjectRequest: ["id", "title", "externalSourceId", "source", "status", "historicalImportFingerprint"],
+        WorkingCalendar: ["id", "isDefault"],
+        WorkingCalendarHoliday: ["calendarId", "date", "isActive"],
       };
       const IMPORT_READINESS: Record<string, string[]> = {
         Project: ["statusDefinitionId", "expectedTotalInitialDays", "expectedTotalInitialDaysOverridden", "actualTotalDays", "actualTotalDaysOverridden", "parentId", "ownerId", "departmentId"],
@@ -184,6 +187,7 @@ async function main() {
         tx.projectStatusDefinition.findMany({ select: { id: true, key: true, label: true, canonicalStatus: true, isActive: true } }),
         tx.project.findMany({ select: { id: true, title: true, projectRequestId: true } }),
         tx.projectRequest.findMany({ select: { id: true, title: true, externalSourceId: true, source: true, status: true, historicalImportFingerprint: true, project: { select: { id: true } } } }),
+        queryActiveHolidayDates(tx),
       ]);
     },
     { timeout: 120000, maxWait: 30000 }
@@ -193,9 +197,9 @@ async function main() {
     await prisma.$disconnect();
     return;
   }
-  const [users, departments, statusDefs, projects, requests] = loaded;
+  const [users, departments, statusDefs, projects, requests, holidays] = loaded;
   // The ONE shared mapping (project-list-mapping.ts) — identical to what the importer executes.
-  const ix = buildIndexes({ users, departments, statusDefs, projects, requests });
+  const ix = buildIndexes({ users, departments, statusDefs, projects, requests, holidays });
   const results = rows.map((row: SourceRow) => mapProjectListRow(row, ix, manifest));
 
   const count = (k: "currentBranch" | "afterProposedChanges") =>

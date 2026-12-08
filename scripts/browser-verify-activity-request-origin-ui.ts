@@ -21,6 +21,7 @@ import { prisma } from "@/lib/prisma";
 import { Role, AuthProvider, DepartmentRole, MembershipSource } from "@prisma/client";
 import { createDepartment } from "@/lib/services/department-service";
 import { calculateWorkingDays } from "@/lib/date-only";
+import { loadWorkingCalendar } from "@/lib/services/working-calendar-service";
 
 let fixtureSession: { user: { id: string; role: Role; customRoleId: string | null } } | null = null;
 mock.module("@/lib/auth", { namedExports: { auth: async () => fixtureSession, handlers: {}, signIn: async () => {}, signOut: async () => {} } });
@@ -214,10 +215,9 @@ async function main() {
     await page.fill("#expected-start", "2026-06-02");
     await page.fill("#expected-finish", "2026-06-09");
     const expectedDaysValue = await page.locator("#expected-days").inputValue();
-    // Canonical working days (lib/date-only.ts): Tue 06-02 -> Tue 06-09 = 5
-    // (the old expectation, 7, was the calendar-day count from before the
-    // working-days rule).
-    const canonicalPreviewDays = calculateWorkingDays("2026-06-02", "2026-06-09");
+    // Canonical working days (lib/date-only.ts, both days included, Working
+    // Days Calendar holidays excluded): Tue 06-02 -> Tue 06-09 = 6.
+    const canonicalPreviewDays = calculateWorkingDays("2026-06-02", "2026-06-09", await loadWorkingCalendar());
     check(`Expected Days preview shows the canonical working-day value (${canonicalPreviewDays} days)`, expectedDaysValue === `${canonicalPreviewDays}`, expectedDaysValue);
 
     await page.locator("#task-sub-type").click();
@@ -228,8 +228,10 @@ async function main() {
     // Multi-Workspace: "Implemented by" is required and starts empty — pick one implementing Department.
     await page.locator('[data-testid="activity-implemented-by-multiselect"][data-hydrated="true"]').waitFor({ timeout: 30000 });
     await page.locator("#activity-implemented-by").click();
+    // The fixture Department — Activity Gantt / Resource Planning filter by the
+    // Activity's OWN implementation assignment, checked below under this Department.
     await page.getByTestId("workspace-option").first().waitFor({ timeout: 30000 });
-    await page.getByTestId("workspace-option").first().click();
+    await page.getByTestId("workspace-option").filter({ hasText: `${TAG}-dept` }).first().click();
     await page.keyboard.press("Escape");
     await page.locator("#owner").click();
     await page.getByRole("option", { name: "System Administrator" }).first().click();

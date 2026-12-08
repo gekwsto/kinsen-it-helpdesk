@@ -275,10 +275,10 @@ async function main() {
     check("...with code invalid_expected_dates", (await finishBeforeStartRes.json()).code === "invalid_expected_dates");
 
     const sameDayRes = await activitiesPOST(jsonReq({ ...validRequestOriginPayload(), title: `${TAG} SameDay`, expectedStartDate: "2026-05-05", expectedFinishDate: "2026-05-05" }));
-    check("9. Same-day Expected Start/Finish -> accepted, expectedDays = 0", sameDayRes.status === 201);
+    check("9. Same-day Expected Start/Finish -> accepted (Tue 2026-05-05, a working day: expectedDays = 1)", sameDayRes.status === 201);
     const sameDayActivity = await sameDayRes.json();
     activityIds.push(sameDayActivity.id);
-    check("9. ...expectedDays === 0", sameDayActivity.expectedDays === 0);
+    check("9. ...expectedDays === 1 (both days included)", sameDayActivity.expectedDays === 1);
 
     const twelveDaysRes = await activitiesPOST(jsonReq(validRequestOriginPayload()));
     check("10. 05 May -> 17 May -> 201", twelveDaysRes.status === 201);
@@ -313,15 +313,15 @@ async function main() {
     const afterMoreDates = await (await activitiesPATCH(jsonReq({ expectedStartDate: "2026-05-11", expectedFinishDate: "2026-05-25" }, "PATCH"), { params: Promise.resolve({ id: forgedDaysActivity.id }) })).json();
     check("11c. ...and survives a later move of both Expected dates (still 7)", afterMoreDates.expectedDays === 7);
     const resetRes = await (await activitiesPATCH(jsonReq({ expectedDaysOverride: null }, "PATCH"), { params: Promise.resolve({ id: forgedDaysActivity.id }) })).json();
-    check("11c. An explicit reset (expectedDaysOverride: null) recalculates once from the current dates (Mon 05-11 -> Mon 05-25 = 10)", resetRes.expectedDays === 10);
+    check("11c. An explicit reset (expectedDaysOverride: null) recalculates once from the current dates (Mon 05-11 -> Mon 05-25 = 11, both days included)", resetRes.expectedDays === 11);
     const badOverride = await activitiesPATCH(jsonReq({ expectedDaysOverride: -3 }, "PATCH"), { params: Promise.resolve({ id: forgedDaysActivity.id }) });
-    check("11c. A negative override is rejected by validation (422), value unchanged", badOverride.status === 422 && (await prisma.projectActivity.findUniqueOrThrow({ where: { id: forgedDaysActivity.id } })).expectedDays === 10);
+    check("11c. A negative override is rejected by validation (422), value unchanged", badOverride.status === 422 && (await prisma.projectActivity.findUniqueOrThrow({ where: { id: forgedDaysActivity.id } })).expectedDays === 11);
 
     // 12: DST/timezone safety — reuses the exact same workingDaysBetween
     // helper already proven DST-safe for Project.expectedTotalInitialDays
     // (UTC-midnight normalization, not local time) — verified structurally.
-    const { workingDaysBetween } = await import("@/lib/date-only");
-    check("12. Date math uses the shared UTC-date-only working-day helper (DST-safe by construction): Sun 2026-03-01 -> Mon 2026-03-09 = 5", workingDaysBetween(new Date("2026-03-01"), new Date("2026-03-09")) === 5);
+    const { workingDaysBetween, NO_HOLIDAYS } = await import("@/lib/date-only");
+    check("12. Date math uses the shared UTC-date-only working-day helper (DST-safe by construction): Sun 2026-03-01 -> Mon 2026-03-09 = 6 (both days included)", workingDaysBetween(new Date("2026-03-01"), new Date("2026-03-09"), NO_HOLIDAYS) === 6);
 
     // ══════════════════════ 13-20. Actual Days / completion transition ══════════════════════
     console.log("\n=== 13-20. Actual Days: computed ONLY at the real COMPLETED transition, from Expected Start ===\n");
@@ -507,7 +507,7 @@ async function main() {
     // Manual (non-request-origin) Activities: automatic by default; Expected
     // Days is now manually editable for EVERY Activity origin.
     const manualDated = await (await activitiesPATCH(jsonReq({ expectedStartDate: "2026-05-05", expectedFinishDate: "2026-05-12" }, "PATCH"), { params: Promise.resolve({ id: legacyManual.id }) })).json();
-    check("55. Manual-project Activity: Expected dates still derive Expected Days (Tue 05-05 -> Tue 05-12 = 5)", manualDated.expectedDays === 5);
+    check("55. Manual-project Activity: Expected dates still derive Expected Days (Tue 05-05 -> Tue 05-12 = 6, both days included)", manualDated.expectedDays === 6);
     const manualOverride = await activitiesPATCH(jsonReq({ expectedDaysOverride: 3 }, "PATCH"), { params: Promise.resolve({ id: legacyManual.id }) });
     const manualOverrideBody = await manualOverride.json();
     check("55. ...and Expected Days IS manually editable there too (200, 3, marked manual)", manualOverride.status === 200 && manualOverrideBody.expectedDays === 3 && manualOverrideBody.expectedDaysOverridden === true);

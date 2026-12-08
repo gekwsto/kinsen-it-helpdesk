@@ -1,4 +1,5 @@
 import { auth } from "@/lib/auth";
+import { listActiveDepartmentPickerOptions } from "@/lib/services/department-service";
 import { projectViewByDepartment } from "@/lib/services/workspace-authorization-service";
 import { redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
@@ -55,9 +56,6 @@ export default async function NewActivityPage({
 
   const activeWorkspace = await getModuleWorkspace(session.user.id, session.user.role, "activity.create");
 
-  // "Implemented by" options — the departments where the user may create
-  // Activities (canCreateActivityInWorkspaces), with Company names for
-  // disambiguation — same pattern as New Project's project.create list.
   const creatableDepartments = await getCreatableDepartmentOptions(session.user.id, session.user.role, "activity.create");
   // "Department Belongs to" options — every ACTIVE Department across all
   // Companies, the SAME source as the Project forms
@@ -65,6 +63,10 @@ export default async function NewActivityPage({
   // "Name · Company"). Listing grants nothing: POST /api/activities still
   // authorizes the chosen department (resolveDepartmentForCreate).
   const belongsToOptions: { id: string; name: string }[] = await listProjectRequestDestinationDepartments();
+  // "Implemented by" — every ACTIVE Department of every Company, independent
+  // of the user's memberships and of a parent Project's own Workspaces
+  // (implementation needs no permission in the implementing Department).
+  const implementationOptions = await listActiveDepartmentPickerOptions();
 
   // Preselection mirrors New Project (app/(main)/projects/new/page.tsx): the
   // validated Project's own department when arriving from a Project (an
@@ -115,7 +117,7 @@ export default async function NewActivityPage({
       preselectedProjectId={preselectedProject?.id ?? null}
       belongsToOptions={belongsToOptions}
       defaultDepartmentId={defaultDepartmentId}
-      implementationOptions={creatableDepartments}
+      implementationOptions={implementationOptions}
       editableDepartmentIds={editableDepartmentIds}
       projectCreateDepartmentIds={projectCreateDepartmentIds}
       projectEditDepartmentIds={projectEditDepartmentIds}

@@ -1,4 +1,5 @@
 import { resolveProjectStatusWrite } from "@/lib/services/project-status-service";
+import { loadWorkingCalendar } from "@/lib/services/working-calendar-service";
 import { NextRequest, NextResponse } from "next/server";
 import { canCreateProjectInDepartment } from "@/lib/services/workspace-authorization-service";
 import { initializeProjectWorkspaces, auditActorFor, WorkspaceRuleError } from "@/lib/services/workspace-assignment-service";
@@ -286,6 +287,7 @@ export async function POST(req: NextRequest) {
     // Actual Total Days — the ONE canonical resolver (lib/project-duration.ts),
     // from the SAME Start/End values persisted below.
     const actualDuration = resolveProjectDuration({
+      calendar: await loadWorkingCalendar(),
       start: facilitiesWrite ? facilitiesWrite.startDate : startDate,
       finish: facilitiesWrite ? facilitiesWrite.endDate : endDate,
       override: actualTotalDaysOverride ?? undefined,

@@ -12,7 +12,7 @@
     "db:migrate": "prisma migrate dev",
     "db:seed": "tsx prisma/seed.ts",
     "db:studio": "prisma studio",
-    "ops:build": "esbuild scripts/working-days-backfill/cli.ts --bundle --platform=node --target=node22 --format=cjs --tsconfig=tsconfig.json --external:@prisma/client --external:.prisma/client --outfile=dist/ops/working-days-backfill.cjs"
+    "ops:build": "esbuild scripts/working-days-backfill/cli.ts --bundle --platform=node --target=node22 --format=cjs --tsconfig=tsconfig.json --external:@prisma/client --external:.prisma/client --outfile=dist/ops/working-days-backfill.cjs && esbuild scripts/working-days-v2-backfill/cli.ts --bundle --platform=node --target=node22 --format=cjs --tsconfig=tsconfig.json --external:@prisma/client --external:.prisma/client --outfile=dist/ops/working-days-v2-backfill.cjs"
   },
   "dependencies": {
     "@auth/prisma-adapter": "^2.7.4",

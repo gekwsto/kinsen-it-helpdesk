@@ -12,22 +12,25 @@
  * DepartmentMembership in D whose role grants the permission.
  *
  * Projects                                  Activities (independent)
- *  create        project.create@B            create        activity.create@every selected W
- *                (W: any active Department)
+ *  create        project.create@B            create        activity.create@B (the Activity's own
+ *                (W: any active Department)                  Department; W: any active Department)
  *  view          project.view@B or @any W    view          activity.view@B or @any of ITS W
  *                + audience / request-owner
  *  shared fields project.edit@B              edit/complete activity.edit@B or @any of its W
  *  financial     project.edit@B              cost drivers  activity.edit@any of its W
  *  change B      project.edit@B + create@B'  add W X       edit + activity.create@X
- *  add W X       project.edit@B              remove W X    activity.edit@X
- *  remove W X    project.edit@B              impl. sub X   activity.edit@X
+ *  add W X       project.edit@B              add/remove W  activity.edit@B (owning Department)
+ *  remove W X    project.edit@B              impl. sub X   activity.edit@B
  *  impl. sub X   project.edit@B              assign user   activity.edit@W' where user is assignable@W'
  *
- * Project "Implemented by" is managed with the Project's own management
- * permission (project.edit@B), any active Department in any Company: it
- * grants nothing inside X (no project.create, no project.edit, no view
- * there). Inactive Departments can't be newly added and Workspaces still used
- * by Activities can't be removed (workspace-assignment-service, unchanged).
+ * "Implemented by" — Project AND Activity — is managed with the record's own
+ * management permission in its OWNING Department (project.edit@B /
+ * activity.edit@B), any active Department in any Company: it grants the
+ * acting user nothing inside X (no create, no edit, no view there).
+ * Activity and Project implementation assignments are INDEPENDENT: an
+ * Activity may be implemented by Departments its Project is not, and
+ * changing either never modifies the other. Inactive Departments can't be
+ * newly added (workspace-assignment-service).
  *  delete        project.delete@B            delete        activity.delete@B
  *
  * `perm@D` never includes a plain global action grant for these keys: a
@@ -57,7 +60,7 @@ export interface Actor {
 
 type Db = Prisma.TransactionClient | typeof prisma;
 
-export const permAt = (a: Actor, departmentId: string | null, key: string) => hasEffectiveEntityPermission(a.userId, a.role, a.customRoleId ?? null, departmentId, key);
+export const permAt = (a: Actor, departmentId: string | null, key: string, db?: Db) => hasEffectiveEntityPermission(a.userId, a.role, a.customRoleId ?? null, departmentId, key, db);
 
 /**
  * perm@B for a PROJECT's own "Department Belongs to": identical to permAt when
@@ -146,15 +149,17 @@ export const canEditActivityCostDrivers = (a: Actor, x: ActivityRef) => permAtAn
 export const canDeleteActivity = (a: Actor, x: ActivityRef) => permAt(a, x.departmentId, "activity.delete");
 export const canManageActivityDependencies = (a: Actor, x: ActivityRef) => permAtAny(a, [x.departmentId, ...x.workspaceIds], "activity.dependency.manage");
 
-export async function canCreateActivityInWorkspaces(a: Actor, workspaceIds: string[]): Promise<{ ok: true } | { ok: false; departmentId: string }> {
-  for (const d of new Set(workspaceIds)) if (!(await permAt(a, d, "activity.create"))) return { ok: false, departmentId: d };
-  return { ok: true };
-}
-export async function canAddActivityWorkspace(a: Actor, x: ActivityRef, departmentId: string): Promise<boolean> {
-  return (await canEditActivity(a, x)) && (await permAt(a, departmentId, "activity.create"));
-}
-export const canRemoveActivityWorkspace = (a: Actor, _x: ActivityRef, departmentId: string) => permAt(a, departmentId, "activity.edit");
-export const canEditActivityWorkspaceSubDepartment = (a: Actor, _x: ActivityRef, departmentId: string) => permAt(a, departmentId, "activity.edit");
+/**
+ * Creating an Activity: activity.create in the Department the Activity
+ * BELONGS TO (a Project Activity: its Project's) — permAt, so global scope /
+ * ADMIN / DIRECTOR rules apply. "Implemented by" may be any active
+ * Department of any Company; no permission is needed there.
+ */
+export const canCreateActivityInDepartment = (a: Actor, departmentId: string | null, db?: Db) => permAt(a, departmentId, "activity.create", db);
+/** Changing an Activity's "Implemented by" (add / remove / implementation sub-department): activity.edit in its OWNING Department only. */
+export const canAddActivityWorkspace = (a: Actor, x: ActivityRef, _departmentId: string) => permAt(a, x.departmentId, "activity.edit");
+export const canRemoveActivityWorkspace = (a: Actor, x: ActivityRef, _departmentId: string) => permAt(a, x.departmentId, "activity.edit");
+export const canEditActivityWorkspaceSubDepartment = (a: Actor, x: ActivityRef, _departmentId: string) => permAt(a, x.departmentId, "activity.edit");
 
 /** Assigning `targetUserId`: the caller must hold activity.edit in an Activity Workspace where the target is activity.assignable. */
 export async function canAssignActivityUser(a: Actor, workspaceIds: string[], targetUserId: string): Promise<boolean> {

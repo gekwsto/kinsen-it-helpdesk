@@ -10,7 +10,8 @@
  *  C. Non-admin multi-department user (no primary) under All Workspaces:
  *     Belongs to lists EVERY active department (same as Projects), but
  *     choosing one without activity.create is rejected server-side (no
- *     record); Implemented by only offers activity.create departments.
+ *     record); Implemented by offers every active department too (no
+ *     permission needed in an implementing department).
  *  D. Project-linked creation (?projectId=): Belongs to preselected to the
  *     Project's department, Project preselected; inherits it.
  *  E. Edit: standalone Belongs to is editable and persists; a Project
@@ -170,8 +171,10 @@ async function main() {
     check("Belongs to lists every active department — B, X AND Y (VIEWER only), same as Projects", offered.some((o) => o.includes(B.name)) && offered.some((o) => o.includes(X.name)) && offered.some((o) => o.includes(Y.name)), offered.join(" | "));
     await pmPage.keyboard.press("Escape");
     await pmPage.locator("#activity-implemented-by").click();
+    await pmPage.getByLabel("Search departments").fill(T);
+    await pmPage.getByTestId("workspace-option").filter({ hasText: Y.name }).first().waitFor({ timeout: 30000 }).catch(() => {});
     const implOffered = await pmPage.getByTestId("workspace-option").allInnerTexts();
-    check("Implemented by does not offer Y either", !implOffered.some((o) => o.includes(Y.name)) && implOffered.some((o) => o.includes(X.name)));
+    check("Implemented by offers every active department too — incl. Y (no rights needed in an implementing department)", [B.name, X.name, Y.name].every((n) => implOffered.some((o) => o.includes(n))), implOffered.join(" | "));
     await pmPage.keyboard.press("Escape");
     // Listing grants nothing: Belongs to Y is rejected by POST /api/activities.
     await pickBelongsTo(pmPage, Y.name);

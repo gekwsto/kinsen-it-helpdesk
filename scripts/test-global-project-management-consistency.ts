@@ -347,7 +347,7 @@ async function main() {
     const apiBody = await (await projectRoute.GET(req(), idp(projectX.id))).json();
     check("6a. Project API: only the visible Activity is returned", Array.isArray(apiBody.activities) && apiBody.activities.length === 1 && apiBody.activities[0].id === actA.id);
     check("6b. Project API: Project-wide cost rollup withheld", apiBody.estimatedCost === null && apiBody.actualCost === null && apiBody.financialsRestricted === true);
-    check("6c. Project API: read-only viewer gets no per-Workspace Activity counts", Object.keys(apiBody.workspaceActivityCounts ?? {}).length === 0);
+    check("6c. Project API: no per-Workspace Activity counts are exposed (Activity Workspaces are independent of the Project's)", !("workspaceActivityCounts" in apiBody));
     as(admin);
     const adminBody = await (await projectRoute.GET(req(), idp(projectX.id))).json();
     check("6d. Administrator: every Activity and the full rollup (calculation unchanged)", adminBody.activities.length === 2 && adminBody.financialsRestricted === false && adminBody.estimatedCost === fullFinancials.estimatedCost.toString());

@@ -140,7 +140,11 @@ async function main() {
   const projectRoute = await import("@/app/api/projects/[id]/route");
   const activityRoute = await import("@/app/api/activities/[id]/route");
   const { NextRequest } = await import("next/server");
-  const { workingDaysBetween, shiftDateOnly } = await import("@/lib/date-only");
+  const { workingDaysBetween: wdb, shiftDateOnly } = await import("@/lib/date-only");
+  const { loadWorkingCalendar } = await import("@/lib/services/working-calendar-service");
+  const CAL = await loadWorkingCalendar();
+  /** The server's rule with the server's calendar (non-null: every range below is forward). */
+  const workingDaysBetween = (a: Date, b: Date) => wdb(a, b, CAL)!;
   const { resolveProjectDuration } = await import("@/lib/project-duration");
 
   const ids = { depts: [] as string[], users: [] as string[], projects: [] as string[], activities: [] as string[] };
@@ -319,7 +323,7 @@ async function main() {
     const p1Before = await getP(p1.id);
     const rp1 = await patchProject(p1.id, tm.buildSchedulingPatch("project", "expected", iso("2027-03-03"), iso("2027-03-16")));
     const p1After = await getP(p1.id);
-    const expDur = resolveProjectDuration({ start: D("2027-03-03"), finish: D("2027-03-16"), override: undefined, current: { value: p1Before.expectedTotalInitialDays, overridden: p1Before.expectedTotalInitialDaysOverridden } });
+    const expDur = resolveProjectDuration({ start: D("2027-03-03"), finish: D("2027-03-16"), override: undefined, current: { value: p1Before.expectedTotalInitialDays, overridden: p1Before.expectedTotalInitialDaysOverridden }, calendar: CAL });
     check("Expected project move → 200; Expected Start/Finish persisted", rp1.status === 200 && +p1After.expectedStartDate! === +D("2027-03-03") && +p1After.expectedFinishDate! === +D("2027-03-16"));
     check("...Actual startDate/endDate and actualTotalDays untouched", same(p1After.startDate, p1Before.startDate) && same(p1After.endDate, p1Before.endDate) && p1After.actualTotalDays === p1Before.actualTotalDays);
     check("...expectedTotalInitialDays recalculated via resolveProjectDuration", p1After.expectedTotalInitialDays === expDur.value && p1After.expectedTotalInitialDaysOverridden === expDur.overridden);
@@ -359,16 +363,16 @@ async function main() {
     const rFin = await patchActivity(fin.id, tm.buildSchedulingPatch("activity", "expected", shiftDateOnly(fin.expectedStartDate!, 4), shiftDateOnly(fin.expectedFinishDate!, 4))); // Fri Mar 5 – Sun Mar 7
     const finAfter = await getA(fin.id);
     const finDays = workingDaysBetween(D("2027-03-05"), D("2027-03-07"));
-    check("Costed activity Expected move → expectedDays recalculated with the canonical working-day rule (Fri→Sun = 1)", rFin.status === 200 && finAfter.expectedDays === finDays && finDays === 1);
+    check("Costed activity Expected move → expectedDays recalculated with the canonical working-day rule (Fri→Sun = 1: Fri only)", rFin.status === 200 && finAfter.expectedDays === finDays && finDays === 1);
     const finDetail = await (await activityRoute.GET(new NextRequest("http://localhost/x"), { params: Promise.resolve({ id: fin.id }) })).json();
     check("...Estimated Cost = taskSubTypeCost × expectedDays (150 × 1)", Number(finDetail.estimatedCost) === 150 * finDays);
     const rDone = await patchActivity(done.id, tm.buildSchedulingPatch("activity", "expected", shiftDateOnly(done.expectedStartDate!, 7), shiftDateOnly(done.expectedFinishDate!, 7)));
     const doneAfter = await getA(done.id);
     const doneDetail = await (await activityRoute.GET(new NextRequest("http://localhost/x"), { params: Promise.resolve({ id: done.id }) })).json();
-    check("Completed activity Expected move → expectedDays recalculated (Mar 8–12 = 4), Actual Days unchanged (5)", rDone.status === 200 && doneAfter.expectedDays === workingDaysBetween(D("2027-03-08"), D("2027-03-12")) && doneAfter.actualDays === 5);
-    check("...Actual Cost unchanged (100 × 5), Estimated Cost follows Expected Days (100 × 4)", Number(doneDetail.actualCost) === 500 && Number(doneDetail.estimatedCost) === 100 * doneAfter.expectedDays!);
+    check("Completed activity Expected move → expectedDays recalculated (Mon Mar 8 – Fri Mar 12 = 5), Actual Days unchanged (5)", rDone.status === 200 && doneAfter.expectedDays === workingDaysBetween(D("2027-03-08"), D("2027-03-12")) && doneAfter.actualDays === 5);
+    check("...Actual Cost unchanged (100 × 5), Estimated Cost follows Expected Days (100 × 5)", Number(doneDetail.actualCost) === 500 && Number(doneDetail.estimatedCost) === 100 * doneAfter.expectedDays!);
     const pFin = await (await projectRoute.GET(new NextRequest("http://localhost/x"), { params: Promise.resolve({ id: p1.id }) })).json();
-    check("Project financial rollup = Σ cost × expectedDays (150×1 + 100×4) and Σ cost × actualDays (100×5)", Number(pFin.estimatedCost) === 150 * finDays + 100 * doneAfter.expectedDays! && Number(pFin.actualCost) === 500);
+    check("Project financial rollup = Σ cost × expectedDays (150×1 + 100×5) and Σ cost × actualDays (100×5)", Number(pFin.estimatedCost) === 150 * finDays + 100 * doneAfter.expectedDays! && Number(pFin.actualCost) === 500);
 
     // Reassignment between resources in Expected (Resource Planning drag).
     const a2Before = await getA(a2.id);

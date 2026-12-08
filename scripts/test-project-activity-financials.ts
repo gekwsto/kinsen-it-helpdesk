@@ -240,15 +240,15 @@ async function main() {
     check("8. Activity created with TaskTypeA (150/day), 20 Sep -> 02 Oct (12 days) -> 201", act1Res.status === 201);
     const act1 = await act1Res.json();
     activityIds.push(act1.id);
-    check("8. ...expectedDays === 9 working days (Sun 2026-09-20 -> Fri 2026-10-02 spans two weekends)", act1.expectedDays === 9);
-    check("8. ...estimatedCost === '1350' (150 × 9 working days), exact Decimal, never a float approximation", act1.estimatedCost === "1350");
+    check("8. ...expectedDays === 10 working days (Sun 2026-09-20 -> Fri 2026-10-02 spans two weekends, both days included)", act1.expectedDays === 10);
+    check("8. ...estimatedCost === '1500' (150 × 10 working days), exact Decimal, never a float approximation", act1.estimatedCost === "1500");
 
     const act1GetRes = await activitiesGET(jsonReq(undefined, "GET"), { params: Promise.resolve({ id: act1.id }) });
     const act1Get = await act1GetRes.json();
-    check("9. GET /api/activities/[id] returns the SAME estimatedCost", act1Get.estimatedCost === "1350");
+    check("9. GET /api/activities/[id] returns the SAME estimatedCost", act1Get.estimatedCost === "1500");
 
     let projGet = await (await projectsGET(jsonReq(undefined, "GET"), { params: Promise.resolve({ id: project.id }) })).json();
-    check("10. Project's derived estimatedCost now reflects this one Activity (1350)", projGet.estimatedCost === "1350");
+    check("10. Project's derived estimatedCost now reflects this one Activity (1500)", projGet.estimatedCost === "1500");
 
     const act2Res = await activitiesPOST(
       jsonReq({
@@ -268,9 +268,9 @@ async function main() {
     );
     const act2 = await act2Res.json();
     activityIds.push(act2.id);
-    check("11. A second Activity (TypeB 200/day × 4 working days, Sun 11-01 -> Fri 11-06 = 800) adds to the Project total: 1350 + 800 = 2150", act2.estimatedCost === "800");
+    check("11. A second Activity (TypeB 200/day × 4 working days, Sun 11-01 -> Fri 11-06 = 800) adds to the Project total: 1500 + 800 = 2300", act2.estimatedCost === "800");
     projGet = await (await projectsGET(jsonReq(undefined, "GET"), { params: Promise.resolve({ id: project.id }) })).json();
-    check("...Project estimatedCost === '2150'", projGet.estimatedCost === "2150");
+    check("...Project estimatedCost === '2300'", projGet.estimatedCost === "2300");
 
     const legacyActivity = await fixtureCreateActivity(prisma, {
       data: { title: `${TAG} Legacy`, projectId: project.id, departmentId: dept.id, createdById: worker1.id },
@@ -281,7 +281,7 @@ async function main() {
     const legacyGetBody = await legacyGetRes.json();
     check("12. A legacy Activity (null taskTypeId/expectedDays/actualDays) -> estimatedCost '0', never fabricated, never crashes", legacyGetBody.estimatedCost === "0");
     projGet = await (await projectsGET(jsonReq(undefined, "GET"), { params: Promise.resolve({ id: project.id }) })).json();
-    check("...and contributes NOTHING to the Project total — still '2150', not NaN or crashed", projGet.estimatedCost === "2150");
+    check("...and contributes NOTHING to the Project total — still '2300', not NaN or crashed", projGet.estimatedCost === "2300");
 
     // Request-origin Expected Days is a manual estimate: an Expected date
     // change alone changes neither Expected Days nor Estimated Cost; an
@@ -290,12 +290,12 @@ async function main() {
     const extendAct2 = await extendAct2Res.json();
     check("13. Extending Act2's Expected Finish to Wed 11-11 keeps its manual Expected Days (4) and estimatedCost (200×4=800)", extendAct2Res.status === 200 && extendAct2.expectedDays === 4 && extendAct2.estimatedCost === "800");
     projGet = await (await projectsGET(jsonReq(undefined, "GET"), { params: Promise.resolve({ id: project.id }) })).json();
-    check("...and the Project total is unchanged by the date-only change: still 2150", projGet.estimatedCost === "2150");
+    check("...and the Project total is unchanged by the date-only change: still 2300", projGet.estimatedCost === "2300");
     const editDaysRes = await activitiesPATCH(jsonReq({ expectedDaysOverride: 7 }, "PATCH"), { params: Promise.resolve({ id: act2.id }) });
     const editDays = await editDaysRes.json();
     check("13b. Explicitly setting Act2's Expected Days to 7 recalculates ITS OWN estimatedCost (200×7=1400)", editDaysRes.status === 200 && editDays.expectedDays === 7 && editDays.estimatedCost === "1400");
     projGet = await (await projectsGET(jsonReq(undefined, "GET"), { params: Promise.resolve({ id: project.id }) })).json();
-    check("...and the Project total updates automatically with zero extra bookkeeping: 1350 + 1400 = 2750", projGet.estimatedCost === "2750");
+    check("...and the Project total updates automatically with zero extra bookkeeping: 1500 + 1400 = 2900", projGet.estimatedCost === "2900");
 
     // ══════════════════════ 14-21. ACTIVITY ACTUAL COST ══════════════════════
     console.log("\n=== 14-21. Activity Actual Cost = taskSubTypeCost × actualDays (only while COMPLETED) ===\n");
@@ -348,8 +348,9 @@ async function main() {
     // test-activity-request-origin.ts; this just confirms THIS file's own
     // completed Activities used that same real formula, not a stub).
     const { actualDaysFromCompletion } = await import("@/lib/date-only");
+    const { loadWorkingCalendar } = await import("@/lib/services/working-calendar-service");
     const act1Row = await prisma.projectActivity.findUniqueOrThrow({ where: { id: act1.id } });
-    const recomputedActualDays = act1Row.completedAt ? actualDaysFromCompletion(act1Row.expectedStartDate!, act1Row.completedAt) : null;
+    const recomputedActualDays = act1Row.completedAt ? actualDaysFromCompletion(act1Row.expectedStartDate!, act1Row.completedAt, await loadWorkingCalendar()) : null;
     check("21. Act1's stored actualDays matches actualDaysFromCompletion(expectedStartDate, completedAt) exactly — the shared working-day helper", act1Row.actualDays === recomputedActualDays);
 
     // ══════════════════════ 22-32. REOPEN / RE-COMPLETE ══════════════════════
@@ -366,7 +367,7 @@ async function main() {
     // recomputed, is provably DIFFERENT) and re-complete — the new cost must
     // be the fresh calculation alone, never old+new.
     // Shift BOTH Expected Start/Finish back by exactly 52 weeks (same
-    // weekdays, so the same 9 working days and estimatedCost stays '1350' —
+    // weekdays, so the same 10 working days and estimatedCost stays '1500' —
     // only actualDays, which depends solely on Expected Start, changes).
     await activitiesPATCH(jsonReq({ expectedStartDate: "2025-09-21", expectedFinishDate: "2025-10-03" }, "PATCH"), { params: Promise.resolve({ id: act1.id }) });
     const recompleteAct1Res = await activitiesPATCH(jsonReq({ isCompleted: true, status: "COMPLETED" }, "PATCH"), { params: Promise.resolve({ id: act1.id }) });
@@ -433,10 +434,10 @@ async function main() {
     const deleteAct2Res = await activitiesDELETE(jsonReq(undefined, "DELETE"), { params: Promise.resolve({ id: act2.id }) });
     check("34. DELETE on Act2 -> 204", deleteAct2Res.status === 204);
     projGet = await (await projectsGET(jsonReq(undefined, "GET"), { params: Promise.resolve({ id: project.id }) })).json();
-    check("...Project's estimatedCost immediately excludes the deleted Act2's contribution (1400) — no stale 2750", !projGet.estimatedCost.includes("2750"));
+    check("...Project's estimatedCost immediately excludes the deleted Act2's contribution (1400) — no stale 2900", !projGet.estimatedCost.includes("2900"));
 
-    // 35: exact Decimal sum across remaining Activities (Act1 1350 + Act3 99.99 + legacy 0 = 1449.99).
-    check("35. Exact Decimal sum verified: 1350 + 99.99 + 0 = '1449.99', never a float rounding artifact", projGet.estimatedCost === "1449.99");
+    // 35: exact Decimal sum across remaining Activities (Act1 1500 + Act3 99.99 + legacy 0 = 1599.99).
+    check("35. Exact Decimal sum verified: 1500 + 99.99 + 0 = '1599.99', never a float rounding artifact", projGet.estimatedCost === "1599.99");
 
     // 36: changing an Activity's Task Type re-snapshots taskSubTypeCost, which
     // (since actualCost is always derived from the CURRENT snapshot) changes
@@ -447,13 +448,13 @@ async function main() {
     const changedAct3 = await changeTaskTypeRes.json();
     check("36. Changing Act3's Task Sub Type (C->B) re-snapshots taskSubTypeCost to 200, and its estimatedCost recalculates (200×3=600)", changedAct3.estimatedCost === "600");
     projGet = await (await projectsGET(jsonReq(undefined, "GET"), { params: Promise.resolve({ id: project.id }) })).json();
-    check("...Project total reflects the new snapshot immediately: 1350 + 600 = 1950", projGet.estimatedCost === "1950");
+    check("...Project total reflects the new snapshot immediately: 1500 + 600 = 2100", projGet.estimatedCost === "2100");
 
     // 37: a MASTER Task Type cost change must NEVER retroactively alter an
     // existing Activity's snapshot or the Project total.
     await prisma.taskSubType.update({ where: { id: taskTypeA.id }, data: { cost: 9999 } });
     projGet = await (await projectsGET(jsonReq(undefined, "GET"), { params: Promise.resolve({ id: project.id }) })).json();
-    check("37. Bumping TaskTypeA's MASTER cost to 9999 does NOT change the Project total — still '1950', the frozen snapshot wins", projGet.estimatedCost === "1950");
+    check("37. Bumping TaskTypeA's MASTER cost to 9999 does NOT change the Project total — still '2100', the frozen snapshot wins", projGet.estimatedCost === "2100");
 
     // 38: isolation — the manual Project's own aggregation is untouched by
     // anything happening on the request-origin Project.
@@ -468,8 +469,8 @@ async function main() {
     await attachOwnDepartmentWorkspaces({ activityIds: [onlyDaysRow.id] });
     activityIds.push(onlyDaysRow.id);
     projGet = await (await projectsGET(jsonReq(undefined, "GET"), { params: Promise.resolve({ id: project.id }) })).json();
-    check("39. An Activity with taskSubTypeCost but no expectedDays contributes exactly 0 (never NaN, never cost×0 by coincidence)", projGet.estimatedCost === "1950");
-    check("40. An Activity with expectedDays but no taskSubTypeCost ALSO contributes exactly 0", projGet.estimatedCost === "1950");
+    check("39. An Activity with taskSubTypeCost but no expectedDays contributes exactly 0 (never NaN, never cost×0 by coincidence)", projGet.estimatedCost === "2100");
+    check("40. An Activity with expectedDays but no taskSubTypeCost ALSO contributes exactly 0", projGet.estimatedCost === "2100");
 
     // 41: full mixed-state aggregation already exercised throughout — this
     // confirms it one more time with the final combined state.
@@ -558,7 +559,7 @@ async function main() {
     );
     const forgedActivityCost = await forgedActivityCostRes.json();
     activityIds.push(forgedActivityCost.id);
-    check("54. A client-forged estimatedCost/actualCost in the Activity POST body is completely ignored — the server computes its own (taskSubTypeCost 9999 [bumped at check 37] × 2 days)", forgedActivityCost.estimatedCost === (9999 * 2).toString() && forgedActivityCost.estimatedCost !== "999999");
+    check("54. A client-forged estimatedCost/actualCost in the Activity POST body is completely ignored — the server computes its own (taskSubTypeCost 9999 [bumped at check 37] × 3 days, Mon 02-02 -> Wed 02-04 inclusive)", forgedActivityCost.estimatedCost === (9999 * 3).toString() && forgedActivityCost.estimatedCost !== "999999");
   } finally {
     console.log("\nCleaning up test data...\n");
     try {

@@ -165,11 +165,11 @@ export async function resolveActiveDepartmentMemberIds(departmentId: string, ids
   return activeCount === deduped.length ? deduped : null;
 }
 
-export async function getMembership(userId: string, departmentId: string): Promise<DepartmentMembershipView | null> {
+export async function getMembership(userId: string, departmentId: string, db: Db = prisma): Promise<DepartmentMembershipView | null> {
   // findFirst (not findUnique) because we need to additionally filter on the
   // related Department's isActive — findUnique only accepts the unique key
   // fields themselves, it can't filter on a relation.
-  const row = await prisma.departmentMembership.findFirst({
+  const row = await db.departmentMembership.findFirst({
     where: { userId, departmentId, isActive: true, department: { isActive: true } },
     include: membershipInclude,
   });

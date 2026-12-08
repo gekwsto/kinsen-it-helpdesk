@@ -28,6 +28,7 @@ import { prisma } from "@/lib/prisma";
 import { createDepartment } from "@/lib/services/department-service";
 import { ProjectStatus, ProjectRequestStatus } from "@prisma/client";
 import { calculateProjectDurationDays } from "@/lib/project-duration";
+import { loadWorkingCalendar } from "@/lib/services/working-calendar-service";
 
 // Canonical AUTOMATIC Expected Total Initial Days for the fixture's Expected
 // dates (working days, lib/date-only.ts) — the stored baseline must match
@@ -35,7 +36,8 @@ import { calculateProjectDurationDays } from "@/lib/project-duration";
 // stored 59 (a calendar-day count from before the working-days rule).
 const FIXTURE_EXPECTED_START = new Date("2026-01-01");
 const FIXTURE_EXPECTED_FINISH = new Date("2026-03-01");
-const FIXTURE_EXPECTED_TOTAL_DAYS = calculateProjectDurationDays(FIXTURE_EXPECTED_START, FIXTURE_EXPECTED_FINISH)!;
+// Calculated in main() with the Working Days Calendar the server uses.
+let FIXTURE_EXPECTED_TOTAL_DAYS!: number;
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:3000";
 const ADMIN_EMAIL = process.env.VERIFY_EMAIL || "admin@kinsen.gr";
@@ -92,6 +94,7 @@ async function checkNoOverflowAndShot(page: Page, url: string, width: number, la
 }
 
 async function main() {
+  FIXTURE_EXPECTED_TOTAL_DAYS = calculateProjectDurationDays(FIXTURE_EXPECTED_START, FIXTURE_EXPECTED_FINISH, await loadWorkingCalendar())!;
   await prisma.$connect().catch((err) => {
     console.log("No reachable DATABASE_URL — skipping.");
     console.log(String(err instanceof Error ? err.message : err));

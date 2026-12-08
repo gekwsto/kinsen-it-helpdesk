@@ -1,4 +1,4 @@
-import { DepartmentRole, Role, RoleScope } from "@prisma/client";
+import { DepartmentRole, Role, RoleScope, type Prisma } from "@prisma/client";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { cache } from "react";
@@ -94,6 +94,20 @@ export const getPermissionsForRole = cache(async (roleKey: string): Promise<stri
 });
 
 /**
+ * Database client for an authorization check. Omitted: the shared client and
+ * the request-level memo above (unchanged behaviour). Given (a transaction
+ * client): every read goes through it and role permissions are read FRESH —
+ * never the memo — for re-authorization inside a write transaction.
+ */
+export type PermissionDb = typeof prisma | Prisma.TransactionClient;
+
+async function permissionsForRole(roleKey: string, db?: PermissionDb): Promise<string[]> {
+  if (!db) return getPermissionsForRole(roleKey);
+  const rows = await db.rolePermission.findMany({ where: { roleKey }, include: { permission: { select: { key: true } } } });
+  return rows.map((r) => r.permission.key);
+}
+
+/**
  * Check if a user role has a given permission key.
  * If customRoleId is provided and not null, checks that custom role's permissions first.
  * ADMIN enum role always returns true.
@@ -101,22 +115,23 @@ export const getPermissionsForRole = cache(async (roleKey: string): Promise<stri
 export async function hasPermission(
   role: Role,
   permissionKey: string,
-  customRoleId?: string | null
+  customRoleId?: string | null,
+  db?: PermissionDb
 ): Promise<boolean> {
   if (role === Role.ADMIN) return true;
 
   if (customRoleId) {
-    const customRole = await prisma.customRole.findUnique({ where: { id: customRoleId } });
+    const customRole = await (db ?? prisma).customRole.findUnique({ where: { id: customRoleId } });
     // A disabled custom role falls through to the base enum role below,
     // exactly like a not-found one already did — disabling never produces a
     // hard "zero permissions" cliff.
     if (customRole && customRole.isActive) {
-      const keys = await getPermissionsForRole(customRole.key);
+      const keys = await permissionsForRole(customRole.key, db);
       return keys.includes(permissionKey);
     }
   }
 
-  const keys = await getPermissionsForRole(role);
+  const keys = await permissionsForRole(role, db);
   return keys.includes(permissionKey);
 }
 
@@ -251,19 +266,20 @@ export async function requireITAgent() {
 export async function hasDepartmentPermission(
   role: DepartmentRole,
   permissionKey: string,
-  customRoleId?: string | null
+  customRoleId?: string | null,
+  db?: PermissionDb
 ): Promise<boolean> {
   if (customRoleId) {
-    const customRole = await prisma.customRole.findUnique({ where: { id: customRoleId } });
+    const customRole = await (db ?? prisma).customRole.findUnique({ where: { id: customRoleId } });
     // Same fallback rule as hasPermission above — a disabled custom role
     // falls through to the base DepartmentRole enum.
     if (customRole && customRole.isActive) {
-      const keys = await getPermissionsForRole(customRole.key);
+      const keys = await permissionsForRole(customRole.key, db);
       return keys.includes(permissionKey);
     }
   }
 
-  const keys = await getPermissionsForRole(role);
+  const keys = await permissionsForRole(role, db);
   return keys.includes(permissionKey);
 }
 

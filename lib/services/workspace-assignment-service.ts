@@ -12,8 +12,10 @@
  *    associations to since-deactivated Departments are kept.
  *  - Implementation Sub-department (optional, per association) must belong to
  *    that association's own Department.
- *  - Activity Workspaces ⊆ parent Project Workspaces.
- *  - A Project Workspace can't be removed while an Activity references it.
+ *  - Activity Workspaces are INDEPENDENT of the parent Project's: any active
+ *    Department (of any Company); the Project is never modified by an
+ *    Activity change, and removing a Project Workspace never touches (nor is
+ *    blocked by) its Activities.
  *  - Adding a Project Workspace never assigns it to existing Activities.
  *  - Business Department and Workspaces never change each other.
  *  - Project business-Department change: only Activities currently
@@ -21,13 +23,13 @@
  *    exceptions keep theirs; incompatible business Sub-departments are
  *    cleared (audited); Workspaces and implementation Sub-departments are
  *    never touched.
- *  - Linking/moving an Activity into a Project: Workspaces validated against
- *    the destination (never rewritten); business Department inherited.
+ *  - Linking/moving an Activity into a Project: Workspaces kept as they are
+ *    (never rewritten); business Department inherited.
  *
  * Concurrency: every operation that reads or changes a Project's Workspaces,
- * or an Activity's Workspaces against its Project, first takes the Project's
- * `FOR UPDATE` row lock — a concurrent Workspace removal and Activity
- * creation/relink/reassignment are serialized and re-validated.
+ * or a Project Activity's Workspaces, first takes the Project's `FOR UPDATE`
+ * row lock (then the Activity's) — concurrent writers are serialized and
+ * re-authorized against the current rows.
  *
  * Audit: every change writes a WorkspaceAssignmentAuditEvent in the same
  * transaction (durable ids + label snapshots; survives later deletion).
@@ -56,8 +58,6 @@ export class WorkspaceRuleError extends Error {
       | "inactive_department"
       | "unknown_department"
       | "invalid_implementation_sub_department"
-      | "workspace_in_use"
-      | "not_subset_of_project"
       | "project_not_found"
       | "project_department_required"
       | "activity_not_found",
@@ -174,20 +174,9 @@ export async function setProjectWorkspaces(tx: Tx, project: { id: string; title:
   const current = await tx.projectImplementationWorkspace.findMany({ where: { projectId: project.id }, select: { departmentId: true, subDepartmentId: true } });
   await validateSelection(tx, desired, new Set(current.map((c) => c.departmentId)));
   const diff = diffSelections(current, desired);
-  if (diff.removed.length > 0) {
-    const inUse = await tx.activityImplementationWorkspace.findMany({
-      where: { departmentId: { in: diff.removed }, activity: { projectId: project.id } },
-      select: { departmentId: true, activity: { select: { id: true, title: true } }, department: { select: { name: true } } },
-    });
-    if (inUse.length > 0) {
-      const names = [...new Set(inUse.map((u) => u.department.name))].join(", ");
-      throw new WorkspaceRuleError(
-        "workspace_in_use",
-        `${names} can't be removed: ${inUse.length} activit${inUse.length === 1 ? "y is" : "ies are"} still implemented by it. Reassign ${inUse.length === 1 ? "that activity" : "those activities"} first.`,
-        { activities: inUse.map((u) => ({ id: u.activity.id, title: u.activity.title, departmentId: u.departmentId })) }
-      );
-    }
-  }
+  // No Activity check: Activity implementation Workspaces are independent of
+  // the Project's, so removing a Project Workspace never touches (or is
+  // blocked by) its Activities.
   const before = sel(current);
   for (const d of diff.removed) await tx.projectImplementationWorkspace.delete({ where: { projectId_departmentId: { projectId: project.id, departmentId: d } } });
   if (diff.added.length) await tx.projectImplementationWorkspace.createMany({ data: diff.added.map((d) => ({ projectId: project.id, departmentId: d.departmentId, subDepartmentId: d.subDepartmentId ?? null, createdById: actor.userId })) });
@@ -266,20 +255,9 @@ export async function previewProjectBusinessDepartmentChange(projectId: string) 
 
 // ─── Activities ─────────────────────────────────────────────────────────────
 
-async function assertSubsetOfProject(tx: Tx, projectId: string, desired: WorkspaceSelection[]) {
-  await lockProject(tx, projectId);
-  const projectWs = new Set((await tx.projectImplementationWorkspace.findMany({ where: { projectId }, select: { departmentId: true } })).map((w) => w.departmentId));
-  const outside = desired.filter((d) => !projectWs.has(d.departmentId)).map((d) => d.departmentId);
-  if (outside.length > 0) {
-    const names = (await tx.department.findMany({ where: { id: { in: outside } }, select: { name: true } })).map((d) => d.name).join(", ");
-    throw new WorkspaceRuleError("not_subset_of_project", `${names} ${outside.length === 1 ? "is" : "are"} not an implementing department of the project. An activity can only be implemented by the project's own implementing departments.`, { departmentIds: outside });
-  }
-}
-
-/** New Activity: explicitly selected Workspaces (⊆ parent Project's when it has one). */
+/** New Activity: explicitly selected Workspaces — any active Department, independent of a parent Project's. */
 export async function initializeActivityWorkspaces(tx: Tx, activity: { id: string; title: string; projectId: string | null }, desired: WorkspaceSelection[], actor: AuditActor): Promise<void> {
   await validateSelection(tx, desired, new Set());
-  if (activity.projectId) await assertSubsetOfProject(tx, activity.projectId, desired);
   await tx.activityImplementationWorkspace.createMany({ data: desired.map((d) => ({ activityId: activity.id, departmentId: d.departmentId, subDepartmentId: d.subDepartmentId ?? null, createdById: actor.userId })) });
   await audit(tx, "ACTIVITY", activity.id, activity.title, "WORKSPACES_INITIALIZED", actor, { implementationWorkspaces: [] }, { implementationWorkspaces: sel(desired.map((d) => ({ departmentId: d.departmentId, subDepartmentId: d.subDepartmentId ?? null }))) });
 }
@@ -289,13 +267,12 @@ export async function diffActivityWorkspaces(tx: Tx, activityId: string, desired
   return { current, diff: diffSelections(current, desired) };
 }
 
-/** Replaces an Activity's Workspaces (caller authorized the diff). Validated against the parent Project under its lock. */
+/** Replaces an Activity's Workspaces (caller authorized the diff). Independent of the parent Project's Workspaces; the Project is never modified. */
 export async function setActivityWorkspaces(tx: Tx, activity: { id: string; title: string; projectId: string | null }, desired: WorkspaceSelection[], actor: AuditActor): Promise<WorkspaceDiff> {
   if (activity.projectId) await lockProject(tx, activity.projectId);
   await lockActivity(tx, activity.id);
   const current = await tx.activityImplementationWorkspace.findMany({ where: { activityId: activity.id }, select: { departmentId: true, subDepartmentId: true } });
   await validateSelection(tx, desired, new Set(current.map((c) => c.departmentId)));
-  if (activity.projectId) await assertSubsetOfProject(tx, activity.projectId, desired);
   const diff = diffSelections(current, desired);
   const before = sel(current);
   for (const d of diff.removed) await tx.activityImplementationWorkspace.delete({ where: { activityId_departmentId: { activityId: activity.id, departmentId: d } } });
@@ -310,8 +287,8 @@ export async function setActivityWorkspaces(tx: Tx, activity: { id: string; titl
 
 /**
  * Linking a standalone Activity into a Project, or moving it to another
- * Project: its CURRENT Workspaces must already be a subset of the
- * destination's (never rewritten); it inherits the destination's business
+ * Project: its implementation Workspaces are kept as they are (independent
+ * of the Project's; never rewritten); it inherits the destination's business
  * Department (audited); an incompatible business Sub-department is cleared
  * (or replaced by an explicitly chosen valid one) — audited.
  */
@@ -328,8 +305,6 @@ export async function linkActivityToProject(
   if (!project) throw new WorkspaceRuleError("project_not_found", "Project not found.");
   // Historical import without "Department Belongs to": an Activity must never inherit a missing department.
   if (!project.departmentId) throw new WorkspaceRuleError("project_department_required", "Assign this project's Department Belongs to before linking activities to it.");
-  const current = await tx.activityImplementationWorkspace.findMany({ where: { activityId: activity.id }, select: { departmentId: true, subDepartmentId: true } });
-  await assertSubsetOfProject(tx, destinationProjectId, current);
   const a = await tx.projectActivity.findUniqueOrThrow({ where: { id: activity.id }, select: { departmentId: true, subDepartmentId: true, subDepartment: { select: { departmentId: true } } } });
   let subDepartmentId: string | null = a.subDepartmentId;
   if (explicitBusinessSubDepartmentId !== undefined) {

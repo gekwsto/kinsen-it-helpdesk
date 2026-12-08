@@ -11,7 +11,8 @@
  *   rollback  ONE transaction: restores every change of a run exactly, only
  *             where the current value is still the value the run wrote
  *             (anything edited since is reported as a conflict; the rollback
- *             aborts unless --skip-conflicts).
+ *             aborts unless --skip-conflicts). Only working-days-v1 runs:
+ *             working-days-v2 runs are refused (see assertV1Run).
  *   status    Lists runs.
  *   snapshot  READ-ONLY. Saves every protected + duration column to a JSON
  *             file (take it immediately before apply).
@@ -47,8 +48,7 @@ import fs from "fs/promises";
 import path from "path";
 import { PrismaClient, Prisma } from "@prisma/client";
 import { computeProjectFinancials } from "@/lib/services/project-financials-service";
-import { calculateWorkingDays } from "@/lib/date-only";
-import { BACKFILL_KIND, planActivity, planProject, type PlannedField } from "./plan";
+import { BACKFILL_KIND, planActivity, planProject, v1WorkingDays, type PlannedField } from "./plan";
 
 const APPLY_PHRASE = "APPLY WORKING DAYS BACKFILL";
 const ROLLBACK_PHRASE = "ROLLBACK WORKING DAYS BACKFILL";
@@ -196,12 +196,32 @@ export async function apply(prisma: PrismaClient, opts: { includeFillMissing: bo
   );
 }
 
+/**
+ * Version protection: this tool rolls back ONLY runs it wrote itself —
+ * kind "working-days-v1", without any working-days-v2 audit data. Every
+ * legitimate v1 run qualifies, including runs recorded before the v2 audit
+ * columns existed (they are NULL there). A v2 run (or any other kind, or a
+ * run carrying v2 audit data) is refused before anything is read or written:
+ * v1's guard/restore semantics would ignore the v2 provenance and guards.
+ * v2 runs are rolled back only by scripts/working-days-v2-backfill/cli.ts.
+ */
+export function assertV1Run(run: {
+  id: string; kind: string; planFingerprint?: string | null; calendarFingerprint?: string | null;
+  changes: { recordUpdatedAt?: Date | null; evidence?: string | null; recordGuard?: unknown }[];
+}) {
+  const v2Data = !!run.planFingerprint || !!run.calendarFingerprint || run.changes.some((c) => c.recordUpdatedAt != null || c.evidence != null || (c.recordGuard !== null && c.recordGuard !== undefined));
+  if (run.kind !== BACKFILL_KIND || v2Data) {
+    throw new Error(`Refused: run ${run.id} is a "${run.kind}" run${v2Data ? " carrying working-days-v2 audit data" : ""} — this v1 tool only rolls back ${BACKFILL_KIND} runs. Roll back working-days-v2 runs with scripts/working-days-v2-backfill/cli.ts (dist/ops/working-days-v2-backfill.cjs). Nothing was restored.`);
+  }
+}
+
 export async function rollback(prisma: PrismaClient, runId: string, opts: { skipConflicts: boolean }) {
   return prisma.$transaction(
     async (tx) => {
       await tx.$queryRawUnsafe(`SELECT pg_advisory_xact_lock(hashtext('${LOCK_KEY}'))::text`);
       const run = await tx.durationBackfillRun.findUnique({ where: { id: runId }, include: { changes: true } });
       if (!run) throw new Error(`Run ${runId} not found.`);
+      assertV1Run(run);
       if (run.status !== "APPLIED") throw new Error(`Run ${runId} is ${run.status} — nothing to roll back.`);
       const conflicts: string[] = [];
       let restored = 0;
@@ -283,12 +303,12 @@ export async function validate(prisma: PrismaClient, before: Awaited<ReturnType<
   const ps = await prisma.project.findMany({ select: { id: true, expectedStartDate: true, expectedFinishDate: true, expectedTotalInitialDays: true, expectedTotalInitialDaysOverridden: true, startDate: true, endDate: true, actualTotalDays: true, actualTotalDaysOverridden: true } });
   const viewDiffs: string[] = [];
   for (const p of ps) {
-    const editExpected = p.expectedTotalInitialDaysOverridden ? p.expectedTotalInitialDays : calculateWorkingDays(p.expectedStartDate, p.expectedFinishDate);
-    const editActual = p.actualTotalDaysOverridden ? p.actualTotalDays : calculateWorkingDays(p.startDate, p.endDate);
+    const editExpected = p.expectedTotalInitialDaysOverridden ? p.expectedTotalInitialDays : v1WorkingDays(p.expectedStartDate, p.expectedFinishDate);
+    const editActual = p.actualTotalDaysOverridden ? p.actualTotalDays : v1WorkingDays(p.startDate, p.endDate);
     if (editExpected !== p.expectedTotalInitialDays) viewDiffs.push(`${p.id}.expected`);
     if (editActual !== p.actualTotalDays) viewDiffs.push(`${p.id}.actual`);
   }
-  add("edit page values == detail page / export values for every Project", viewDiffs.length === 0, viewDiffs.slice(0, 10).join("; "));
+  add("edit page values == detail page / export values for every Project (v1 rule)", viewDiffs.length === 0, viewDiffs.slice(0, 10).join("; "));
 
   const fin = summarize(replan).financial;
   const predicted = (run.summary as any)?.financial;

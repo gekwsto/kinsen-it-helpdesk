@@ -169,6 +169,8 @@
  * Actual Total Days stays automatic (working days, both actual dates).
  * Project Owner stays mandatory.
  */
+import { loadWorkingCalendar } from "@/lib/services/working-calendar-service";
+import type { WorkingCalendar } from "@/lib/date-only";
 import { initializeProjectWorkspaces, recordHistoricalEmptyProjectWorkspaces, auditActorFor } from "@/lib/services/workspace-assignment-service";
 import { prisma } from "@/lib/prisma";
 import { resolveProjectStatusWrite } from "@/lib/services/project-status-service";
@@ -244,6 +246,8 @@ export interface CreateHistoricalProjectRequestInput {
   projectStatusDefinitionId?: string;
   /** Manual Expected Total Initial Days (number or null) — see doc comment. Omitted = automatic. */
   expectedTotalInitialDays?: number | null;
+  /** The Working Days Calendar for automatic durations — a batch importer passes it once; omitted = loaded per record. */
+  workingCalendar?: WorkingCalendar;
   // Optional overrides — default to the shared title/description above
   // when omitted, since most historical imports describe the same record
   // on both sides; a caller importing from source data where they
@@ -467,11 +471,14 @@ export async function createHistoricalProjectRequest(
   // Both via the ONE canonical resolver (lib/project-duration.ts) —
   // automatic mode, null whenever either date is unknown.
   // Explicit manual value (including null) when supplied; else automatic.
+  // Working Days Calendar — read before the transaction (see the note below
+  // on single-connection importers), once per imported record.
+  const workingCalendar = input.workingCalendar ?? (await loadWorkingCalendar());
   const expectedManual = input.expectedTotalInitialDays !== undefined;
   const expectedTotalInitialDays = expectedManual
     ? input.expectedTotalInitialDays
-    : resolveProjectDuration({ start: input.expectedStartDate, finish: input.expectedFinishDate, override: undefined }).value ?? undefined;
-  const actualTotalDays = resolveProjectDuration({ start: input.startDate, finish: input.endDate, override: undefined }).value ?? undefined;
+    : resolveProjectDuration({ start: input.expectedStartDate, finish: input.expectedFinishDate, override: undefined, calendar: workingCalendar }).value ?? undefined;
+  const actualTotalDays = resolveProjectDuration({ start: input.startDate, finish: input.endDate, override: undefined, calendar: workingCalendar }).value ?? undefined;
 
   // Resolved BEFORE the transaction: a read on the global client inside the
   // transaction would need a second connection (and could deadlock a

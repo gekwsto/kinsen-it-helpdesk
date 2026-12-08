@@ -7,7 +7,7 @@ import { getUserSubDepartmentIds, getSubDepartmentMembership } from "@/lib/servi
 import { resolveActiveWorkspace } from "@/lib/services/workspace-service";
 import { holdsGlobalScope } from "@/lib/services/global-scope-service";
 import { scopeAllKeyFor } from "@/lib/global-scope-permissions";
-import { hasDepartmentPermission, hasPermission, canViewAllDepartments } from "@/lib/permissions";
+import { hasDepartmentPermission, hasPermission, canViewAllDepartments, type PermissionDb } from "@/lib/permissions";
 import { canViewFullOrganizationTree } from "@/lib/services/organization-scope-service";
 import { buildProjectAudienceWhere } from "@/lib/services/project-audience-service";
 import type { DepartmentSummary } from "@/types/department";
@@ -940,7 +940,9 @@ export async function canActOnEntity(
   role: Role,
   entityDepartmentId: string | null,
   permissionKey: string,
-  isOwner: boolean = false
+  isOwner: boolean = false,
+  /** Optional transaction client: every authorization read goes through it, uncached (see PermissionDb). */
+  db?: PermissionDb
 ): Promise<boolean> {
   if (isOwner) return true;
   // Global Department visibility is SCOPE, not action permission: the
@@ -948,15 +950,15 @@ export async function canActOnEntity(
   // role is actually granted it; a global scope key lifts only action keys
   // the same global role holds (coversAllDepartments). Otherwise the user
   // falls through to their real membership in the entity's department.
-  if (await coversAllDepartments(userId, role, permissionKey)) return true;
+  if (await coversAllDepartments(userId, role, permissionKey, undefined, db)) return true;
 
   const effectiveDeptId = entityDepartmentId ?? (await getDefaultLegacyDepartmentId());
   if (!effectiveDeptId) return false;
 
-  const membership = await getMembership(userId, effectiveDeptId);
+  const membership = await getMembership(userId, effectiveDeptId, db);
   if (!membership) return false;
 
-  return hasDepartmentPermission(membership.role, permissionKey, membership.customRoleId);
+  return hasDepartmentPermission(membership.role, permissionKey, membership.customRoleId, db);
 }
 
 /**
@@ -1000,14 +1002,20 @@ export async function hasEffectiveEntityPermission(
   role: Role,
   customRoleId: string | null | undefined,
   entityDepartmentId: string | null,
-  permissionKey: string
+  permissionKey: string,
+  /** Optional transaction client: every authorization read goes through it, uncached (see PermissionDb). */
+  db?: PermissionDb
 ): Promise<boolean> {
   // Scope-covered keys (Projects, Activities, Project Request approval):
   // canActOnEntity alone — organization-wide via coversAllDepartments,
   // otherwise the user's real membership in the entity's Department. A
   // plain global action grant no longer stands in for either.
   if (!plainGlobalGrantCoversEveryDepartment(permissionKey)) {
-    return canActOnEntity(userId, role, entityDepartmentId, permissionKey);
+    return canActOnEntity(userId, role, entityDepartmentId, permissionKey, false, db);
+  }
+  if (db) {
+    // One transaction connection: sequential, same union.
+    return (await hasPermission(role, permissionKey, customRoleId, db)) || (await canActOnEntity(userId, role, entityDepartmentId, permissionKey, false, db));
   }
   const [global, departmental] = await Promise.all([
     hasPermission(role, permissionKey, customRoleId),
@@ -1071,15 +1079,16 @@ export async function viewAllRoleCovers(
   userId: string,
   role: Role,
   permissionKey: string,
-  customRoleId?: string | null
+  customRoleId?: string | null,
+  db?: PermissionDb
 ): Promise<boolean> {
   if (!canViewAllDepartments(role)) return false;
   if (isViewPermissionKey(permissionKey)) return true;
   const resolvedCustomRoleId =
     customRoleId !== undefined
       ? customRoleId
-      : ((await prisma.user.findUnique({ where: { id: userId }, select: { customRoleId: true } }))?.customRoleId ?? null);
-  return hasPermission(role, permissionKey, resolvedCustomRoleId);
+      : ((await (db ?? prisma).user.findUnique({ where: { id: userId }, select: { customRoleId: true } }))?.customRoleId ?? null);
+  return hasPermission(role, permissionKey, resolvedCustomRoleId, db);
 }
 
 /**
@@ -1098,10 +1107,11 @@ export async function coversAllDepartments(
   userId: string,
   role: Role,
   permissionKey: string,
-  customRoleId?: string | null
+  customRoleId?: string | null,
+  db?: PermissionDb
 ): Promise<boolean> {
-  if (await viewAllRoleCovers(userId, role, permissionKey, customRoleId)) return true;
-  return holdsGlobalScope(userId, role, permissionKey, customRoleId);
+  if (await viewAllRoleCovers(userId, role, permissionKey, customRoleId, db)) return true;
+  return holdsGlobalScope(userId, role, permissionKey, customRoleId, db);
 }
 
 /**

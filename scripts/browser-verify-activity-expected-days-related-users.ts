@@ -22,7 +22,8 @@ import { normalizeCompanyName } from "@/lib/services/organization-normalization"
 import { AuthProvider, DepartmentRole, MembershipSource, ProjectStatus, Role } from "@prisma/client";
 import { membershipFixture } from "./membership-test-fixture";
 import { fixtureCreateProject } from "./workspace-test-fixture";
-import { calculateWorkingDays } from "@/lib/date-only";
+import { calculateWorkingDays, type WorkingCalendar } from "@/lib/date-only";
+import { loadWorkingCalendar } from "@/lib/services/working-calendar-service";
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:3001";
 const ADMIN_EMAIL = process.env.VERIFY_EMAIL || "admin@kinsen.gr";
@@ -35,7 +36,10 @@ function check(label: string, ok: boolean, detail?: string) {
   if (ok) { console.log(`  ✓ ${label}`); passed++; } else { console.error(`  ✗ ${label}${detail ? ` — ${detail}` : ""}`); failed++; }
 }
 const CRASH = /Application error|Something went wrong|Unhandled Runtime Error/i;
-const wd = (a: string, b: string) => String(calculateWorkingDays(a, b));
+// The Working Days Calendar the server uses (active holidays of the default
+// calendar) — loaded once in main(), so expectations equal what the app persists.
+let CAL!: WorkingCalendar;
+const wd = (a: string, b: string) => String(calculateWorkingDays(a, b, CAL));
 const d = (s: string) => new Date(`${s}T00:00:00.000Z`);
 
 async function session(browser: Browser): Promise<Page> {
@@ -50,6 +54,7 @@ async function session(browser: Browser): Promise<Page> {
 }
 
 async function main() {
+  CAL = await loadWorkingCalendar();
   const ids = { depts: [] as string[], users: [] as string[], projects: [] as string[], taskTypes: [] as string[], subTypes: [] as string[], companies: [] as string[], requests: [] as string[] };
   const browser = await chromium.launch();
   try {

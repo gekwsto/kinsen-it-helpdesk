@@ -267,8 +267,8 @@ enum GoalStatus {
 // ─── Organisation Structure ───────────────────────────────────────────────────
 
 model Company {
-  id                String         @id @default(cuid())
-  name              String
+  id                 String                     @id @default(cuid())
+  name               String
   // Trim + collapse-whitespace + lowercase of `name` (see
   // lib/services/organization-normalization.ts's normalizeCompanyName) — the
   // real duplicate-prevention backstop for "one Company root per
@@ -277,13 +277,13 @@ model Company {
   // database-level-constraint-as-hard-backstop pattern already used for
   // User.email (see the add_user_email_case_insensitive_unique migration) —
   // application-level normalization alone is a convention, not a guarantee.
-  normalizedName    String         @unique
+  normalizedName     String                     @unique
   // Optional: a Microsoft-sourced company (matched/created purely from
   // Entra's free-text companyName) has no inherent domain — only a manually
   // admin-created company (via /admin/companies) is expected to always set
   // one. Still unique when present.
-  domain            String?        @unique
-  businessUnits     BusinessUnit[]
+  domain             String?                    @unique
+  businessUnits      BusinessUnit[]
   // Departments attached directly to this Company (no BusinessUnit) — the
   // path Microsoft Directory Sync always uses, since Entra has no "business
   // unit" concept of its own. A manually admin-organized department instead
@@ -291,45 +291,45 @@ model Company {
   // lib/services/organization-directory-sync-service.ts and
   // lib/services/organization-tree-service.ts (which renders both paths
   // under the same Company node).
-  directDepartments Department[]   @relation("DepartmentDirectCompany")
-  users             User[]
+  directDepartments  Department[]               @relation("DepartmentDirectCompany")
+  users              User[]
   // Set only by SQLGeneral Organization Sync — see OrganizationNodeSource's
   // own doc comment. Null for every Company that predates this feature, is
   // manually admin-created, or originates from Microsoft Directory Sync.
-  importSource      OrganizationNodeSource?
-  importedAt        DateTime?
+  importSource       OrganizationNodeSource?
+  importedAt         DateTime?
   // The SqlGeneralSyncRun.id that created this row — audit/debugging trail
   // only, never used for any authorization/ownership decision (importSource
   // alone is the real ownership check).
-  importRunId       String?
+  importRunId        String?
   // Admin-approved SQLGeneral Company bridges pointing AT this Company —
   // see SqlGeneralCompanyMapping's own doc comment. Never implies this
   // Company is SQLGeneral-owned; it's simply the target of someone else's
   // explicit, reviewed mapping.
   sqlGeneralMappings SqlGeneralCompanyMapping[]
-  createdAt         DateTime       @default(now())
-  updatedAt         DateTime       @updatedAt
+  createdAt          DateTime                   @default(now())
+  updatedAt          DateTime                   @updatedAt
 }
 
 model BusinessUnit {
-  id          String            @id @default(cuid())
-  name        String
-  company     Company           @relation(fields: [companyId], references: [id])
-  companyId   String
-  departments Department[]
-  users       User[]
-  projects    Project[]
-  activities  ProjectActivity[]
+  id                 String            @id @default(cuid())
+  name               String
+  company            Company           @relation(fields: [companyId], references: [id])
+  companyId          String
+  departments        Department[]
+  users              User[]
+  projects           Project[]
+  activities         ProjectActivity[]
   // Back-relation for the Organizational Audience extension — see
   // Project.audienceBusinessUnits' own doc comment.
-  audienceOfProjects Project[]    @relation("ProjectAudienceBusinessUnits")
-  createdAt   DateTime          @default(now())
-  updatedAt   DateTime          @updatedAt
+  audienceOfProjects Project[]         @relation("ProjectAudienceBusinessUnits")
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
 }
 
 model Department {
-  id                      String                       @id @default(cuid())
-  name                    String
+  id                                 String                            @id @default(cuid())
+  name                               String
   // Trim + collapse-whitespace + lowercase of `name` (see
   // lib/services/organization-normalization.ts's normalizeDepartmentName) —
   // paired with `companyId` below in a uniqueness backstop so Microsoft
@@ -338,71 +338,71 @@ model Department {
   // predate this column (backfilled for existing rows in the migration that
   // introduced it) — always populated going forward (createDepartment/
   // updateDepartment keep it in sync with `name`).
-  normalizedName          String?
-  slug                    String                       @unique
-  description             String?
-  isActive                Boolean                      @default(true)
+  normalizedName                     String?
+  slug                               String                            @unique
+  description                        String?
+  isActive                           Boolean                           @default(true)
   // Inbound mail routing address for the Pending Tickets flow — see
   // PendingTicket below. Normalized lowercase/trim before save (see
   // setDepartmentInboundEmail in lib/services/department-service.ts).
   // Null = not configured; unique across departments so one address can never
   // be claimed by two departments at once.
-  inboundEmail            String?                      @unique
-  businessUnit            BusinessUnit?                @relation(fields: [businessUnitId], references: [id])
-  businessUnitId          String?
+  inboundEmail                       String?                           @unique
+  businessUnit                       BusinessUnit?                     @relation(fields: [businessUnitId], references: [id])
+  businessUnitId                     String?
   // Direct Company placement — used ONLY when there's no meaningful
   // BusinessUnit to nest under (always true for a Microsoft-sourced
   // department, since Entra has no "business unit" concept). Mutually
   // exclusive with `businessUnitId` in practice (never both set), though the
   // schema doesn't hard-enforce that — see organization-tree-service.ts for
   // how the two paths are rendered under the same Company node either way.
-  company                 Company?                     @relation("DepartmentDirectCompany", fields: [companyId], references: [id])
-  companyId               String?
-  subDepartments          SubDepartment[]
-  users                   User[]
-  memberships             DepartmentMembership[]
-  userPlacements          UserDepartmentPlacement[]
-  accessGrants            DepartmentAccessGrant[]
-  accessSuppressions      DepartmentAccessSuppression[]
-  microsoftMappings       MicrosoftDepartmentMapping[]
-  tickets                 Ticket[]
-  pendingTickets          PendingTicket[]
-  projects                Project[]
+  company                            Company?                          @relation("DepartmentDirectCompany", fields: [companyId], references: [id])
+  companyId                          String?
+  subDepartments                     SubDepartment[]
+  users                              User[]
+  memberships                        DepartmentMembership[]
+  userPlacements                     UserDepartmentPlacement[]
+  accessGrants                       DepartmentAccessGrant[]
+  accessSuppressions                 DepartmentAccessSuppression[]
+  microsoftMappings                  MicrosoftDepartmentMapping[]
+  tickets                            Ticket[]
+  pendingTickets                     PendingTicket[]
+  projects                           Project[]
   // Back-relation for the Organizational Audience extension — see
   // Project.audienceDepartments' own doc comment.
-  audienceOfProjects      Project[]                    @relation("ProjectAudienceDepartments")
+  audienceOfProjects                 Project[]                         @relation("ProjectAudienceDepartments")
   // Back-relation for ProjectRequest.teamConcernedDepartments.
-  teamConcernedInProjectRequests ProjectRequest[]      @relation("ProjectRequestTeamConcerned")
-  activities              ProjectActivity[]
+  teamConcernedInProjectRequests     ProjectRequest[]                  @relation("ProjectRequestTeamConcerned")
+  activities                         ProjectActivity[]
   // Named to disambiguate from requesterDepartmentProjectRequests below —
   // two independent relations to ProjectRequest now exist (target
   // department vs. the requester's own department snapshot).
-  projectRequests                     ProjectRequest[] @relation("ProjectRequestTargetDepartment")
-  requesterDepartmentProjectRequests  ProjectRequest[] @relation("ProjectRequestRequesterDepartment")
+  projectRequests                    ProjectRequest[]                  @relation("ProjectRequestTargetDepartment")
+  requesterDepartmentProjectRequests ProjectRequest[]                  @relation("ProjectRequestRequesterDepartment")
   // Multi-Workspace: this Department as an IMPLEMENTATION Workspace (see
   // ProjectImplementationWorkspace / ActivityImplementationWorkspace).
-  projectImplementations  ProjectImplementationWorkspace[]
-  activityImplementations ActivityImplementationWorkspace[]
-  categories              TicketCategory[]
-  priorities              TicketPriority[]
-  statuses                TicketStatus[]
-  cancelReasons           TicketCancelReason[]
-  activityProgressConfigs ActivityProgressConfig[]
-  projectStatusConfigs    ProjectStatusConfig[]
-  activityStatusConfigs   ActivityStatusConfig[]
-  activityPriorityConfigs ActivityPriorityConfig[]
-  externalIntegrations    ExternalIntegration[]        @relation("IntegrationDepartment")
+  projectImplementations             ProjectImplementationWorkspace[]
+  activityImplementations            ActivityImplementationWorkspace[]
+  categories                         TicketCategory[]
+  priorities                         TicketPriority[]
+  statuses                           TicketStatus[]
+  cancelReasons                      TicketCancelReason[]
+  activityProgressConfigs            ActivityProgressConfig[]
+  projectStatusConfigs               ProjectStatusConfig[]
+  activityStatusConfigs              ActivityStatusConfig[]
+  activityPriorityConfigs            ActivityPriorityConfig[]
+  externalIntegrations               ExternalIntegration[]             @relation("IntegrationDepartment")
   // Set only by SQLGeneral Organization Sync — see OrganizationNodeSource's
   // own doc comment and Company.importSource above (identical semantics).
-  importSource            OrganizationNodeSource?
-  importedAt              DateTime?
-  importRunId             String?
+  importSource                       OrganizationNodeSource?
+  importedAt                         DateTime?
+  importRunId                        String?
   // Admin-approved SQLGeneral Department bridges pointing AT this
   // Department — see SqlGeneralDepartmentMapping's own doc comment. Never
   // implies this Department is SQLGeneral-owned.
-  sqlGeneralMappings      SqlGeneralDepartmentMapping[]
-  createdAt               DateTime                     @default(now())
-  updatedAt               DateTime                     @updatedAt
+  sqlGeneralMappings                 SqlGeneralDepartmentMapping[]
+  createdAt                          DateTime                          @default(now())
+  updatedAt                          DateTime                          @updatedAt
 
   // Guards the direct-Company placement path only (companyId set,
   // businessUnitId null — always true for Microsoft Directory Sync). A
@@ -416,22 +416,22 @@ model Department {
 // remains the legacy "home department" FK, unchanged) — a user may hold
 // memberships in multiple departments; at most one is flagged isPrimary.
 model DepartmentMembership {
-  id           String           @id @default(cuid())
-  user         User             @relation(fields: [userId], references: [id], onDelete: Cascade)
-  userId       String
-  department   Department       @relation(fields: [departmentId], references: [id], onDelete: Cascade)
-  departmentId String
-  role         DepartmentRole
+  id                String           @id @default(cuid())
+  user              User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId            String
+  department        Department       @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+  departmentId      String
+  role              DepartmentRole
   // Custom department-scoped role (CustomRole.scope DEPARTMENT/BOTH) — when
   // set, this is the source of truth for permission checks (mirrors
   // User.customRoleId exactly) and `role` above just holds a required,
   // unused placeholder (VIEWER). See getEffectiveDepartmentRoleKey in
   // lib/permissions.ts.
-  customRole   CustomRole?      @relation("DepartmentMembershipCustomRole", fields: [customRoleId], references: [id], onDelete: SetNull)
-  customRoleId String?
-  source       MembershipSource
-  isPrimary    Boolean          @default(false)
-  isActive     Boolean          @default(true)
+  customRole        CustomRole?      @relation("DepartmentMembershipCustomRole", fields: [customRoleId], references: [id], onDelete: SetNull)
+  customRoleId      String?
+  source            MembershipSource
+  isPrimary         Boolean          @default(false)
+  isActive          Boolean          @default(true)
   // Explicit, auditable ADMIN override of PRIMARY-placement authority — set
   // ONLY via a dedicated "Lock this user's primary department" admin
   // action (lib/services/department-membership-service.ts's
@@ -447,8 +447,8 @@ model DepartmentMembership {
   // null means unlocked.
   primaryLockedById String?
   primaryLockedAt   DateTime?
-  createdAt    DateTime         @default(now())
-  updatedAt    DateTime         @updatedAt
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
 
   @@unique([userId, departmentId])
   @@index([departmentId])
@@ -465,23 +465,23 @@ model DepartmentMembership {
 
 /// The single organizational placement ("primary department") of a user.
 model UserDepartmentPlacement {
-  userId       String          @id
-  user         User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId       String            @id
+  user         User              @relation(fields: [userId], references: [id], onDelete: Cascade)
   departmentId String
-  department   Department      @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+  department   Department        @relation(fields: [departmentId], references: [id], onDelete: Cascade)
   source       PlacementSource
   /// LEGACY placements only: the pre-migration DepartmentMembership.source, so the effective row keeps reporting it.
   sourceDetail MembershipSource?
   /// Role carried by the placement's own (implicit) access to its department.
   role         DepartmentRole
   customRoleId String?
-  customRole   CustomRole?     @relation("PlacementCustomRole", fields: [customRoleId], references: [id], onDelete: SetNull)
+  customRole   CustomRole?       @relation("PlacementCustomRole", fields: [customRoleId], references: [id], onDelete: SetNull)
   placedById   String?
-  placedAt     DateTime        @default(now())
+  placedAt     DateTime          @default(now())
   /// Explicit primary lock (DepartmentMembership.primaryLocked* mirrors it).
   lockedById   String?
   lockedAt     DateTime?
-  updatedAt    DateTime        @updatedAt
+  updatedAt    DateTime          @updatedAt
 
   @@index([departmentId])
   @@index([customRoleId])
@@ -530,10 +530,10 @@ model DepartmentAccessSuppression {
 /// Out-of-order protection: the observation time of the newest external result applied per (user, sync source).
 model MembershipSyncWatermark {
   userId         String
-  user           User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user           User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
   source         MembershipSyncSource
   lastObservedAt DateTime
-  updatedAt      DateTime            @updatedAt
+  updatedAt      DateTime             @updatedAt
 
   @@id([userId, source])
 }
@@ -764,25 +764,25 @@ model MicrosoftDirectoryJobTitleValue {
 }
 
 model SubDepartment {
-  id           String                    @id @default(cuid())
-  name         String
-  slug         String?
-  description  String?
-  isActive     Boolean                   @default(true)
-  department   Department                @relation(fields: [departmentId], references: [id], onDelete: Cascade)
-  departmentId String
+  id                      String                            @id @default(cuid())
+  name                    String
+  slug                    String?
+  description             String?
+  isActive                Boolean                           @default(true)
+  department              Department                        @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+  departmentId            String
   // Legacy single-FK relation — kept unchanged (see User.subDepartmentId).
   // SubDepartmentMembership below is the source of truth going forward,
   // mirroring how Department/DepartmentMembership already coexist.
-  users        User[]
-  memberships  SubDepartmentMembership[]
-  tickets      Ticket[]
-  projects     Project[]
-  activities   ProjectActivity[]
+  users                   User[]
+  memberships             SubDepartmentMembership[]
+  tickets                 Ticket[]
+  projects                Project[]
+  activities              ProjectActivity[]
   projectImplementations  ProjectImplementationWorkspace[]
   activityImplementations ActivityImplementationWorkspace[]
-  createdAt    DateTime                  @default(now())
-  updatedAt    DateTime                  @updatedAt
+  createdAt               DateTime                          @default(now())
+  updatedAt               DateTime                          @updatedAt
 
   @@unique([departmentId, name])
   @@index([departmentId])
@@ -861,10 +861,10 @@ model OrganizationSyncRun {
 // precedent elsewhere in this schema (EmailPollRun has none) so this is
 // deliberately its own minimal table rather than overloading another model.
 model OrganizationSyncLock {
-  id       String    @id @default("singleton")
-  isLocked Boolean   @default(false)
-  lockedAt DateTime?
-  runId    String?
+  id        String    @id @default("singleton")
+  isLocked  Boolean   @default(false)
+  lockedAt  DateTime?
+  runId     String?
   // Per-owner lease: a lock past expiresAt is abandoned and may be taken
   // over. NULL (legacy rows) falls back to lockedAt + 30 minutes.
   expiresAt DateTime?
@@ -914,21 +914,21 @@ enum SqlGeneralUserSyncStatus {
 // atomically in the same transaction so the two can never be split by a
 // check-then-write race.
 model SqlGeneralUserSyncAttempt {
-  id     String                   @id @default(cuid())
-  user   User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  userId String                   @unique
-  status SqlGeneralUserSyncStatus @default(PENDING)
+  id                  String                   @id @default(cuid())
+  user                User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId              String                   @unique
+  status              SqlGeneralUserSyncStatus @default(PENDING)
   // Captured once per login from Graph's onPremisesSamAccountName — the only
   // field matched against SQLGeneral's own username field. Null only while
   // status = SKIPPED_NO_USERNAME; overwritten (never appended) the moment a
   // later login supplies a non-null value, which also revives the row to
   // PENDING (see enqueueOrRecoverSqlGeneralUserSync).
-  sqlGeneralUsername String?
-  attemptCount       Int                      @default(0)
+  sqlGeneralUsername  String?
+  attemptCount        Int                      @default(0)
   // Sanitized only — never a raw stack trace, never a token/secret value.
-  lastError          String?                  @db.Text
-  claimedAt          DateTime?
-  claimToken         String?
+  lastError           String?                  @db.Text
+  claimedAt           DateTime?
+  claimToken          String?
   // Set whenever a sync CYCLE for this user concludes while a real prior
   // success already exists — either a genuine fresh success (status
   // SUCCEEDED, lastError cleared) or a daily revalidation that exhausted
@@ -950,8 +950,8 @@ model SqlGeneralUserSyncAttempt {
   //      FAILED_PERMANENT, since the user already has a real, working
   //      placement from whenever this was last set.
   lastSyncCompletedAt DateTime?
-  createdAt          DateTime                 @default(now())
-  updatedAt          DateTime                 @updatedAt
+  createdAt           DateTime                 @default(now())
+  updatedAt           DateTime                 @updatedAt
 
   @@index([status])
   // Looked up by sqlGeneralUsername (never userId, already @unique) to
@@ -994,10 +994,10 @@ enum SqlGeneralTreeSnapshotTrigger {
 }
 
 model SqlGeneralOrganizationTreeSnapshot {
-  id          String                       @id @default(cuid())
-  status      SqlGeneralTreeSnapshotStatus @default(RUNNING)
-  startedAt   DateTime                     @default(now())
-  completedAt DateTime?
+  id                         String                        @id @default(cuid())
+  status                     SqlGeneralTreeSnapshotStatus  @default(RUNNING)
+  startedAt                  DateTime                      @default(now())
+  completedAt                DateTime?
   // The exact SqlGeneralOrganizationTreeResult payload (on success only) —
   // written once, in the same update that sets status = SUCCEEDED.
   treeData                   Json?
@@ -1006,12 +1006,12 @@ model SqlGeneralOrganizationTreeSnapshot {
   unresolvedUserCount        Int?
   unresolvedManagerLinkCount Int?
   // Sanitized only — never a raw stack trace, never a token/secret value.
-  lastError   String?                       @db.Text
-  triggeredBy SqlGeneralTreeSnapshotTrigger
+  lastError                  String?                       @db.Text
+  triggeredBy                SqlGeneralTreeSnapshotTrigger
   // Admin User.id for a manual refresh click; null for the daily CRON
   // trigger. Plain opaque string, not a relation — same convention as
   // OrganizationSyncRun.triggeredById.
-  triggeredById String?
+  triggeredById              String?
 
   @@index([status, completedAt])
   @@index([startedAt])
@@ -1063,11 +1063,11 @@ model SqlGeneralCompanyMapping {
   sqlGeneralCompanyId String   @unique
   company             Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
   companyId           String
-  approvedBy           User     @relation(fields: [approvedById], references: [id])
-  approvedById         String
-  approvedAt           DateTime @default(now())
-  createdAt            DateTime @default(now())
-  updatedAt            DateTime @updatedAt
+  approvedBy          User     @relation(fields: [approvedById], references: [id])
+  approvedById        String
+  approvedAt          DateTime @default(now())
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
 
   @@index([companyId])
 }
@@ -1210,67 +1210,67 @@ model User {
   customRole   CustomRole? @relation("UserCustomRole", fields: [customRoleId], references: [id])
   customRoleId String?
 
-  departmentMemberships    DepartmentMembership[]
-  departmentPlacement      UserDepartmentPlacement?
-  departmentAccessGrants   DepartmentAccessGrant[]
+  departmentMemberships        DepartmentMembership[]
+  departmentPlacement          UserDepartmentPlacement?
+  departmentAccessGrants       DepartmentAccessGrant[]
   departmentAccessSuppressions DepartmentAccessSuppression[]
-  membershipSyncWatermarks MembershipSyncWatermark[]
-  subDepartmentMemberships SubDepartmentMembership[]
+  membershipSyncWatermarks     MembershipSyncWatermark[]
+  subDepartmentMemberships     SubDepartmentMembership[]
 
-  requestedTickets                    Ticket[]                             @relation("TicketRequester")
-  assignedTickets                     Ticket[]                             @relation("TicketAgent")
-  departmentChangedTickets            Ticket[]                             @relation("TicketDepartmentChangedBy")
-  ticketMessages                      TicketMessage[]
-  ticketAttachments                   TicketAttachment[]
-  ticketHistories                     TicketHistory[]
-  pendingTicketsRequested             PendingTicket[]                      @relation("PendingTicketRequester")
-  pendingTicketsAccepted              PendingTicket[]                      @relation("PendingTicketAccepted")
-  createdIntegrations                 ExternalIntegration[]                @relation("IntegrationCreatedBy")
-  pendingTicketsRejected              PendingTicket[]                      @relation("PendingTicketRejected")
-  ownedProjects                       Project[]                            @relation("ProjectOwner")
-  projectMemberships                  Project[]                            @relation("ProjectMembers")
+  requestedTickets                     Ticket[]                             @relation("TicketRequester")
+  assignedTickets                      Ticket[]                             @relation("TicketAgent")
+  departmentChangedTickets             Ticket[]                             @relation("TicketDepartmentChangedBy")
+  ticketMessages                       TicketMessage[]
+  ticketAttachments                    TicketAttachment[]
+  ticketHistories                      TicketHistory[]
+  pendingTicketsRequested              PendingTicket[]                      @relation("PendingTicketRequester")
+  pendingTicketsAccepted               PendingTicket[]                      @relation("PendingTicketAccepted")
+  createdIntegrations                  ExternalIntegration[]                @relation("IntegrationCreatedBy")
+  pendingTicketsRejected               PendingTicket[]                      @relation("PendingTicketRejected")
+  ownedProjects                        Project[]                            @relation("ProjectOwner")
+  projectMemberships                   Project[]                            @relation("ProjectMembers")
   // The FULL, authoritative request-origin Owner set — see Project.owners'
   // own doc comment for the exact "primary vs. full set" relationship with
   // ownedProjects/ownerId above.
-  projectOwnerships                   Project[]                            @relation("ProjectOwners")
+  projectOwnerships                    Project[]                            @relation("ProjectOwners")
   // Projects this user follows (NOT a Member, NOT an Owner) — available on
   // every Project, manual or request-origin, as of Phase 1.1 — see
   // Project.audience's own doc comment.
-  projectAudienceOf                   Project[]                            @relation("ProjectAudience")
+  projectAudienceOf                    Project[]                            @relation("ProjectAudience")
   // Every Project this user is a Responsible Person for — Phase 2, a
   // permanent, independent relationship (never Owner/Member/Audience
   // storage), available on every Project regardless of Department or
   // status. See Project.responsiblePeople's own doc comment.
-  responsibleForProjects              Project[]                            @relation("ProjectResponsiblePeople")
-  projectRequestsSubmitted            ProjectRequest[]                     @relation("ProjectRequestRequester")
-  projectRequestsApproved             ProjectRequest[]                     @relation("ProjectRequestApprover")
+  responsibleForProjects               Project[]                            @relation("ProjectResponsiblePeople")
+  projectRequestsSubmitted             ProjectRequest[]                     @relation("ProjectRequestRequester")
+  projectRequestsApproved              ProjectRequest[]                     @relation("ProjectRequestApprover")
   projectRequestsFinalApprovalSkipped  ProjectRequest[]                     @relation("ProjectRequestFinalApprovalSkippedBy")
-  submittedProjectFeedback            ProjectFeedback[]                    @relation("ProjectFeedbackSubmitter")
+  submittedProjectFeedback             ProjectFeedback[]                    @relation("ProjectFeedbackSubmitter")
   projectFeedbackRequests              ProjectFeedbackRequest[]             @relation("ProjectFeedbackRequestRecipient")
-  projectRequestIntermediateApprovals ProjectRequestIntermediateApprover[] @relation("ProjectRequestIntermediateApprover")
-  projectRequestAuditEvents           ProjectRequestAuditEvent[]           @relation("ProjectRequestAuditActor")
-  projectImplementationsCreated       ProjectImplementationWorkspace[]     @relation("ProjectImplementationCreatedBy")
-  activityImplementationsCreated      ActivityImplementationWorkspace[]    @relation("ActivityImplementationCreatedBy")
-  assignedActivities                  ProjectActivity[]                    @relation("ActivityAssignee")
-  activityAssignments                 ProjectActivity[]                    @relation("ActivityAssignees")
-  createdActivities                   ProjectActivity[]                    @relation("ActivityCreator")
-  ownedActivities                     ProjectActivity[]                    @relation("ActivityOwner")
-  createdDependencies                 ActivityDependency[]                 @relation("ActivityDependenciesCreatedBy")
-  projectNotes                        ProjectNote[]                        @relation("ProjectNoteAuthor")
-  activityNotes                       ActivityNote[]                       @relation("ActivityNoteAuthor")
-  relatedLinksCreated                 RelatedLink[]                        @relation("RelatedLinkCreator")
-  activityAttachments                 ActivityAttachment[]
-  projectAttachments                  ProjectAttachment[]
-  projectNoteMentions                 ProjectNoteMention[]
-  activityNoteMentions                ActivityNoteMention[]
-  ticketMessageMentions               TicketMessageMention[]
-  ownedGoals                          YearlyGoal[]                         @relation("GoalOwner")
-  notifications                       Notification[]
-  pushSubscriptions                   PushSubscription[]
-  accounts                            Account[]
-  sessions                            Session[]
-  sqlGeneralUserSyncAttempt           SqlGeneralUserSyncAttempt?
-  approvedSqlGeneralCompanyMappings   SqlGeneralCompanyMapping[]
+  projectRequestIntermediateApprovals  ProjectRequestIntermediateApprover[] @relation("ProjectRequestIntermediateApprover")
+  projectRequestAuditEvents            ProjectRequestAuditEvent[]           @relation("ProjectRequestAuditActor")
+  projectImplementationsCreated        ProjectImplementationWorkspace[]     @relation("ProjectImplementationCreatedBy")
+  activityImplementationsCreated       ActivityImplementationWorkspace[]    @relation("ActivityImplementationCreatedBy")
+  assignedActivities                   ProjectActivity[]                    @relation("ActivityAssignee")
+  activityAssignments                  ProjectActivity[]                    @relation("ActivityAssignees")
+  createdActivities                    ProjectActivity[]                    @relation("ActivityCreator")
+  ownedActivities                      ProjectActivity[]                    @relation("ActivityOwner")
+  createdDependencies                  ActivityDependency[]                 @relation("ActivityDependenciesCreatedBy")
+  projectNotes                         ProjectNote[]                        @relation("ProjectNoteAuthor")
+  activityNotes                        ActivityNote[]                       @relation("ActivityNoteAuthor")
+  relatedLinksCreated                  RelatedLink[]                        @relation("RelatedLinkCreator")
+  activityAttachments                  ActivityAttachment[]
+  projectAttachments                   ProjectAttachment[]
+  projectNoteMentions                  ProjectNoteMention[]
+  activityNoteMentions                 ActivityNoteMention[]
+  ticketMessageMentions                TicketMessageMention[]
+  ownedGoals                           YearlyGoal[]                         @relation("GoalOwner")
+  notifications                        Notification[]
+  pushSubscriptions                    PushSubscription[]
+  accounts                             Account[]
+  sessions                             Session[]
+  sqlGeneralUserSyncAttempt            SqlGeneralUserSyncAttempt?
+  approvedSqlGeneralCompanyMappings    SqlGeneralCompanyMapping[]
   approvedSqlGeneralDepartmentMappings SqlGeneralDepartmentMapping[]
 
   createdAt DateTime @default(now())
@@ -1730,18 +1730,18 @@ model TicketMessageMention {
 }
 
 model TicketAttachment {
-  id           String         @id @default(cuid())
-  ticket       Ticket         @relation(fields: [ticketId], references: [id], onDelete: Cascade)
-  ticketId     String
-  message      TicketMessage? @relation(fields: [messageId], references: [id])
-  messageId    String?
-  uploadedBy   User?          @relation(fields: [uploadedById], references: [id])
-  uploadedById String?
-  filename     String
-  originalName String
-  mimeType     String
-  size         Int
-  path         String
+  id                 String         @id @default(cuid())
+  ticket             Ticket         @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  ticketId           String
+  message            TicketMessage? @relation(fields: [messageId], references: [id])
+  messageId          String?
+  uploadedBy         User?          @relation(fields: [uploadedById], references: [id])
+  uploadedById       String?
+  filename           String
+  originalName       String
+  mimeType           String
+  size               Int
+  path               String
   // Microsoft Graph's own per-message attachment id (GraphAttachment.id —
   // see lib/microsoft-graph.ts), carried through ParsedAttachment.id (see
   // lib/email-ticket-parser.ts) — NULL for a WEB upload, which has no
@@ -1757,21 +1757,21 @@ model TicketAttachment {
   // established pattern for attachment identity, e.g.
   // buildMigratedAttachmentFilename's own existingFilenames check).
   sourceAttachmentId String?
-  createdAt          DateTime @default(now())
+  createdAt          DateTime       @default(now())
 
   @@index([ticketId])
 }
 
 model TicketHistory {
-  id          String            @id @default(cuid())
-  ticket      Ticket            @relation(fields: [ticketId], references: [id], onDelete: Cascade)
-  ticketId    String
-  changedBy   User?             @relation(fields: [changedById], references: [id])
-  changedById String?
-  type        TicketHistoryType
-  oldValue    String?
-  newValue    String?
-  description String?
+  id             String            @id @default(cuid())
+  ticket         Ticket            @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  ticketId       String
+  changedBy      User?             @relation(fields: [changedById], references: [id])
+  changedById    String?
+  type           TicketHistoryType
+  oldValue       String?
+  newValue       String?
+  description    String?
   // Set ONLY for the COMMENT_ADDED entry appendEmailReply (lib/ticket-
   // email-service.ts) creates for an inbound email reply — the source
   // email's own internetMessageId. NULL for every other history entry
@@ -1784,8 +1784,8 @@ model TicketHistory {
   // DB-unique-constraint violation (the same isUniqueConstraintViolation
   // idiom already used throughout this file) rather than silently
   // creating a second, duplicate history entry.
-  emailMessageId String?  @unique
-  createdAt      DateTime @default(now())
+  emailMessageId String?           @unique
+  createdAt      DateTime          @default(now())
 
   @@index([ticketId])
 }
@@ -1808,9 +1808,9 @@ model ProjectParent {
 }
 
 model Project {
-  id               String          @id @default(cuid())
-  title            String
-  description      String?         @db.Text
+  id                 String                  @id @default(cuid())
+  title              String
+  description        String?                 @db.Text
   // The CANONICAL business lifecycle state — every lifecycle rule
   // (completion/reopen, Feedback obligations, overdue/terminal via
   // ProjectStatusConfig, Actual dates, financials) reads ONLY this column.
@@ -1820,14 +1820,14 @@ model Project {
   // 20261129090000_project_status_definitions and
   // 20261129100000_project_status_trigger_consistency, documented in
   // lib/services/project-status-service.ts).
-  status           ProjectStatus   @default(PLANNING)
+  status             ProjectStatus           @default(PLANNING)
   // The configured (display) status — label/color/order come from here.
   // DB-managed default: the trigger fills it with the system definition of
   // `status` when a writer supplies only the canonical value.
   statusDefinition   ProjectStatusDefinition @relation(fields: [statusDefinitionId], references: [id])
   statusDefinitionId String                  @default(dbgenerated())
-  priority         Int             @default(2)
-  progress         Int             @default(0)
+  priority           Int                     @default(2)
+  progress           Int                     @default(0)
   // The single CANONICAL/PRIMARY owner — kept for every pre-existing
   // consumer that only ever needed one (filters, the owner-grouped
   // dashboard chart, list/detail display, seed data): NEVER nullable,
@@ -1837,14 +1837,14 @@ model Project {
   // a member of `owners` below, never a user who wasn't explicitly chosen.
   // `owners` (not this field) is the authoritative FULL owner set — see
   // its own doc comment for why both exist and how they relate.
-  owner            User            @relation("ProjectOwner", fields: [ownerId], references: [id])
-  ownerId          String
-  department       Department?     @relation(fields: [departmentId], references: [id])
-  departmentId     String?
+  owner              User                    @relation("ProjectOwner", fields: [ownerId], references: [id])
+  ownerId            String
+  department         Department?             @relation(fields: [departmentId], references: [id])
+  departmentId       String?
   // Must belong to the same departmentId as this project — validated in
   // lib/services/sub-department-service.ts, not enforced at the DB level.
-  subDepartment    SubDepartment?  @relation(fields: [subDepartmentId], references: [id])
-  subDepartmentId  String?
+  subDepartment      SubDepartment?          @relation(fields: [subDepartmentId], references: [id])
+  subDepartmentId    String?
   // Set only when this Project was created through the request-origin setup
   // flow for an APPROVED Project Request (see
   // createProjectFromApprovedRequest in
@@ -1854,14 +1854,14 @@ model Project {
   // request; combined with that route's own race-guarded transaction, this
   // makes the creation naturally idempotent (a concurrent duplicate
   // submission can never produce two Projects for the same request).
-  projectRequest   ProjectRequest? @relation(fields: [projectRequestId], references: [id])
-  projectRequestId String?         @unique
-  businessUnit     BusinessUnit?   @relation(fields: [businessUnitId], references: [id])
-  businessUnitId   String?
-  startDate        DateTime?
-  endDate          DateTime?
-  successTarget    String?         @db.Text
-  isGoal           Boolean         @default(false)
+  projectRequest     ProjectRequest?         @relation(fields: [projectRequestId], references: [id])
+  projectRequestId   String?                 @unique
+  businessUnit       BusinessUnit?           @relation(fields: [businessUnitId], references: [id])
+  businessUnitId     String?
+  startDate          DateTime?
+  endDate            DateTime?
+  successTarget      String?                 @db.Text
+  isGoal             Boolean                 @default(false)
 
   // ─── Request-origin-only metadata (section 6/7 of the Project Request →
   // Project setup feature) — all nullable at the DB level since manual
@@ -1873,8 +1873,8 @@ model Project {
   // separate from the pre-existing startDate/endDate above — those keep
   // their original Gantt/filter/overdue semantics untouched; these are
   // purely additional planning metadata.
-  expectedStartDate        DateTime?
-  expectedFinishDate       DateTime?
+  expectedStartDate                  DateTime?
+  expectedFinishDate                 DateTime?
   // Expected Total Initial Days (expectedFinishDate - expectedStartDate,
   // whole calendar days). Resolved ONLY through lib/project-duration.ts's
   // resolveProjectDuration: AUTOMATIC (…Overridden = false) recalculates
@@ -1885,14 +1885,14 @@ model Project {
   // overridden by migration 20261125120000_add_project_duration_overrides
   // so they are preserved, never silently recalculated.
   expectedTotalInitialDays           Int?
-  expectedTotalInitialDaysOverridden Boolean @default(false)
+  expectedTotalInitialDaysOverridden Boolean             @default(false)
   // Actual Total Days (endDate - startDate, whole calendar days) — same
   // automatic/manual semantics as expectedTotalInitialDays above, via the
   // same resolver. Available on every Project (startDate/endDate are).
   actualTotalDays                    Int?
-  actualTotalDaysOverridden          Boolean @default(false)
-  expenseType              ProjectExpenseType? @relation(fields: [expenseTypeId], references: [id])
-  expenseTypeId            String?
+  actualTotalDaysOverridden          Boolean             @default(false)
+  expenseType                        ProjectExpenseType? @relation(fields: [expenseTypeId], references: [id])
+  expenseTypeId                      String?
   // Budget, and the old user-entered Estimated/Actual Cost columns, were
   // REMOVED here (see
   // prisma/migrations/.../remove_project_budget_and_cost_columns) — all
@@ -1905,7 +1905,7 @@ model Project {
   // avoiding any possibility of the displayed total drifting from the
   // Activities that actually make it up. Budget has no replacement — the
   // business rule simply no longer tracks it for request-origin Projects.
-  external                 Boolean             @default(false)
+  external                           Boolean             @default(false)
 
   // ─── Facilities Services-only metadata ──────────────────────────────────
   // Nullable at the DB level for every Project — same "nullable at schema,
@@ -1925,8 +1925,8 @@ model Project {
   // org-structure concept — a Department's own parent Company — completely
   // unrelated to this field, which names one or more EXTERNAL companies
   // involved in the facilities work itself).
-  facilitiesCompany        String?             @db.Text
-  facilitiesLocation       String?             @db.Text
+  facilitiesCompany                  String?               @db.Text
+  facilitiesLocation                 String?               @db.Text
   // Precision is the SOURCE OF TRUTH for how Start/End were entered —
   // startDate/endDate above remain the single DERIVED boundary value
   // every existing Gantt/filter/sort/overdue/export consumer already
@@ -1937,12 +1937,12 @@ model Project {
   // QUARTER, so a quarter boundary is never mistakable for a real
   // user-entered exact date, and an exact date never carries leftover
   // quarter metadata from a previous selection.
-  facilitiesStartPrecision ProjectDatePrecision?
-  facilitiesStartQuarter   ProjectQuarter?
-  facilitiesStartYear      Int?
-  facilitiesEndPrecision   ProjectDatePrecision?
-  facilitiesEndQuarter     ProjectQuarter?
-  facilitiesEndYear        Int?
+  facilitiesStartPrecision           ProjectDatePrecision?
+  facilitiesStartQuarter             ProjectQuarter?
+  facilitiesStartYear                Int?
+  facilitiesEndPrecision             ProjectDatePrecision?
+  facilitiesEndQuarter               ProjectQuarter?
+  facilitiesEndYear                  Int?
   // Category is free text (no predefined options), same convention as
   // Company/Location above. Estimated/Actual Cost are DIRECTLY entered by
   // an authorized user — unrelated to, and never summed/conflated with,
@@ -1951,11 +1951,11 @@ model Project {
   // the only other monetary columns in this schema (TaskSubType.cost,
   // ProjectActivity.taskSubTypeCost) — never a float. Each cost has its
   // own free-text Notes field, displayed alongside it.
-  facilitiesCategory           String?             @db.Text
-  facilitiesEstimatedCost      Decimal?            @db.Decimal(10, 2)
-  facilitiesEstimatedCostNotes String?             @db.Text
-  facilitiesActualCost         Decimal?            @db.Decimal(10, 2)
-  facilitiesActualCostNotes    String?             @db.Text
+  facilitiesCategory                 String?               @db.Text
+  facilitiesEstimatedCost            Decimal?              @db.Decimal(10, 2)
+  facilitiesEstimatedCostNotes       String?               @db.Text
+  facilitiesActualCost               Decimal?              @db.Decimal(10, 2)
+  facilitiesActualCostNotes          String?               @db.Text
   // Two independent manual classification flags — NOT derived/calculated
   // (e.g. never auto-set from cost or duration thresholds, never reset on
   // a calendar-year rollover; see this feature's own business-rule doc
@@ -1965,8 +1965,8 @@ model Project {
   // Facilities ones) rather than being null outside the workspace; the
   // "hide/write-protect outside Facilities Services" rule below is
   // enforced the same way as every other Facilities field regardless.
-  facilitiesPlannedForAnnualTargets Boolean @default(false)
-  facilitiesIsBigProject             Boolean @default(false)
+  facilitiesPlannedForAnnualTargets  Boolean               @default(false)
+  facilitiesIsBigProject             Boolean               @default(false)
   // Project Scoring — ONLY these two are persisted (both nullable: no
   // automatic rating for existing/historical Projects). Importance Score
   // (the 10%/30%/60% mapping of Importance Overall) and Score (the Excel
@@ -1981,7 +1981,7 @@ model Project {
   facilitiesProjectImportanceOverall Int?
   facilitiesProjectScore             Int?
 
-  members      User[]              @relation("ProjectMembers")
+  members               User[]         @relation("ProjectMembers")
   // The AUTHORITATIVE full Owner set — always contains `ownerId` (the
   // canonical/primary one, see its own doc comment above). For EVERY
   // Project (manual or request-origin) this mirrors reality exactly: a
@@ -1995,7 +1995,7 @@ model Project {
   // NEVER silently derived. Deliberately NOT `members` — an Owner is not
   // automatically a Member, and vice versa (see PROJECT_OWNER_AUDIENCE
   // feature's own spec: "Do not use Members as storage for Owners").
-  owners       User[]              @relation("ProjectOwners")
+  owners                User[]         @relation("ProjectOwners")
   // Users who may follow/view a Project's progress without being a Member
   // or an Owner — see hasProjectViewAccess (lib/services/project-access-
   // service.ts) and buildProjectAudienceWhere (lib/services/project-
@@ -2009,7 +2009,7 @@ model Project {
   // unchanged: Owner semantics were explicitly out of scope for Phase
   // 1.1). Zero or more, system-wide (never Department/Workspace-scoped,
   // unlike `members`).
-  audience     User[]              @relation("ProjectAudience")
+  audience              User[]         @relation("ProjectAudience")
   // Organizational Audience — Phase 1 extension of the individual-user
   // Audience above, universal from the start (never request-origin-only).
   // Deliberately NOT expanded into a static list of individual users at
@@ -2045,27 +2045,27 @@ model Project {
   // merged into `audience` at write time. NEVER grants edit/delete/
   // approval/Department-level/related-entity (Project Request/Ticket/
   // Activity) access — exactly like Audience, this is read-only.
-  responsiblePeople User[] @relation("ProjectResponsiblePeople")
-  activities   ProjectActivity[]
-  tickets      Ticket[]
-  yearlyGoals  YearlyGoal[]        @relation("GoalProjects")
-  notes        ProjectNote[]
-  relatedLinks RelatedLink[]
-  attachments  ProjectAttachment[]
+  responsiblePeople        User[]                           @relation("ProjectResponsiblePeople")
+  activities               ProjectActivity[]
+  tickets                  Ticket[]
+  yearlyGoals              YearlyGoal[]                     @relation("GoalProjects")
+  notes                    ProjectNote[]
+  relatedLinks             RelatedLink[]
+  attachments              ProjectAttachment[]
   // See ProjectFeedback's own doc comment for the full eligibility/
   // uniqueness rule (request-origin Projects only; one editable row per
   // Project per recipient, enforced via
   // @@unique([projectId, submittedByUserId]) on ProjectFeedback).
-  feedback              ProjectFeedback[]
+  feedback                 ProjectFeedback[]
   // Persisted Feedback obligations (see ProjectFeedbackRequest).
-  feedbackRequests      ProjectFeedbackRequest[]
+  feedbackRequests         ProjectFeedbackRequest[]
   // Feedback tracking-initialization marker: set ONCE, in the same
   // transaction as the first tracked non-COMPLETED -> COMPLETED transition
   // of a request-origin Project (even when zero recipients were eligible).
   // NULL = never processed by Feedback tracking — a historical Project
   // completed before tracking existed ("Not tracked"), or one not yet
   // completed. Never backfilled.
-  feedbackRequestedAt   DateTime?
+  feedbackRequestedAt      DateTime?
 
   // Optional organizational grouping (lib/services/project-parent-service.ts).
   // Purely a label: never read by any visibility/permission rule, and never
@@ -2214,37 +2214,37 @@ model ProjectFeedback {
 }
 
 model ProjectActivity {
-  id                 String               @id @default(cuid())
-  title              String
-  description        String?              @db.Text
-  status             ActivityStatus       @default(TODO)
-  priority           ActivityPriority     @default(MEDIUM)
-  project            Project?             @relation(fields: [projectId], references: [id], onDelete: SetNull)
-  projectId          String?
-  assignedUser       User?                @relation("ActivityAssignee", fields: [assignedUserId], references: [id])
-  assignedUserId     String?
-  assignedUsers      User[]               @relation("ActivityAssignees")
-  createdBy          User?                @relation("ActivityCreator", fields: [createdById], references: [id])
-  createdById        String?
-  department         Department?          @relation(fields: [departmentId], references: [id])
-  departmentId       String?
+  id                       String                            @id @default(cuid())
+  title                    String
+  description              String?                           @db.Text
+  status                   ActivityStatus                    @default(TODO)
+  priority                 ActivityPriority                  @default(MEDIUM)
+  project                  Project?                          @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  projectId                String?
+  assignedUser             User?                             @relation("ActivityAssignee", fields: [assignedUserId], references: [id])
+  assignedUserId           String?
+  assignedUsers            User[]                            @relation("ActivityAssignees")
+  createdBy                User?                             @relation("ActivityCreator", fields: [createdById], references: [id])
+  createdById              String?
+  department               Department?                       @relation(fields: [departmentId], references: [id])
+  departmentId             String?
   // Must belong to the same departmentId as this activity — validated in
   // lib/services/sub-department-service.ts, not enforced at the DB level.
-  subDepartment      SubDepartment?       @relation(fields: [subDepartmentId], references: [id])
-  subDepartmentId    String?
-  businessUnit       BusinessUnit?        @relation(fields: [businessUnitId], references: [id])
-  businessUnitId     String?
-  startDate          DateTime?
-  dueDate            DateTime?
-  progress           Int                  @default(0)
-  isMilestone        Boolean              @default(false)
+  subDepartment            SubDepartment?                    @relation(fields: [subDepartmentId], references: [id])
+  subDepartmentId          String?
+  businessUnit             BusinessUnit?                     @relation(fields: [businessUnitId], references: [id])
+  businessUnitId           String?
+  startDate                DateTime?
+  dueDate                  DateTime?
+  progress                 Int                               @default(0)
+  isMilestone              Boolean                           @default(false)
   // Activity classification — two INDEPENDENT optional flags for every
   // Activity (request-origin or not); both may be set at the same time.
   // Default false, so every pre-existing Activity is unclassified.
-  isExtraRequirement Boolean              @default(false) // additional requirement beyond the original scope
-  isDayToDayTask     Boolean              @default(false) // task arising from day-to-day operations
-  completedAt        DateTime?
-  isCompleted        Boolean              @default(false)
+  isExtraRequirement       Boolean                           @default(false) // additional requirement beyond the original scope
+  isDayToDayTask           Boolean                           @default(false) // task arising from day-to-day operations
+  completedAt              DateTime?
+  isCompleted              Boolean                           @default(false)
   // ─── Request-origin-only Activity metadata ──────────────────────────────
   // Only ever REQUIRED at creation when the parent Project itself
   // originates from a Project Request (Project.projectRequestId != null) —
@@ -2258,8 +2258,8 @@ model ProjectActivity {
   // the legacy singular `assignedUser` above (that field is unused/stale —
   // repurposing it would be silently reinterpreting an unrelated field).
   // Named after Project's own owner/ownerId for consistency.
-  owner              User?                @relation("ActivityOwner", fields: [ownerId], references: [id])
-  ownerId            String?
+  owner                    User?                             @relation("ActivityOwner", fields: [ownerId], references: [id])
+  ownerId                  String?
   // "Related Users" reuses the EXISTING `assignedUsers` many-to-many above
   // (already the canonical "who is assigned to this activity" relation,
   // used everywhere — Gantt, Resource Planning, lists) — see this
@@ -2267,14 +2267,14 @@ model ProjectActivity {
   // relation was added. The "at least one required" rule is enforced only
   // at the request-origin creation boundary, not as a DB constraint (a
   // manual Activity may still have zero assignees, exactly as today).
-  expectedStartDate  DateTime?
-  expectedFinishDate DateTime?
+  expectedStartDate        DateTime?
+  expectedFinishDate       DateTime?
   // Whole calendar days (expectedFinishDate - expectedStartDate),
   // RECALCULATED server-side any time either date legitimately changes —
   // unlike Project.expectedTotalInitialDays, this is NOT an immutable
   // creation-time baseline. Null whenever either date is missing (e.g. a
   // legacy/grandfathered record with only one of the two set).
-  expectedDays       Int?
+  expectedDays             Int?
   // Whether expectedDays is a MANUAL value (true) or the automatic
   // working-day count of the Expected dates (false) — the same contract as
   // Project.expectedTotalInitialDaysOverridden (resolveProjectDuration in
@@ -2283,7 +2283,7 @@ model ProjectActivity {
   // Backfilled true for request-origin Activities (whose stored value was
   // already treated as manual) — see migration
   // 20261213090000_activity_expected_days_override.
-  expectedDaysOverridden Boolean          @default(false)
+  expectedDaysOverridden   Boolean                           @default(false)
   // Whole calendar days (completion date - expectedStartDate), computed
   // ONCE at the authoritative COMPLETED transition (see
   // app/api/activities/route.ts and app/api/activities/[id]/route.ts).
@@ -2291,7 +2291,7 @@ model ProjectActivity {
   // expectedStartDate was never set (legacy record). Cleared back to null
   // if the Activity is reopened away from COMPLETED, and recomputed from
   // the NEW completion date if completed again later.
-  actualDays         Int?
+  actualDays               Int?
   // The NEW Task Type classification (formerly ProjectRequestType /
   // "Project Type" on ProjectRequest — see TaskType's own doc comment for
   // the full move). REQUIRED at the application boundary for every NEW
@@ -2302,16 +2302,16 @@ model ProjectActivity {
   // "nullable at DB, required at creation" pattern every other
   // request-origin-only field on this model already uses. Has NO cost of
   // its own (see TaskType — unlike TaskSubType below, which does).
-  taskType           TaskType?            @relation(fields: [taskTypeId], references: [id])
-  taskTypeId         String?
+  taskType                 TaskType?                         @relation(fields: [taskTypeId], references: [id])
+  taskTypeId               String?
   // The RENAMED former "Task Type" (now Task Sub Type — see TaskSubType's
   // own doc comment) — same field, same meaning, same historical values,
   // only the column/relation NAME changed (was taskType/taskTypeId) to
   // free that name up for the brand-new, unrelated field above. Business
   // semantics (required only for request-origin Activities) are
   // completely unchanged by this rename.
-  taskSubType        TaskSubType?         @relation(fields: [taskSubTypeId], references: [id])
-  taskSubTypeId      String?
+  taskSubType              TaskSubType?                      @relation(fields: [taskSubTypeId], references: [id])
+  taskSubTypeId            String?
   // A HISTORICAL SNAPSHOT of taskSubType.cost at the moment it was set on
   // this Activity (at creation, or whenever Task Sub Type is CHANGED
   // during edit) — never recalculated just because the admin later
@@ -2321,7 +2321,7 @@ model ProjectActivity {
   // null — NEVER coerced to 0; see
   // lib/services/project-financials-service.ts for how financial totals
   // treat a null snapshot as "no fixed calculable cost," not a zero cost.
-  taskSubTypeCost    Decimal?             @db.Decimal(10, 2)
+  taskSubTypeCost          Decimal?                          @db.Decimal(10, 2)
   // The user-controlled execution/priority ORDER of this Activity within
   // its parent Project's vertical sequence — request-origin Projects only
   // (Project.projectRequestId != null; see
@@ -2335,19 +2335,19 @@ model ProjectActivity {
   // blocking semantics; see ActivityDependency above for this repo's
   // actual (separate, currently unused by any UI) dependency-graph model,
   // which this field is never confused with or derived from.
-  sequence           Int?
-  tickets            Ticket[]
+  sequence                 Int?
+  tickets                  Ticket[]
   // Multi-Workspace: IMPLEMENTATION Workspaces of this Activity ("Implemented
   // by") — one or more, explicit, a subset of the parent Project's (when it
   // has one). `departmentId` above is "Department Belongs to".
   implementationWorkspaces ActivityImplementationWorkspace[]
-  predecessorDeps    ActivityDependency[] @relation("ActivityDependencyPredecessor")
-  successorDeps      ActivityDependency[] @relation("ActivityDependencySuccessor")
-  notes              ActivityNote[]
-  relatedLinks       RelatedLink[]
-  attachments        ActivityAttachment[]
-  createdAt          DateTime             @default(now())
-  updatedAt          DateTime             @updatedAt
+  predecessorDeps          ActivityDependency[]              @relation("ActivityDependencyPredecessor")
+  successorDeps            ActivityDependency[]              @relation("ActivityDependencySuccessor")
+  notes                    ActivityNote[]
+  relatedLinks             RelatedLink[]
+  attachments              ActivityAttachment[]
+  createdAt                DateTime                          @default(now())
+  updatedAt                DateTime                          @updatedAt
 
   @@index([projectId])
   @@index([assignedUserId])
@@ -2706,7 +2706,7 @@ model ProjectRequest {
   // Pre-populates the Project's "Implemented by" Workspaces at Project
   // setup (editable there); never related to Department Belongs to.
   teamConcernedDepartments          Department[] @relation("ProjectRequestTeamConcerned")
-  expectedBenefits                  String? @db.Text
+  expectedBenefits                  String?      @db.Text
   // Legacy only — this was the requester-filled "Business Assessment" field
   // from the original form. The requester no longer fills ANY business
   // assessment; that moved entirely to the approver's decision (see
@@ -2715,15 +2715,15 @@ model ProjectRequest {
   // value here means ONLY that this is a pre-redesign row — read-only,
   // rendered separately on the detail page, never conflated with the new
   // approver-side field of (confusingly) the same base name.
-  legacyRequesterBusinessAssessment String? @db.Text
-  replacesExisting                  Boolean @default(false)
+  legacyRequesterBusinessAssessment String?      @db.Text
+  replacesExisting                  Boolean      @default(false)
   // Required (trimmed, non-empty) exactly when replacesExisting is true,
   // and ALWAYS null when it's false — enforced server-side in
   // createProjectRequestSchema (lib/validations.ts), never trusted from
   // client state alone. Nullable at the DB level purely because it's
   // conditionally absent (false case), not because it's ever optional
   // while replacesExisting is true.
-  replacementDescription            String? @db.Text
+  replacementDescription            String?      @db.Text
 
   // Every field below this point is written ONLY by the server (see
   // lib/services/project-request-service.ts) — never accepted, trusted, or
@@ -2735,8 +2735,8 @@ model ProjectRequest {
   // HISTORICAL_IMPORT request whose original requester genuinely isn't
   // known from the source data — NEVER fabricated/guessed to fill this in.
   // Renders as "Not recorded" wherever shown.
-  requester    User?       @relation("ProjectRequestRequester", fields: [requesterId], references: [id])
-  requesterId  String?
+  requester             User?       @relation("ProjectRequestRequester", fields: [requesterId], references: [id])
+  requesterId           String?
   // The TARGET department — which department this request is FOR, resolved
   // via resolveDepartmentForRequest (the requester's own accessible-
   // workspace set, client-selectable when ambiguous). Explicitly named
@@ -2750,8 +2750,8 @@ model ProjectRequest {
   // (migration 20261211090000) and by every STANDARD write path, which
   // still always sets it. A null value never falls back to any department
   // for authorization (see hasEffectiveProjectPermission).
-  department   Department? @relation("ProjectRequestTargetDepartment", fields: [departmentId], references: [id], onDelete: Restrict, onUpdate: Cascade)
-  departmentId String?
+  department            Department? @relation("ProjectRequestTargetDepartment", fields: [departmentId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  departmentId          String?
   // A SNAPSHOT of the requester's own department (User.departmentId — the
   // legacy "home department" FK, kept in sync with the primary
   // DepartmentMembership by the one canonical write path,
@@ -2878,13 +2878,13 @@ model ProjectRequest {
   // data genuinely doesn't record a submission date, rendering as "Not
   // recorded" rather than a fabricated "now".
   submittedAt DateTime? @default(now())
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
 
   // Phase 3 — see ProjectRequestSource's own doc comment. Defaults to
   // STANDARD so every pre-existing row is correctly classified by the
   // migration's own column default, with no separate backfill needed.
-  source ProjectRequestSource @default(STANDARD)
+  source           ProjectRequestSource @default(STANDARD)
   // Phase 3 — a stable identifier from the external source system a
   // HISTORICAL_IMPORT request originated from (e.g. a legacy spreadsheet
   // row key), used to detect "this exact external record was already
@@ -2893,7 +2893,7 @@ model ProjectRequest {
   // lib/services/project-request-historical-import-service.ts). Always
   // null for a STANDARD request — never a real-world value is invented
   // when one is genuinely absent on a historical row either.
-  externalSourceId String? @unique
+  externalSourceId String?              @unique
 
   // Phase 4.1 — a structured, OPAQUE bag for source fields that have no
   // canonical destination anywhere else on ProjectRequest/Project (e.g.
@@ -3716,6 +3716,11 @@ model DurationBackfillRun {
   appliedAt    DateTime                  @default(now())
   rolledBackAt DateTime?
   summary      Json
+  // v2 (working-days-v2) only — null for v1 runs. The approved dry-run plan
+  // fingerprint the run was applied against, and the Working Days Calendar
+  // state it was calculated with (stale-plan protection / audit).
+  planFingerprint     String?
+  calendarFingerprint String?
   changes      DurationBackfillChange[]
 }
 
@@ -3732,6 +3737,21 @@ model DurationBackfillChange {
   oldOverridden Boolean?
   newOverridden Boolean?
   restoredAt    DateTime?
+  // v2 (working-days-v2) audit — null for v1 changes. The record's updatedAt
+  // when the change was planned/written (the v2 writes never touch it; a
+  // rollback requires it unchanged), the provenance evidence, and the
+  // financial effect: the Activity's frozen taskSubTypeCost snapshot (never
+  // modified) and the derived cost before/after (snapshot × days).
+  recordUpdatedAt DateTime?
+  evidence        String?
+  unitCost        Decimal?  @db.Decimal(10, 2)
+  oldCost         Decimal?  @db.Decimal(14, 2)
+  newCost         Decimal?  @db.Decimal(14, 2)
+  // v2 rollback guard — null for v1 changes. The record's guarded columns
+  // (dates, completion, manual override flags, cost snapshot, updatedAt; as
+  // Postgres text) when the change was written. The v2 rollback restores only
+  // if every one is still identical (scripts/working-days-v2-backfill/cli.ts).
+  recordGuard     Json?
 
   @@unique([runId, entity, recordId, field])
   @@index([entity, recordId])
@@ -3786,18 +3806,18 @@ model ActivityImplementationWorkspace {
 // legitimate deletion of the Project, Activity or User without restricting
 // or cascading anything (deletion policy unchanged).
 model WorkspaceAssignmentAuditEvent {
-  id             String                     @id @default(cuid())
+  id             String                   @id @default(cuid())
   entityType     WorkspaceAuditEntityType
   entityId       String
   entityLabel    String
   action         WorkspaceAuditAction
   actorId        String?
   actorLabel     String?
-  reason         String?                    @db.Text
+  reason         String?                  @db.Text
   previousState  Json
   resultingState Json
   metadata       Json?
-  createdAt      DateTime                   @default(now())
+  createdAt      DateTime                 @default(now())
 
   @@index([entityType, entityId, createdAt])
   @@index([actorId])
@@ -3852,4 +3872,37 @@ model GlobalProjectStatusConfig {
   isTerminal Boolean
   createdAt  DateTime      @default(now())
   updatedAt  DateTime      @updatedAt
+}
+
+// ─── Working Days Calendar ──────────────────────────────────────────────────
+// Holidays excluded from every working-day duration (lib/date-only.ts —
+// Projects and Activities). One application-wide DEFAULT calendar (Greece,
+// code "GR"); no per-Company assignment. Managed by ADMIN only under
+// Administration → Working Days Calendar; holidays are deactivated, never
+// deleted. A calendar change never recalculates stored durations.
+model WorkingCalendar {
+  id        String                   @id @default(cuid())
+  code      String                   @unique
+  name      String
+  /// At most one default (partial unique index in the migration).
+  isDefault Boolean                  @default(false)
+  createdAt DateTime                 @default(now())
+  updatedAt DateTime                 @updatedAt
+  holidays  WorkingCalendarHoliday[]
+}
+
+model WorkingCalendarHoliday {
+  id         String          @id @default(cuid())
+  calendar   WorkingCalendar @relation(fields: [calendarId], references: [id], onDelete: Restrict)
+  calendarId String
+  /// Calendar date only (UTC date-only semantics, like every other date-only value).
+  date       DateTime        @db.Date
+  name       String
+  isActive   Boolean         @default(true)
+  createdAt  DateTime        @default(now())
+  updatedAt  DateTime        @updatedAt
+
+  /// One entry per date per calendar (active or not) — reactivate instead of re-adding.
+  @@unique([calendarId, date])
+  @@index([calendarId, isActive])
 }

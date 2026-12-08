@@ -2,24 +2,31 @@
  * THE canonical duration calculation for every date-derived duration in
  * this app — Project Expected Total Initial Days / Actual Total Days (via
  * lib/project-duration.ts), Activity Expected Days / Actual Days, their
- * client-side previews, and historical import. Isomorphic (no imports), so
- * the browser previews and the server persist exactly the same number.
+ * client-side previews, Project Request Setup and historical import.
+ * Isomorphic (no imports), so the browser previews and the server persist
+ * exactly the same number.
  *
- * Durations are WORKING DAYS: Monday–Friday count, Saturday/Sunday never
- * do. Public holidays are NOT excluded.
+ * Durations are WORKING DAYS: Monday–Friday count; Saturday/Sunday and the
+ * holidays of the application's Working Days Calendar (WorkingCalendar
+ * below — loaded once per operation by lib/services/working-calendar-
+ * service.ts on the server, /api/working-calendar in the browser) do not.
+ * A holiday on a weekend is simply a weekend day (never counted twice, never
+ * transferred to another day).
  *
- * Boundary convention (unchanged from the previous calendar-day rule,
- * finish - start): the half-open range [start, finish) — the start day
- * counts, the finish day does not. So a same-day range is 0, and
- *   Mon 2026-10-05 -> Fri 2026-10-09 = 4   (Mon, Tue, Wed, Thu)
- *   Fri 2026-10-09 -> Mon 2026-10-12 = 1   (Fri)
- *   Sat 2026-10-10 -> Mon 2026-10-12 = 0   (weekend only)
- * (identical to numpy.busday_count's convention).
+ * Boundary convention: the CLOSED range [start, finish] — both the start
+ * and the finish day count. So
+ *   Mon 2026-10-05 -> Mon 2026-10-05 = 1   (same working day)
+ *   Sat 2026-10-10 -> Sat 2026-10-10 = 0   (same weekend day)
+ *   Mon 2026-10-05 -> Fri 2026-10-09 = 5   (Mon … Fri)
+ *   Fri 2026-10-09 -> Mon 2026-10-12 = 2   (Fri, Mon)
+ *   Thu 2026-12-24 -> Mon 2026-12-28 = 2   (Thu, Mon — Fri 25 is a holiday)
+ * A finish BEFORE its start is no duration at all (null / 0 — see each
+ * function).
  *
  * UTC date-only arithmetic: both inputs are reduced to their UTC calendar
  * date (how every date-only value in this app is stored — UTC midnight)
  * before counting, so local time zones and DST transitions can never shift
- * the result.
+ * the result. O(log holidays) per range — never a per-day loop or query.
  */
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
@@ -34,8 +41,8 @@ function weekdayOf(dayNumber: number): number {
   return (((dayNumber + 4) % 7) + 7) % 7;
 }
 
-/** Working days in [from, to) for day numbers with from <= to. O(1). */
-function countWorkingDays(from: number, to: number): number {
+/** Mon–Fri days in [from, to) for day numbers with from <= to. O(1). */
+function countWeekdays(from: number, to: number): number {
   const span = to - from;
   const fullWeeks = Math.floor(span / 7);
   let count = fullWeeks * 5;
@@ -47,16 +54,69 @@ function countWorkingDays(from: number, to: number): number {
 }
 
 /**
- * Working days (Mon–Fri) between two dates, [start, finish) — see this
- * module's doc comment. Signed, like the calendar difference it replaces:
- * a finish before its start yields the NEGATED count, so every caller's
- * existing "reversed range" handling (rejected, clamped to 0, or null)
- * keeps working unchanged.
+ * A working-day calendar: its ACTIVE holidays that fall on a weekday, as
+ * sorted, de-duplicated UTC day numbers (weekend holidays are dropped at
+ * build time — they are non-working days anyway). Build it with
+ * buildWorkingCalendar; never mutate it.
  */
-export function workingDaysBetween(start: Date, finish: Date): number {
+export interface WorkingCalendar {
+  readonly weekdayHolidays: readonly number[];
+}
+
+/** A calendar without holidays (Mon–Fri only) — tests and pure date maths. */
+export const NO_HOLIDAYS: WorkingCalendar = Object.freeze({ weekdayHolidays: Object.freeze([]) as readonly number[] });
+
+/**
+ * Builds a WorkingCalendar from holiday dates (Date at UTC midnight, or
+ * "YYYY-MM-DD" / ISO strings — read on their UTC calendar date). Invalid
+ * values are ignored.
+ */
+export function buildWorkingCalendar(holidays: Iterable<Date | string>): WorkingCalendar {
+  const days = new Set<number>();
+  for (const h of holidays) {
+    const d = h instanceof Date ? h : new Date(h);
+    if (Number.isNaN(d.getTime())) continue;
+    const n = utcDayNumber(d);
+    const dow = weekdayOf(n);
+    if (dow !== 0 && dow !== 6) days.add(n);
+  }
+  return { weekdayHolidays: Array.from(days).sort((a, b) => a - b) };
+}
+
+/** Index of the first element >= value (binary search). */
+function lowerBound(sorted: readonly number[], value: number): number {
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (sorted[mid] < value) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/** Working days in the CLOSED range [from, to] (from <= to): weekdays minus weekday holidays. */
+function countWorkingDaysInclusive(from: number, to: number, calendar: WorkingCalendar): number {
+  const holidays = lowerBound(calendar.weekdayHolidays, to + 1) - lowerBound(calendar.weekdayHolidays, from);
+  return countWeekdays(from, to + 1) - holidays;
+}
+
+/** True when the value's UTC calendar date is a working day (Mon–Fri, not a holiday) of `calendar`. */
+export function isWorkingDay(value: Date | string, calendar: WorkingCalendar): boolean {
+  const d = value instanceof Date ? value : new Date(value);
+  const n = utcDayNumber(d);
+  return countWorkingDaysInclusive(n, n, calendar) === 1;
+}
+
+/**
+ * Working days in [start, finish], both days included — see this module's
+ * doc comment. Null when the finish is before the start (no valid range):
+ * callers decide what that means (rejected, 0, or no value).
+ */
+export function workingDaysBetween(start: Date, finish: Date, calendar: WorkingCalendar): number | null {
   const a = utcDayNumber(start);
   const b = utcDayNumber(finish);
-  return b >= a ? countWorkingDays(a, b) : -countWorkingDays(b, a);
+  return b < a ? null : countWorkingDaysInclusive(a, b, calendar);
 }
 
 type DateInput = Date | string | null | undefined;
@@ -73,12 +133,11 @@ function toValidDate(value: DateInput): Date | null {
  * valid duration). Used by the Project duration resolver and every
  * client-side preview.
  */
-export function calculateWorkingDays(start: DateInput, finish: DateInput): number | null {
+export function calculateWorkingDays(start: DateInput, finish: DateInput, calendar: WorkingCalendar): number | null {
   const s = toValidDate(start);
   const f = toValidDate(finish);
   if (!s || !f) return null;
-  const days = workingDaysBetween(s, f);
-  return days < 0 ? null : days;
+  return workingDaysBetween(s, f, calendar);
 }
 
 /** True when both values denote the same UTC calendar date (or are both null/undefined). */
@@ -90,7 +149,8 @@ export function isSameDateOnly(a: Date | null | undefined, b: Date | null | unde
 /**
  * Activity.actualDays — working days from the start reference (Expected
  * Start, else Actual Start) to the real COMPLETED transition's own
- * completedAt, clamped to a minimum of 0.
+ * completedAt (its UTC calendar date), both days included; 0 when it was
+ * completed BEFORE the start reference.
  *
  * Unlike Expected Days (where creation/edit validation already guarantees
  * finish >= start), an Activity can legitimately be completed BEFORE its
@@ -103,8 +163,8 @@ export function isSameDateOnly(a: Date | null | undefined, b: Date | null | unde
  * both POST /api/activities (create-as-COMPLETED) and PATCH
  * /api/activities/[id] (the real completion-transition boundary) call this.
  */
-export function actualDaysFromCompletion(startReference: Date, completedAt: Date): number {
-  return Math.max(0, workingDaysBetween(startReference, completedAt));
+export function actualDaysFromCompletion(startReference: Date, completedAt: Date, calendar: WorkingCalendar): number {
+  return workingDaysBetween(startReference, completedAt, calendar) ?? 0;
 }
 
 /**

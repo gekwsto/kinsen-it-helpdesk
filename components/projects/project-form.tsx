@@ -31,6 +31,7 @@ import { FacilitiesDateField, facilitiesBoundaryPreview } from "@/components/pro
 import { ProjectOwnersPicker } from "@/components/projects/project-owners-picker";
 import { ProjectDurationField, parseDurationOverride } from "@/components/projects/project-duration-field";
 import { calculateProjectDurationDays } from "@/lib/project-duration";
+import { useWorkingCalendar } from "@/lib/use-working-calendar";
 import { PROJECT_IMPORTANCE_OPTIONS, PROJECT_SCORE_OPTIONS, getImportanceScoreFraction, formatScorePercent } from "@/lib/project-scoring-shared";
 
 interface AssignableUser {
@@ -240,7 +241,9 @@ export function ProjectForm({ departments, editableDepartmentIds, defaultDepartm
   // a string = the user's manual override text. See ProjectDurationField.
   const [expectedDaysManual, setExpectedDaysManual] = useState<string | null>(null);
   const [actualDaysManual, setActualDaysManual] = useState<string | null>(null);
-  const calculatedExpectedDays = calculateProjectDurationDays(expectedStartDate, expectedFinishDate);
+  // Working Days Calendar for the duration previews (null until loaded).
+  const workingCalendar = useWorkingCalendar();
+  const calculatedExpectedDays = workingCalendar && calculateProjectDurationDays(expectedStartDate, expectedFinishDate, workingCalendar);
 
   useEffect(() => {
     if (!fromRequest) return;
@@ -433,12 +436,15 @@ export function ProjectForm({ departments, editableDepartmentIds, defaultDepartm
   // workspace uses — same calculation the server persists.
   const watchedStartDate = watch("startDate");
   const watchedEndDate = watch("endDate");
-  const calculatedActualDays = isFacilitiesWorkspace
+  const calculatedActualDays = !workingCalendar
+    ? null
+    : isFacilitiesWorkspace
     ? calculateProjectDurationDays(
         facilitiesBoundaryPreview("start", facStartPrecision, facStartDate, facStartQuarter, facStartYear),
-        facilitiesBoundaryPreview("end", facEndPrecision, facEndDate, facEndQuarter, facEndYear)
+        facilitiesBoundaryPreview("end", facEndPrecision, facEndDate, facEndQuarter, facEndYear),
+        workingCalendar
       )
-    : calculateProjectDurationDays(watchedStartDate, watchedEndDate);
+    : calculateProjectDurationDays(watchedStartDate, watchedEndDate, workingCalendar);
 
   // Recomputed purely from the already-server-resolved `editableDepartmentIds`
   // set whenever the Workspace Select changes — never a fresh permission

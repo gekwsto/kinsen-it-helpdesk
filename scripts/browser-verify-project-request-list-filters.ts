@@ -3,8 +3,8 @@
  * every user (real sign-in, real UI; synthetic data, removed afterwards).
  *
  *  1. Administrator, Director, requester, intermediate approver and final
- *     approver: the shared filter bar is on every tab; the Administrator
- *     indicator only on the Administrator's History.
+ *     approver: the shared filter bar is on every tab; the removed
+ *     "Administrator view — every Project Request" indicator is nowhere.
  *  2. Requester: searchable dropdowns; Company narrows Department; options
  *     labelled "Department · Company"; a filter change resets pagination;
  *     switching tabs keeps the filters; Clear filters resets everything.
@@ -100,9 +100,9 @@ async function main() {
       for (const tab of TABS) {
         await visit(page, `/project-requests?tab=${tab}`);
         if ((await page.getByTestId("project-request-filters").count()) === 1) seen.push(tab);
-        if ((await page.getByTestId("admin-history-indicator").count()) > 0) indicatorOn.push(tab);
+        if ((await page.getByText("Administrator view").count()) > 0) indicatorOn.push(tab);
       }
-      check(`1. ${label}: filters on all four tabs; Administrator indicator ${label === "Administrator" ? "only on History" : "never"}`, seen.length === 4 && JSON.stringify(indicatorOn) === JSON.stringify(label === "Administrator" ? ["history"] : []), JSON.stringify({ seen, indicatorOn }));
+      check(`1. ${label}: filters on all four tabs; no "Administrator view" indicator on any tab`, seen.length === 4 && indicatorOn.length === 0, JSON.stringify({ seen, indicatorOn }));
       if (label === "intermediate approver") {
         await visit(page, "/project-requests?tab=awaitingIntermediate");
         const depts = await optionTexts(page, "pr-filter-department");

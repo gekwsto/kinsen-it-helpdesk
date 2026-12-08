@@ -5,8 +5,8 @@
  * an Administrator, a Director, two requesters, an intermediate approver and
  * a final approver, across all four tabs, and verifies:
  *  - every tab shows the SAME shared filter bar (Company, Department,
- *    Status, Requester, Approver); the Administrator indicator only on the
- *    Administrator's History;
+ *    Status, Requester, Approver); no "Administrator view" indicator on any
+ *    tab (removed);
  *  - each tab's record scope is unchanged (no filter widens it);
  *  - options come only from records inside the tab's scope (no other
  *    Departments / statuses / people);
@@ -47,7 +47,6 @@ async function main() {
   const { normalizeCompanyName } = await import("@/lib/services/organization-normalization");
   const { default: ProjectRequestsPage } = await import("@/app/(main)/project-requests/page");
   const { ProjectRequestFilters } = await import("@/components/project-requests/project-request-filters");
-  const { AdminHistoryIndicator } = await import("@/components/project-requests/admin-history-indicator");
 
   const ids = { depts: [] as string[], companies: [] as string[], users: [] as string[], roleIds: [] as string[], roleKeys: [] as string[], requests: [] as string[] };
   const user = async (tag: string, role: any = Role.USER) => { const u = await prisma.user.create({ data: { email: `prlf-${tag}-${RUN_ID}@kinsen.gr`, name: `PRLF ${tag} ${RUN_ID}`, role, authProvider: AuthProvider.CREDENTIALS, isActive: true } }); ids.users.push(u.id); return u; };
@@ -56,7 +55,8 @@ async function main() {
     const el = await ProjectRequestsPage({ searchParams: Promise.resolve(params) } as any);
     const table = findAll(el, (n) => Array.isArray(n.props?.requests) && "emptyMessage" in (n.props ?? {}))[0]?.props;
     const filters = findAll(el, (n) => n.type === ProjectRequestFilters)[0]?.props;
-    const indicator = findAll(el, (n) => n.type === AdminHistoryIndicator).length > 0;
+    // The removed "Administrator view — every Project Request" indicator, detected by its text.
+    const indicator = findAll(el, (n) => [n.props?.children].flat(2).some((c: unknown) => typeof c === "string" && c.includes("Administrator view"))).length > 0;
     const hrefs = findAll(el, (n) => typeof n.props?.href === "string").map((n) => n.props.href as string);
     return { rows: (table?.requests ?? []) as { id: string }[], empty: table?.emptyMessage as string, filters, indicator, hrefs };
   };
@@ -102,13 +102,13 @@ async function main() {
     const TABS = ["mine", "awaitingIntermediate", "awaiting", "history"];
     const personas: [string, { id: string }, any][] = [["Administrator", admin, Role.ADMIN], ["Director", director, Role.DIRECTOR], ["requester", r1, Role.USER], ["intermediate approver", inter, Role.USER], ["final approver", fin, Role.USER]];
 
-    console.log("\n1. Every tab, every persona: the same shared filter bar; indicator only for the Administrator's History");
+    console.log("\n1. Every tab, every persona: the same shared filter bar; no Administrator indicator anywhere");
     for (const [label, u, role] of personas) {
       as(u, role);
       const results = await Promise.all(TABS.map((tab) => render({ tab })));
       const allHaveFilters = results.every((r) => !!r.filters && ["companies", "departments", "statuses", "requesters", "approvers", "values"].every((k) => k in r.filters));
       const indicatorTabs = TABS.filter((_, i) => results[i].indicator);
-      check(`1. ${label}: filters on all four tabs; Administrator indicator ${label === "Administrator" ? "only on History" : "nowhere"}`, allHaveFilters && JSON.stringify(indicatorTabs) === JSON.stringify(label === "Administrator" ? ["history"] : []), JSON.stringify(indicatorTabs));
+      check(`1. ${label}: filters on all four tabs; no "Administrator view" indicator on any tab`, allHaveFilters && indicatorTabs.length === 0, JSON.stringify(indicatorTabs));
     }
 
     console.log("\n2. Unchanged tab scopes; options only from records inside the scope");
