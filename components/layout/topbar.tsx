@@ -1,7 +1,7 @@
 "use client";
 
 import { signOut } from "next-auth/react";
-import { LogOut, User, ChevronDown, Menu, Search } from "lucide-react";
+import { LogOut, User, ChevronDown, Menu, Search, CalendarOff } from "lucide-react";
 import { useMobileSidebar } from "@/components/layout/mobile-sidebar-provider";
 import { useCommandPalette } from "@/components/command-palette/command-palette-provider";
 import { getInitials } from "@/lib/utils";
@@ -55,7 +55,7 @@ export function Topbar({ user }: TopbarProps) {
   const { setOpen: setCommandPaletteOpen } = useCommandPalette();
 
   return (
-    <header className="h-16 border-b bg-background flex items-center justify-between px-4 sm:px-6 sticky top-0 z-30">
+    <header className="h-[var(--app-header-height)] border-b bg-background flex items-center justify-between px-4 sm:px-6 sticky top-0 z-30">
       <div className="flex items-center gap-2 min-w-0">
         {/* Hamburger — mobile/tablet only (hidden at `md` and up, where the
             persistent desktop Sidebar is visible instead). Not a
@@ -134,6 +134,12 @@ export function Topbar({ user }: TopbarProps) {
               <Link href="/settings">
                 <User className="mr-2 h-4 w-4" />
                 Profile & Settings
+              </Link>
+            </DropdownMenuItem>
+            <DropdownMenuItem asChild>
+              <Link href="/out-of-office">
+                <CalendarOff className="mr-2 h-4 w-4" />
+                Out of Office
               </Link>
             </DropdownMenuItem>
             <DropdownMenuSeparator />

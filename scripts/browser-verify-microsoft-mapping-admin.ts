@@ -36,7 +36,11 @@ function check(label: string, condition: boolean) {
 
 function attachConsoleAndNetworkCapture(page: Page, consoleErrors: string[], failedRequests: string[]) {
   page.on("console", (msg: ConsoleMessage) => {
-    if (msg.type() === "error") consoleErrors.push(`[console] ${msg.text()}`);
+    // Chromium also logs the deliberately-exercised directory-sync 502 (see
+    // the response handler below) as a "Failed to load resource" console
+    // error — excluded only for that exact URL and status.
+    const isExpectedSyncFailure = msg.location().url.includes("/api/admin/microsoft-directory/values/sync") && msg.text().includes("status of 502");
+    if (msg.type() === "error" && !isExpectedSyncFailure) consoleErrors.push(`[console] ${msg.text()} (${msg.location().url})`);
   });
   page.on("pageerror", (err) => consoleErrors.push(`[pageerror] ${err.message}`));
   page.on("requestfailed", (req) => {
@@ -87,8 +91,12 @@ async function main() {
     check("Login redirected away from /login", !page.url().includes("/login"));
 
     console.log("\nNavigating to /admin/microsoft-mappings...\n");
-    await page.goto(`${BASE_URL}/admin/microsoft-mappings`);
-    await page.waitForLoadState("networkidle");
+    // Not "networkidle": every authenticated page holds a persistent
+    // EventSource (/api/notifications/stream, the topbar notification bell),
+    // so the network never goes idle. Wait for the server-rendered page
+    // instead; hydration is confirmed below by the dialog actually opening.
+    await page.goto(`${BASE_URL}/admin/microsoft-mappings`, { waitUntil: "load" });
+    await page.locator('button:has-text("Add Mapping")').first().waitFor({ state: "visible", timeout: 30000 });
     check("Microsoft Mappings admin page renders", (await page.locator("text=Add Mapping").count()) > 0);
 
     // ── Create a mapping via the real form ──
@@ -96,11 +104,15 @@ async function main() {
     const dept = await prisma.department.findFirst({ where: { isActive: true }, select: { id: true, name: true } });
     check("A real active department exists to target", dept !== null);
 
-    await page.click("text=Add Mapping");
-    await page.waitForTimeout(300);
-
     // Source type defaults to PROFILE_DEPARTMENT — fill the value field.
     const valueInput = page.locator('input[placeholder*="Systems Operations"]').first();
+    // The button is server-rendered before React attaches its handler, so a
+    // click can land pre-hydration and do nothing; retry until the dialog opens.
+    for (let attempt = 0; attempt < 10 && !(await valueInput.isVisible()); attempt++) {
+      await page.click("text=Add Mapping");
+      await valueInput.waitFor({ state: "visible", timeout: 2000 }).catch(() => {});
+    }
+    check("Add Mapping dialog opens (page hydrated)", await valueInput.isVisible());
     const testValue = `Test Mapping Value ${RUN_ID}`;
     await valueInput.fill(testValue);
 

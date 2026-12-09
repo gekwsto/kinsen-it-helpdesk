@@ -17,6 +17,7 @@ import { ResourceTimeline, type ResourceRow } from "@/components/resource-planni
 import { UnscheduledPanel } from "@/components/resource-planning/unscheduled-panel";
 import { StatusLegend } from "@/components/gantt/status-legend";
 import { RESOURCE_PLANNING_CLASSIFICATIONS } from "@/lib/resource-planning-classification";
+import { OUT_OF_OFFICE_DISPLAY } from "@/lib/out-of-office-display";
 import { getDepartmentActivityStatusRows } from "@/lib/services/activity-status-config";
 import { parseTimelineMode } from "@/lib/timeline-mode";
 
@@ -161,7 +162,7 @@ export default async function ResourcePlanningPage({
 
   if (result.denied) redirect("/dashboard");
 
-  const { resources, events, unscheduled } = result;
+  const { resources, events, unscheduled, outOfOffice } = result;
   const resourceIds = resources.map((r) => r.id);
 
   // Department-role label per resource — from the DepartmentMembership every
@@ -231,9 +232,14 @@ export default async function ResourcePlanningPage({
         <div className="flex-1 min-w-0 w-full space-y-3">
           <ResourcePlanningToolbar view={view} rangeStart={rangeStart.toISOString().slice(0, 10)} rangeLabel={rangeLabel} timelineMode={timelineMode} />
 
-          {/* Bar colors on this board are by classification (both timeline modes), not status. */}
-          <div data-testid="rp-classification-legend" aria-label="Activity bar colors">
-            <StatusLegend entries={RESOURCE_PLANNING_CLASSIFICATIONS.map((c) => ({ key: c.key, label: c.label, color: c.color }))} />
+          {/* Bar colors on this board are by classification (both timeline modes), not status; Out of Office last. */}
+          <div data-testid="rp-classification-legend" aria-label="Bar colors">
+            <StatusLegend
+              entries={[
+                ...RESOURCE_PLANNING_CLASSIFICATIONS.map((c) => ({ key: c.key, label: c.label, color: c.color })),
+                { key: OUT_OF_OFFICE_DISPLAY.key, label: OUT_OF_OFFICE_DISPLAY.label, color: OUT_OF_OFFICE_DISPLAY.color },
+              ]}
+            />
           </div>
 
           {resourceRows.length === 0 ? (
@@ -252,6 +258,7 @@ export default async function ResourcePlanningPage({
             <ResourceTimeline
               resources={resourceRows}
               events={rangeEvents}
+              outOfOffice={outOfOffice}
               rangeStart={rangeStart}
               rangeEnd={rangeEnd}
               view={view}

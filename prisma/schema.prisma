@@ -1272,6 +1272,9 @@ model User {
   sqlGeneralUserSyncAttempt            SqlGeneralUserSyncAttempt?
   approvedSqlGeneralCompanyMappings    SqlGeneralCompanyMapping[]
   approvedSqlGeneralDepartmentMappings SqlGeneralDepartmentMapping[]
+  outOfOfficeEntries                   OutOfOfficeEntry[]                   @relation("OutOfOfficeOwner")
+  outOfOfficeEntriesCreated            OutOfOfficeEntry[]                   @relation("OutOfOfficeCreatedBy")
+  outOfOfficeEntriesUpdated            OutOfOfficeEntry[]                   @relation("OutOfOfficeUpdatedBy")
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -3906,4 +3909,41 @@ model WorkingCalendarHoliday {
   /// One entry per date per calendar (active or not) — reactivate instead of re-adding.
   @@unique([calendarId, date])
   @@index([calendarId, isActive])
+}
+
+/// A user's full-day absence, shown ONLY on Resource Planning (both timeline
+/// modes) and enforced only by its drag-and-drop availability check
+/// (lib/services/out-of-office-service.ts). Never an Activity/Ticket, never in
+/// Project/Activity Gantt, durations, costs or exports. User-level, not
+/// department-level: the user is unavailable on every department board.
+/// Inclusive UTC date-only range (single day: startDate = endDate). Entries of
+/// one user never overlap — enforced in a per-user advisory-locked transaction;
+/// endDate >= startDate is also a DB CHECK constraint (migration SQL).
+model OutOfOfficeEntry {
+  id          String   @id @default(cuid())
+  /// The absent user. Deleting this user deletes their entries.
+  user        User     @relation("OutOfOfficeOwner", fields: [userId], references: [id], onDelete: Cascade)
+  userId      String
+  /// Who created the entry (the owner, or an Administrator on their behalf) —
+  /// set server-side from the session, never changed by an update. SetNull:
+  /// deleting the actor never deletes another user's absence. Null for a
+  /// row created before this column existed (actor unknown).
+  createdBy   User?    @relation("OutOfOfficeCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdById String?
+  /// Who last changed the entry (equals createdById until the first update). SetNull, as above.
+  updatedBy   User?    @relation("OutOfOfficeUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  updatedById String?
+  /// First absent day (UTC date only, inclusive).
+  startDate   DateTime @db.Date
+  /// Last absent day (UTC date only, inclusive).
+  endDate     DateTime @db.Date
+  /// Private: visible only to the entry's user and Administrators.
+  notes       String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([userId, startDate, endDate])
+  @@index([startDate, endDate])
+  @@index([createdById])
+  @@index([updatedById])
 }

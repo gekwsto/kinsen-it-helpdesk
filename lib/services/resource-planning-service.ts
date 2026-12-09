@@ -24,12 +24,16 @@ import {
   resolveResourcePlanningActivityDates,
   type TimelineMode,
 } from "@/lib/timeline-mode";
+import { toDateOnlyIso } from "@/lib/date-only";
+import { getOutOfOfficeForUsers, type OutOfOfficeEntryDto } from "@/lib/services/out-of-office-service";
 
 export interface ResourcePlanningResource extends AssignableUserSummary {
   /** Which assignability check(s) this resource qualified through — shown as a badge only when it's not both. */
   assignableFor: Array<"activity" | "project">;
-  /** True when the user actually participates in the scoped dataset; false for a row added only by "Show eligible users". */
+  /** True when the user actually participates in the scoped dataset; false for a row added only by "Show eligible users" or by an Out of Office entry. */
   isParticipant: boolean;
+  /** True for a row present ONLY because the member is Out of Office in the visible range (no in-scope Activity, not added by "Show eligible users"). */
+  isOutOfOfficeOnly?: boolean;
 }
 
 export interface ResourceEvent {
@@ -81,6 +85,12 @@ export interface ResourceEvent {
  * fallback, is not membership). Rows are deduplicated; each is flagged
  * `isParticipant`.
  *
+ * `outOfOfficeRange` additionally adds the department's ACTIVE MEMBERS with an
+ * Out of Office entry overlapping that window, even without Activities and
+ * regardless of the Activity-level filters (project / status / priority) —
+ * an absence is not an Activity, so those filters never hide it. Entries are
+ * user-level: a member of several departments is shown as absent on each.
+ *
  * Row VISIBILITY is separate from assignment ELIGIBILITY: `assignableFor`
  * still comes from the unchanged assignability checks and only decides
  * whether a row is a valid drag-and-drop target (the PATCH route
@@ -121,7 +131,7 @@ export async function buildResourcePlanningActivityWhere(scope: ResourcePlanning
 
 export async function getResourcePlanningResources(
   scope: ResourcePlanningResourceScope,
-  options: { includeEligible?: boolean } = {}
+  options: { includeEligible?: boolean; outOfOfficeRange?: { rangeStart: Date; rangeEnd: Date } } = {}
 ): Promise<ResourcePlanningResource[]> {
   const { departmentId, subDepartmentId } = scope;
   const activityWhere = await buildResourcePlanningActivityWhere(scope);
@@ -153,6 +163,21 @@ export async function getResourcePlanningResources(
     for (const u of [...activityAssignable, ...projectAssignable]) {
       if (!memberIds.has(u.id) || byId.has(u.id)) continue;
       byId.set(u.id, { id: u.id, name: u.name, email: u.email, image: u.image, assignableFor: flagsFor(u.id), isParticipant: false });
+    }
+  }
+  if (options.outOfOfficeRange && memberIds.size > 0) {
+    const { rangeStart, rangeEnd } = options.outOfOfficeRange;
+    const absent = await prisma.user.findMany({
+      where: {
+        id: { in: [...memberIds] },
+        isActive: true,
+        outOfOfficeEntries: { some: { startDate: { lte: new Date(toDateOnlyIso(rangeEnd)) }, endDate: { gte: new Date(toDateOnlyIso(rangeStart)) } } },
+      },
+      select: { id: true, name: true, email: true, image: true },
+    });
+    for (const u of absent) {
+      if (byId.has(u.id)) continue;
+      byId.set(u.id, { id: u.id, name: u.name, email: u.email, image: u.image, assignableFor: flagsFor(u.id), isParticipant: false, isOutOfOfficeOnly: true });
     }
   }
   let resources: ResourcePlanningResource[] = [...byId.values()];
@@ -340,7 +365,7 @@ export interface ResourcePlanningDataFilters {
 
 export type ResourcePlanningDataResult =
   | { denied: true }
-  | { denied: false; resources: ResourcePlanningResource[]; events: ResourceEvent[]; unscheduled: ResourceEvent[] };
+  | { denied: false; resources: ResourcePlanningResource[]; events: ResourceEvent[]; unscheduled: ResourceEvent[]; outOfOffice: OutOfOfficeEntryDto[] };
 
 /**
  * The single entry point the page (and tests) call — resolves the
@@ -378,7 +403,12 @@ export async function getResourcePlanningData(
     projectId: filters.projectId,
     status: filters.status,
     priority: filters.priority,
-  }, { includeEligible: filters.includeEligible });
+  }, { includeEligible: filters.includeEligible, outOfOfficeRange: { rangeStart: filters.rangeStart, rangeEnd: filters.rangeEnd } });
 
-  return { denied: false, resources, events, unscheduled };
+  // Out of Office entries of the visible rows in the visible window — the
+  // same dates in both timeline modes; notes only for the entry's own user
+  // and Administrators (out-of-office-service).
+  const outOfOffice = await getOutOfOfficeForUsers({ userId: viewer.userId, role: viewer.role }, resources.map((r) => r.id), filters.rangeStart, filters.rangeEnd);
+
+  return { denied: false, resources, events, unscheduled, outOfOffice };
 }

@@ -14,9 +14,11 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { cn, getInitials } from "@/lib/utils";
-import { Search } from "lucide-react";
+import { cn, formatDateOnly, getInitials } from "@/lib/utils";
+import { AlertTriangle, Search } from "lucide-react";
 import type { ResourceEvent, ResourcePlanningResource } from "@/lib/services/resource-planning-service";
+import type { OutOfOfficeEntryDto } from "@/lib/services/out-of-office-service";
+import { OUT_OF_OFFICE_DISPLAY } from "@/lib/out-of-office-display";
 import type { ResourcePlanningView } from "@/components/resource-planning/resource-planning-toolbar";
 import { assignLanes, BAR_H, LANE_GAP, LANE_TOP, BASE_ROW_H } from "@/lib/resource-planning-lanes";
 import { clampDragDelta } from "@/lib/resource-planning-drag-bounds";
@@ -25,7 +27,7 @@ import { getClippedBarMetrics } from "@/lib/resource-planning-bar-metrics";
 import { computePxPerDay } from "@/lib/resource-planning-column-sizing";
 import { computeResourceRowHeights } from "@/lib/resource-planning-row-heights";
 import { shiftActivityDate } from "@/lib/resource-planning-date-math";
-import { calendarDaysBetween, dateOnlyAsLocalDate, shiftDateOnly } from "@/lib/date-only";
+import { calendarDaysBetween, dateOnlyAsLocalDate, shiftDateOnly, toDateOnlyIso } from "@/lib/date-only";
 import { shouldKeepLocal, recordConfirmedWrite } from "@/lib/timeline-reconcile";
 import { ACTIVITY_PRIORITY_LABEL } from "@/lib/activity-priority";
 import { STATUS_LABEL, PRIORITY_CLS } from "@/components/gantt/status-colors";
@@ -47,7 +49,15 @@ interface ResourceTimelineProps {
   canEdit: boolean;
   /** Events' start/end are already resolved server-side for this mode; a drag writes only this mode's own date fields (buildSchedulingPatch). Omitted = Actual. */
   timelineMode?: TimelineMode;
+  /** Out of Office entries of these rows in the visible window — identical in both timeline modes; never draggable (lib/services/out-of-office-service.ts). */
+  outOfOffice?: OutOfOfficeEntryDto[];
 }
+
+const oooRangeText = (e: Pick<OutOfOfficeEntryDto, "startDate" | "endDate">) =>
+  e.startDate === e.endDate ? formatDateOnly(e.startDate) : `${formatDateOnly(e.startDate)} – ${formatDateOnly(e.endDate)}`;
+/** Inclusive date-only overlap of an Activity's placed dates with an absence. */
+const overlapsAbsence = (start: string, end: string, a: Pick<OutOfOfficeEntryDto, "startDate" | "endDate">) =>
+  toDateOnlyIso(start).slice(0, 10) <= a.endDate && toDateOnlyIso(end).slice(0, 10) >= a.startDate;
 
 // Drag mechanics below are standalone (this component groups by agent, not
 // by project/activity, so it doesn't share Gantt's GanttGroup/GanttItem
@@ -122,7 +132,7 @@ function applyMove(events: ResourceEvent[], id: string, newStart: string, newEnd
  * row's overflow-hidden would clip it if it did), the target row is
  * indicated with an outline instead, snapped on drop.
  */
-export function ResourceTimeline({ resources, events, rangeStart, rangeEnd, view, canEdit, timelineMode }: ResourceTimelineProps) {
+export function ResourceTimeline({ resources, events, rangeStart, rangeEnd, view, canEdit, timelineMode, outOfOffice = [] }: ResourceTimelineProps) {
   const isExpectedMode = timelineMode === "expected";
   const router = useRouter();
   const [search, setSearch] = useState("");
@@ -331,6 +341,21 @@ export function ResourceTimeline({ resources, events, rangeStart, rangeEnd, view
     return { eventsByResource: byResource, laneByEvent: laneByKey, laneCountByResource };
   }, [resources, filteredEvents]);
 
+  // Out of Office per row. One user's entries never overlap (server rule), so
+  // they share ONE dedicated lane at the top of the row; that row's Activity
+  // lanes start one lane lower, so neither ever hides the other. Not
+  // affected by the activity/project search box (an absence is not an Activity).
+  const outOfOfficeByResource = useMemo(() => {
+    const map = new Map<string, OutOfOfficeEntryDto[]>();
+    for (const entry of outOfOffice) {
+      const list = map.get(entry.userId);
+      if (list) list.push(entry);
+      else map.set(entry.userId, [entry]);
+    }
+    return map;
+  }, [outOfOffice]);
+  const laneOffsetFor = (resourceId: string) => (outOfOfficeByResource.has(resourceId) ? 1 : 0);
+
   // Distributes real leftover vertical space (chart height minus the
   // header row) into the resource rows themselves, up to a readable cap,
   // before any of it becomes filler grid — see
@@ -341,10 +366,13 @@ export function ResourceTimeline({ resources, events, rangeStart, rangeEnd, view
   const { heightByResourceId: rowHeights } = useMemo(() => {
     const availableHeight = minChartHeight != null ? Math.max(0, minChartHeight - HEADER_ROW_H) : 0;
     return computeResourceRowHeights({
-      resources: resources.map((r) => ({ resourceId: r.id, laneCount: laneCountByResource.get(r.id) ?? 1 })),
+      resources: resources.map((r) => {
+        const activityLanes = (eventsByResource.get(r.id)?.length ?? 0) > 0 ? (laneCountByResource.get(r.id) ?? 1) : 0;
+        return { resourceId: r.id, laneCount: Math.max(1, activityLanes + (outOfOfficeByResource.has(r.id) ? 1 : 0)) };
+      }),
       availableHeight,
     });
-  }, [resources, laneCountByResource, minChartHeight]);
+  }, [resources, laneCountByResource, eventsByResource, outOfOfficeByResource, minChartHeight]);
 
   // ── Drag handlers (DOM-direct, zero re-renders during move) — ported from
   // components/gantt/gantt-chart.tsx's startDrag/moveDrag/endDrag/cancelDrag,
@@ -557,6 +585,11 @@ export function ResourceTimeline({ resources, events, rangeStart, rangeEnd, view
           // only. Reassignment (assignedUserIds) is identical in both modes.
           ...buildSchedulingPatch("activity", timelineMode ?? UNSPECIFIED_TIMELINE_MODE, newStart, newEnd),
           ...(newAssignedUserIds && { assignedUserIds: newAssignedUserIds }),
+          // Marks this write as a Resource Planning move: the server then
+          // rejects one that would INTRODUCE an Out of Office conflict (409
+          // out_of_office_conflict, message names the employee + dates). No
+          // such check exists for any other caller.
+          resourcePlanningMode: timelineMode ?? UNSPECIFIED_TIMELINE_MODE,
         }),
         signal: abortController.signal,
       });
@@ -673,7 +706,8 @@ export function ResourceTimeline({ resources, events, rangeStart, rangeEnd, view
                       <p className="text-xs font-medium truncate">{r.name ?? r.email}</p>
                       <p className="text-[10px] text-muted-foreground truncate">
                         {r.roleLabel}
-                        {!r.isParticipant && (
+                        {/* A row present only because of an absence is not an "eligible" row. */}
+                        {!r.isParticipant && !r.isOutOfOfficeOnly && (
                           <span className="ml-1 rounded border px-1 text-[9px]" data-testid="rp-eligible-marker" title="Eligible for assignment — not taking part in this work yet">
                             Eligible
                           </span>
@@ -708,6 +742,47 @@ export function ResourceTimeline({ resources, events, rangeStart, rangeEnd, view
                         style={{ left: i * pxPerDay, width: pxPerDay }}
                       />
                     ))}
+                    {(outOfOfficeByResource.get(r.id) ?? []).map((a) => {
+                      const m = getClippedBarMetrics(dateOnlyAsLocalDate(a.startDate), dateOnlyAsLocalDate(a.endDate), visibleStart, visibleEnd, pxPerDay, totalWidth);
+                      if (!m.isVisible) return null;
+                      const oooCorner = cn(m.continuesBefore ? "rounded-l-none" : "rounded-l-md", m.continuesAfter ? "rounded-r-none" : "rounded-r-md");
+                      return (
+                        <div key={`ooo:${a.id}`}>
+                          {/* Shaded unavailable range — behind the bars, never catches the pointer. */}
+                          <div
+                            aria-hidden
+                            data-testid="rp-ooo-shade"
+                            className="absolute top-0 bottom-0 pointer-events-none"
+                            style={{ left: m.left, width: m.width, backgroundColor: OUT_OF_OFFICE_DISPLAY.color, opacity: OUT_OF_OFFICE_DISPLAY.shadeOpacity }}
+                          />
+                          {/* Not draggable / resizable / reassignable: no pointer handlers, not a drop source. */}
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <div
+                                tabIndex={0}
+                                role="note"
+                                aria-label={`${r.name ?? r.email} — Out of Office ${oooRangeText(a)}`}
+                                data-testid="rp-ooo-bar"
+                                data-user-id={r.id}
+                                data-start={a.startDate}
+                                data-end={a.endDate}
+                                draggable={false}
+                                className={cn("absolute select-none cursor-default overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-ring", oooCorner)}
+                                style={{ left: m.left, width: m.width, top: LANE_TOP, height: BAR_H, backgroundColor: OUT_OF_OFFICE_DISPLAY.color, color: OUT_OF_OFFICE_DISPLAY.textColor }}
+                              >
+                                <span className="absolute inset-0 flex items-center px-2 text-[11px] font-medium truncate pointer-events-none">{OUT_OF_OFFICE_DISPLAY.label}</span>
+                              </div>
+                            </TooltipTrigger>
+                            <TooltipContent>
+                              <p className="font-medium">Out of Office</p>
+                              <p className="text-xs text-muted-foreground">{r.name ?? r.email}</p>
+                              <p className="text-xs">{oooRangeText(a)}</p>
+                              {a.notes && <p className="text-xs text-muted-foreground mt-1 whitespace-pre-line max-w-[16rem]">{a.notes}</p>}
+                            </TooltipContent>
+                          </Tooltip>
+                        </div>
+                      );
+                    })}
                     {rowEvents.map((e) => {
                       const metrics = getClippedBarMetrics(
                         dateOnlyAsLocalDate(e.start!),
@@ -726,8 +801,10 @@ export function ResourceTimeline({ resources, events, rangeStart, rangeEnd, view
 
                       const { left, width, continuesBefore, continuesAfter } = metrics;
                       const barKey = `${r.id}:${e.id}`;
-                      const lane = laneByEvent.get(barKey) ?? 0;
+                      const lane = (laneByEvent.get(barKey) ?? 0) + laneOffsetFor(r.id);
                       const top = LANE_TOP + lane * (BAR_H + LANE_GAP);
+                      // Existing overlap with this employee's absence — shown, never changed.
+                      const conflicts = (outOfOfficeByResource.get(r.id) ?? []).filter((a) => overlapsAbsence(e.start!, e.end!, a));
                       // Background = classification ONLY (one shared resolver, both
                       // timeline modes) — never status/priority/overdue/project.
                       // Status stays in the tooltip below.
@@ -756,10 +833,20 @@ export function ResourceTimeline({ resources, events, rangeStart, rangeEnd, view
                           style={{ backgroundColor: classification.color, color: classification.textColor }}
                           data-testid="rp-activity-bar"
                           data-classification={classification.key}
+                          data-ooo-conflict={conflicts.length > 0 ? "true" : undefined}
                         >
-                          <span className="absolute inset-0 flex items-center px-2 text-[11px] font-medium truncate pointer-events-none">
+                          <span className={cn("absolute inset-0 flex items-center px-2 text-[11px] font-medium truncate pointer-events-none", conflicts.length > 0 && "pr-6")}>
                             {e.projectTitle ? `${e.projectTitle} — ${e.title}` : e.title}
                           </span>
+                          {conflicts.length > 0 && (
+                            <span
+                              data-testid="rp-ooo-conflict"
+                              aria-label="Conflicts with Out of Office"
+                              className="absolute right-0.5 top-1/2 -translate-y-1/2 flex h-4 w-4 items-center justify-center rounded-full bg-white text-red-700 ring-1 ring-red-700 pointer-events-none"
+                            >
+                              <AlertTriangle className="h-2.5 w-2.5" />
+                            </span>
+                          )}
                         </div>
                       );
 
@@ -802,6 +889,11 @@ export function ResourceTimeline({ resources, events, rangeStart, rangeEnd, view
                                 </span>
                               )}
                             </div>
+                            {conflicts.length > 0 && (
+                              <p className="text-xs font-medium text-red-600 dark:text-red-400 mt-1" data-testid="rp-ooo-conflict-text">
+                                Conflicts with Out of Office: {conflicts.map(oooRangeText).join(", ")}
+                              </p>
+                            )}
                             {e.isFallbackDate && (
                               <p className="text-xs text-muted-foreground italic">Single-day estimate — only one of start/due date is set.</p>
                             )}

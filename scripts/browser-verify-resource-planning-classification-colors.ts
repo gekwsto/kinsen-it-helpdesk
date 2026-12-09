@@ -8,7 +8,7 @@
  *      Day-to-Day Task #79248a > Extra Requirement #0b55bc > Originally Planned #94a3b8
  *    (both flags -> Day-to-Day Task), regardless of status;
  *  - every bar on the board uses only those three colors;
- *  - the legend lists exactly the three classifications and colors;
+ *  - the legend lists exactly the three classifications and colors, then Out of Office (#779801);
  *  - hover (editable and read-only bars) and an in-progress drag keep the
  *    classification background; the drag gesture still works (released
  *    without a day change -> no PATCH, dates unchanged);
@@ -161,8 +161,9 @@ async function main() {
       check(`[${mode}] no gradient / background image on any bar`, gradients === 0);
       const legend = page.getByTestId("rp-classification-legend");
       const legendItems = await legend.locator("span.flex").evaluateAll((els) => els.map((el) => ({ label: (el.textContent ?? "").trim(), color: getComputedStyle(el.querySelector("span")!).backgroundColor })));
-      check(`[${mode}] legend shows exactly the three classifications with their colors`,
-        JSON.stringify(legendItems) === JSON.stringify([{ label: "Day-to-Day Task", color: rgb(DAY_TO_DAY) }, { label: "Extra Requirement", color: rgb(EXTRA) }, { label: "Originally Planned", color: rgb(PLANNED) }]), JSON.stringify(legendItems));
+      // The three Activity classifications (unchanged, in precedence order) + Out of Office (#779801), last.
+      check(`[${mode}] legend shows exactly the three classifications with their colors, then Out of Office`,
+        JSON.stringify(legendItems) === JSON.stringify([{ label: "Day-to-Day Task", color: rgb(DAY_TO_DAY) }, { label: "Extra Requirement", color: rgb(EXTRA) }, { label: "Originally Planned", color: rgb(PLANNED) }, { label: "Out of Office", color: rgb("#779801") }]), JSON.stringify(legendItems));
       const ratios = await Promise.all(fixtures.map(async (f) => { const bar = barFor(page, f.title); return contrast(await textColorOf(bar), await bg(bar)); }));
       check(`[${mode}] light mode: bar text readable on every bar, all three classifications (min ${Math.min(...ratios).toFixed(2)}:1 >= 4.5)`, ratios.every((r) => r >= 4.5));
     }

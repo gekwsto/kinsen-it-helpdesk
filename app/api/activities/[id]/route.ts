@@ -8,6 +8,8 @@ import { diffActivityWorkspaces, setActivityWorkspaces, linkActivityToProject, a
 class WorkspaceAuthorizationError extends Error {}
 /** In-transaction destination re-check of a cross-Department move — same 403 contract as the pre-transaction check. */
 class DestinationDepartmentAuthorizationError extends WorkspaceAuthorizationError {}
+/** A Resource Planning move that would introduce an Out of Office conflict (409). */
+class OutOfOfficeConflictError extends Error {}
 import { prisma } from "@/lib/prisma";
 import { requireAuth, hasDepartmentPermission } from "@/lib/permissions";
 import { canActOnEntity, hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
@@ -26,6 +28,8 @@ import { resolveActivityExpectedDays } from "@/lib/project-duration";
 import { computeActivityFinancials } from "@/lib/services/project-financials-service";
 import { getAppendSequenceLocked, normalizeProjectSequenceLocked, isRequestOriginProject } from "@/lib/services/activity-sequence-service";
 import { Role, ActivityStatus } from "@prisma/client";
+import { resolveResourcePlanningActivityDates, type TimelineMode } from "@/lib/timeline-mode";
+import { findIntroducedOutOfOfficeConflicts, outOfOfficeConflictMessage } from "@/lib/services/out-of-office-service";
 
 // Every field the Activity List (table) or Grid (card) view actually
 // renders, or that any real Activity-list page's filters/sorting/scope
@@ -194,6 +198,12 @@ export async function PATCH(
 
     const body = await req.json();
     const data = updateActivitySchema.parse(body);
+    // Sent ONLY by the Resource Planning board's drag-and-drop (the mode whose
+    // dates the board shows). Enables the Out of Office availability check
+    // below; every other caller (edit form, Gantt, …) is unaffected — no
+    // global scheduling restriction.
+    const resourcePlanningMode: TimelineMode | null =
+      body && (body.resourcePlanningMode === "expected" || body.resourcePlanningMode === "actual") ? body.resourcePlanningMode : null;
 
     // Multi-Workspace authorization (workspace-authorization-service):
     //  - operational fields (title, dates, status, completion/reopening, …):
@@ -631,6 +641,34 @@ export async function PATCH(
         }
         if (ownerId && ownerId !== cur.ownerId && !(await canAssignActivityUser(actorRef, assignWs, ownerId))) throw new WorkspaceAuthorizationError("The selected Owner is not a valid user for Activities in this department.");
       }
+      // Resource Planning availability (Activity row locked above): reject a
+      // move — new dates and/or reassignment — that introduces a new Out of
+      // Office conflict (another absence or another employee) or increases
+      // an existing one's overlapping days. Removing or reducing a conflict,
+      // or keeping it at the same severity, is allowed; nothing is
+      // rescheduled. Dates are the board's own mode (lib/timeline-mode.ts),
+      // before vs after this write — Expected and Actual alike.
+      if (resourcePlanningMode) {
+        const before = await tx.projectActivity.findUniqueOrThrow({
+          where: { id },
+          select: { startDate: true, dueDate: true, expectedStartDate: true, expectedFinishDate: true, assignedUsers: { select: { id: true } } },
+        });
+        const after = {
+          startDate: startDate !== undefined ? (startDate ? new Date(startDate) : null) : before.startDate,
+          dueDate: dueDate !== undefined ? (dueDate ? new Date(dueDate) : null) : before.dueDate,
+          expectedStartDate: expectedStartDate !== undefined ? effectiveExpectedStart : before.expectedStartDate,
+          expectedFinishDate: expectedFinishDate !== undefined ? effectiveExpectedFinish : before.expectedFinishDate,
+        };
+        const beforeDates = resolveResourcePlanningActivityDates(before, resourcePlanningMode);
+        const afterDates = resolveResourcePlanningActivityDates(after, resourcePlanningMode);
+        const beforeUsers = before.assignedUsers.map((u) => u.id);
+        const introduced = await findIntroducedOutOfOfficeConflicts(
+          tx,
+          { userIds: beforeUsers, start: beforeDates.start, end: beforeDates.end },
+          { userIds: assignedUserIds !== undefined ? Array.from(new Set(assignedUserIds)) : beforeUsers, start: afterDates.start, end: afterDates.end }
+        );
+        if (introduced.length > 0) throw new OutOfOfficeConflictError(outOfOfficeConflictMessage(introduced));
+      }
       // The lock + append-position computation happen in the SAME
       // transaction as the write below, so two concurrent moves into the
       // same Project can never land on the same position.
@@ -796,6 +834,7 @@ export async function PATCH(
   } catch (error: any) {
     if (error instanceof DestinationDepartmentAuthorizationError) return NextResponse.json({ error: error.message, code: "forbidden_department", field: "projectId" }, { status: 403 });
     if (error instanceof WorkspaceAuthorizationError) return NextResponse.json({ error: error.message, code: "forbidden_workspace" }, { status: 403 });
+    if (error instanceof OutOfOfficeConflictError) return NextResponse.json({ error: error.message, code: "out_of_office_conflict" }, { status: 409 });
     if (error instanceof WorkspaceRuleError) {
       return NextResponse.json({ error: error.message, code: error.code, field: "implementationWorkspaces", details: error.details }, { status: 400 });
     }
