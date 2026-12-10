@@ -134,6 +134,19 @@ export async function PATCH(req: NextRequest) {
     if (!parsed.success) return zodErrorResponse(parsed.error);
     const data = parsed.data;
 
+    // System-managed status (Ticket Merge "Merged"): it may be renamed,
+    // recoloured or reordered, but must stay closed, active and non-default.
+    if (existing.systemKey) {
+      if (data.isActive === false || data.isClosed === false || data.isDefault === true) {
+        return NextResponse.json(
+          apiError("system_item_locked", "This is a system-managed status: it must stay active, closed and non-default.", {
+            field: data.isActive === false ? "isActive" : data.isClosed === false ? "isClosed" : "isDefault",
+          }),
+          { status: 409 }
+        );
+      }
+    }
+
     const removesDefault =
       existing.isDefault &&
       existing.isActive &&
@@ -194,6 +207,10 @@ export async function DELETE(req: NextRequest) {
     } catch (error: any) {
       if (error.message === "Unauthorized") return unauthorizedResponse();
       return forbiddenResponse("You do not have permission to delete statuses in this department.");
+    }
+
+    if (existing.systemKey) {
+      return NextResponse.json(apiError("system_item_locked", "This is a system-managed status and cannot be deleted."), { status: 409 });
     }
 
     if (existing.isDefault && existing.isActive && (await isLastActiveDefaultStatusInDepartment(id, existing.departmentId))) {

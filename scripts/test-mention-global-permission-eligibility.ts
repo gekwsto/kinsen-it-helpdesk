@@ -226,10 +226,15 @@ async function main() {
     const deptAActivityViewer = await makeUser("depta-activity-viewer", noopGlobal.id);
     await grantManualMembership(deptAActivityViewer.id, deptA.id, { customRoleId: deptAActivityRole.id });
 
-    // 1. Ticket sanity (department-scoped ticket.view, unchanged branch).
-    const ticketViewerRole = await makeCustomRole("TICKET_VIEWER", RoleScope.DEPARTMENT, ["ticket.view"]);
+    // 1. Ticket sanity. Owner decision (Option B, list-based access): a
+    // department member opens colleagues' tickets only with ticket.view.all;
+    // ticket.view alone is the own-only tier (ticketOwnOnly below).
+    const ticketViewerRole = await makeCustomRole("TICKET_VIEWER", RoleScope.DEPARTMENT, ["ticket.view", "ticket.view.all"]);
     const ticketViewer = await makeUser("ticket-viewer", noopGlobal.id);
     await grantManualMembership(ticketViewer.id, deptA.id, { customRoleId: ticketViewerRole.id });
+    const ticketOwnOnlyRole = await makeCustomRole("TICKET_OWN_ONLY", RoleScope.DEPARTMENT, ["ticket.view"]);
+    const ticketOwnOnly = await makeUser("ticket-own-only", noopGlobal.id);
+    await grantManualMembership(ticketOwnOnly.id, deptA.id, { customRoleId: ticketOwnOnlyRole.id });
 
     // 9/10. An ineligible (Department-B-only) user — for the crafted-id and no-access-granted checks.
     const deptBOnlyRole = await makeCustomRole("DEPTB_ONLY", RoleScope.DEPARTMENT, ["project.view", "activity.view"]);
@@ -287,11 +292,12 @@ async function main() {
     const RUN_TAG = String(RUN_ID);
 
     // ── 1. Ticket Internal Notes continue finding eligible users ──
-    console.log("\n1. Ticket Internal Notes continue finding eligible users (non-regression, canViewTicket branch untouched) ===\n");
+    console.log("\n1. Ticket Internal Notes find exactly the users who can open the ticket (canViewTicket, list-based) ===\n");
     const ticketSearchRes = await search("ticket", ticket.id, RUN_TAG);
     check("1a. Ticket mention search -> 200", ticketSearchRes.status === 200);
     const ticketSearchBody = await ticketSearchRes.json();
-    check("1b. The Department A ticket viewer is found", ticketSearchBody.some((c: any) => c.id === ticketViewer.id));
+    check("1b. The Department A ticket viewer (ticket.view.all) is found", ticketSearchBody.some((c: any) => c.id === ticketViewer.id));
+    check("1c. A Department A member with ticket.view but NOT ticket.view.all is NOT found (own-only tier, Option B)", !ticketSearchBody.some((c: any) => c.id === ticketOwnOnly.id));
 
     // ── 2. Project Notes find a GLOBAL project.view candidate with no DepartmentMembership ──
     console.log("\n2. Project Notes: a candidate with GLOBAL project.view and NO DepartmentMembership is found ===\n");

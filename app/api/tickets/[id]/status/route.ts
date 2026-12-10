@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
+import { classifyParentLifecycle, recordParentLifecycleOnChildren, publishParentStatusToChildren, notifyParentLifecycle } from "@/lib/services/ticket-merge-notification-service";
+import { isMergedChild, mergedChildReadOnlyResponse, isSystemManagedStatusId, systemStatusNotAssignableResponse } from "@/lib/ticket-merge-guards";
 import { after } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/permissions";
-import { canActOnEntity, validateTicketConfigOwnership } from "@/lib/services/department-scope-service";
+import { canActOnEntity, canViewTicket, validateTicketConfigOwnership } from "@/lib/services/department-scope-service";
 import { getDefaultLegacyDepartmentId } from "@/lib/services/department-service";
 import { changeStatusSchema } from "@/lib/validations";
 import { isResolutionStatus } from "@/lib/resolution-time";
@@ -21,6 +23,12 @@ export async function PATCH(
     const ticket = await prisma.ticket.findUnique({ where: { id } });
     if (!ticket) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
+    // Read precondition (owner decision, Option B): a ticket the caller
+    // cannot open (canViewTicket — the list-based read policy) is never
+    // mutated or echoed back. Visibility alone grants nothing: the action
+    // permission below is still required.
+    if (!(await canViewTicket(session.user.id, session.user.role, ticket))) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+
     // Users can close/cancel their own tickets; those with department-scoped
     // ticket.changeStatus can change any ticket in their department.
     const canChange = await canActOnEntity(
@@ -33,8 +41,15 @@ export async function PATCH(
 
     if (!canChange) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
+    // Ticket Merge: a merged child is read-only for everyone (lifecycle
+    // invariant, privileged roles included) — see lib/ticket-merge-guards.ts.
+    if (isMergedChild(ticket)) return mergedChildReadOnlyResponse();
+
     const body = await req.json();
     const { statusId, cancelReasonId, resolutionTimeMinutes } = changeStatusSchema.parse(body);
+
+    // The system-managed Merged status is applied only by the merge operation.
+    if (await isSystemManagedStatusId(statusId)) return systemStatusNotAssignableResponse();
 
     // A submitted statusId must belong to THIS ticket's own department —
     // never silently accepted from a different one (see
@@ -70,6 +85,13 @@ export async function PATCH(
 
     // Status change, its history entry and (if submitted) the resolution
     // time + its own audit entry commit atomically.
+    // Ticket Merge: a status change on a PARENT is propagated to its merged
+    // children (system update/history recorded in the SAME transaction;
+    // notifications only after commit). No-op without children.
+    const lifecycleEvent = classifyParentLifecycle(oldStatus, newStatus);
+    let lifecycleInstanceKey = "";
+    let childIds: string[] = [];
+
     const updated = await prisma.$transaction(async (tx) => {
       const result = await tx.ticket.update({
         where: { id: id },
@@ -84,7 +106,7 @@ export async function PATCH(
         },
       });
 
-      await tx.ticketHistory.create({
+      const historyRow = await tx.ticketHistory.create({
         data: {
           ticketId: id,
           changedById: session.user.id,
@@ -94,6 +116,18 @@ export async function PATCH(
           description: `Status changed from "${oldStatus?.name}" to "${newStatus?.name}"`,
         },
       });
+      lifecycleInstanceKey = historyRow.id;
+      if (lifecycleEvent && newStatus) {
+        childIds = await recordParentLifecycleOnChildren(tx, {
+          parentId: id,
+          parentTicketNumber: ticket.ticketNumber,
+          event: lifecycleEvent,
+          statusName: newStatus.name,
+          actorId: session.user.id,
+        });
+      } else {
+        childIds = (await tx.ticket.findMany({ where: { mergedIntoId: id }, select: { id: true } })).map((c) => c.id);
+      }
 
       if (submitsResolutionTime) {
         const change = await setTicketResolutionTimeInTransaction(tx, {
@@ -111,6 +145,12 @@ export async function PATCH(
       closedAt: updated.closedAt?.toISOString() ?? null,
       resolutionTimeMinutes: updated.resolutionTimeMinutes,
     });
+    if (childIds.length > 0) {
+      publishParentStatusToChildren(childIds, session.user.id, { name: updated.status.name, color: updated.status.color, isClosed: updated.status.isClosed });
+      if (lifecycleEvent) {
+        after(() => notifyParentLifecycle({ parentId: id, event: lifecycleEvent, instanceKey: lifecycleInstanceKey, actorId: session.user.id }));
+      }
+    }
 
     // Only a REAL open->closed transition, never merely "the new status
     // happens to be closed" — that distinction matters for a closed->closed

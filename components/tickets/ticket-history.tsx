@@ -13,6 +13,7 @@ import {
   Paperclip,
   Plus,
   Clock,
+  Merge,
 } from "lucide-react";
 import { formatResolutionTime } from "@/lib/resolution-time";
 
@@ -43,6 +44,9 @@ const HISTORY_ICONS: Record<TicketHistoryType, React.ElementType> = {
   ATTACHMENT_ADDED: Paperclip,
   CANCEL_REASON_SET: XCircle,
   RESOLUTION_TIME_CHANGE: Clock,
+  TICKET_MERGED: Merge,
+  TICKETS_MERGED_IN: Merge,
+  PARENT_LIFECYCLE_UPDATE: Merge,
 };
 
 const HISTORY_COLORS: Record<TicketHistoryType, string> = {
@@ -58,6 +62,9 @@ const HISTORY_COLORS: Record<TicketHistoryType, string> = {
   ATTACHMENT_ADDED: "bg-slate-100 dark:bg-gray-800 text-slate-700 dark:text-gray-300",
   CANCEL_REASON_SET: "bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-400",
   RESOLUTION_TIME_CHANGE: "bg-teal-100 dark:bg-teal-900/30 text-teal-700 dark:text-teal-400",
+  TICKET_MERGED: "bg-violet-100 dark:bg-violet-900/30 text-violet-700 dark:text-violet-300",
+  TICKETS_MERGED_IN: "bg-violet-100 dark:bg-violet-900/30 text-violet-700 dark:text-violet-300",
+  PARENT_LIFECYCLE_UPDATE: "bg-violet-100 dark:bg-violet-900/30 text-violet-700 dark:text-violet-300",
 };
 
 /** RESOLUTION_TIME_CHANGE stores raw minutes (NULL = not recorded) — shown formatted, including the NULL side. */

@@ -12,6 +12,10 @@ import {
   hasEffectiveEntityPermission,
 } from "@/lib/services/department-scope-service";
 import { getDefaultLegacyDepartmentId } from "@/lib/services/department-service";
+import { ORDINARY_STATUS_WHERE } from "@/lib/services/ticket-merge-status";
+import { getMergedParentSummary, getVisibleMergedChildren } from "@/lib/services/ticket-merge-service";
+import { MergedChildBanner } from "@/components/tickets/merged-child-banner";
+import { MergedTicketsSection } from "@/components/tickets/merged-tickets-section";
 import { getAssignableUsersForTicket } from "@/lib/services/assignment-eligibility-service";
 import { notFound, redirect } from "next/navigation";
 import Link from "next/link";
@@ -178,6 +182,15 @@ export default async function TicketDetailPage({
   ]);
 
   // Requesters can always reply to their own ticket (even without ticket.reply perm)
+  // Ticket Merge: a merged child is read-only for EVERY viewer (lifecycle
+  // invariant, privileged roles included) — every mutation capability is
+  // forced off here; the API routes enforce the same (lib/ticket-merge-guards.ts).
+  // Viewing (comments, attachments, history) is unchanged.
+  // The `writable` mask below is applied where the client props are built,
+  // so view-side decisions (history, internal-note visibility) are unchanged.
+  const isMergedChildTicket = !!ticket.mergedIntoId;
+  const writable = !isMergedChildTicket;
+
   const canReply = canReplyPerm || isRequester;
   const canViewHistory = canChangeStatus || canInternalNote || canAssign;
   const needsAdminData = canChangeStatus || canAssign;
@@ -193,7 +206,8 @@ export default async function TicketDetailPage({
       ? Promise.all([
           canChangeStatus && effectiveDeptId
             ? prisma.ticketStatus.findMany({
-                where: { AND: [{ isActive: true }, buildStatusWhere(effectiveDeptId)] },
+                // Never the system-managed Merged status (merge-only).
+                where: { AND: [{ isActive: true }, ORDINARY_STATUS_WHERE, buildStatusWhere(effectiveDeptId)] },
                 orderBy: { order: "asc" },
               })
             : Promise.resolve([]),
@@ -223,6 +237,17 @@ export default async function TicketDetailPage({
       : Promise.resolve([]),
   ]);
 
+  // Ticket Merge read models — only what THIS viewer may see: the parent's
+  // number/status (always safe on a child) plus subject/link only with
+  // independent parent access; on a parent, only the children the viewer
+  // can access (the list IS the visible set — no count of hidden ones).
+  const mergeViewer = { userId: session.user.id, role };
+  const [mergedParent, mergedChildren, totalMergedChildren] = await Promise.all([
+    ticket.mergedIntoId ? getMergedParentSummary(mergeViewer, ticket.mergedIntoId) : Promise.resolve(null),
+    ticket.mergedIntoId ? Promise.resolve([]) : getVisibleMergedChildren(mergeViewer, ticket.id),
+    ticket.mergedIntoId ? Promise.resolve(0) : prisma.ticket.count({ where: { mergedIntoId: ticket.id } }),
+  ]);
+
   const props: TicketDetailClientProps = {
     ticketId: ticket.id,
     ticketNumber: ticket.ticketNumber,
@@ -234,6 +259,8 @@ export default async function TicketDetailPage({
     sourceUrl: ticket.sourceUrl,
     externalMetadata: (ticket.externalMetadata as Record<string, unknown> | null) ?? null,
     isAdmin: isAdminUser,
+    // Either side of a merge is protected from deletion (API returns 409 too).
+    canDelete: writable && totalMergedChildren === 0,
     isRequester,
     initialCancelReasonId: ticket.cancelReasonId,
     cancelReasons: (cancelReasons as Array<{ id: string; name: string }>).map((r) => ({ id: r.id, name: r.name })),
@@ -251,18 +278,18 @@ export default async function TicketDetailPage({
       ? { id: ticket.subDepartment.id, name: ticket.subDepartment.name }
       : null,
     allDepartments: allDepartments.map((d) => ({ id: d.id, name: d.name })),
-    canChangeDepartment,
+    canChangeDepartment: writable && canChangeDepartment,
     shareWithDepartment: ticket.shareWithDepartment,
     shareWithSubDepartment: ticket.shareWithSubDepartment,
-    canShareDepartment,
-    canShareSubDepartment,
+    canShareDepartment: writable && canShareDepartment,
+    canShareSubDepartment: writable && canShareSubDepartment,
     project: ticket.project
       ? { id: ticket.project.id, title: ticket.project.title }
       : null,
     activity: ticket.activity
       ? { id: ticket.activity.id, title: ticket.activity.title }
       : null,
-    canLinkProjectActivity,
+    canLinkProjectActivity: writable && canLinkProjectActivity,
     effectiveDepartmentId: effectiveDeptId ?? null,
     canCreateProjectInDept,
     canCreateActivityInDept,
@@ -350,13 +377,13 @@ export default async function TicketDetailPage({
     })),
     currentUserId: session.user.id,
     userRole: role,
-    canReply,
-    canInternalNote,
-    canChangeStatus,
-    canAssign,
+    canReply: writable && canReply,
+    canInternalNote: writable && canInternalNote,
+    canChangeStatus: writable && canChangeStatus,
+    canAssign: writable && canAssign,
     canViewHistory,
     initialResolutionTimeMinutes: ticket.resolutionTimeMinutes,
-    canEditResolutionTime,
+    canEditResolutionTime: writable && canEditResolutionTime,
     statuses: statuses.map((s) => ({ id: s.id, name: s.name, color: s.color })),
     priorities: priorities.map((p) => ({
       id: p.id,
@@ -386,7 +413,30 @@ export default async function TicketDetailPage({
         </span>
       </div>
 
+      {ticket.mergedIntoId && mergedParent && (
+        <MergedChildBanner
+          ticketId={ticket.id}
+          mergedAt={ticket.mergedAt?.toISOString() ?? null}
+          parent={mergedParent}
+        />
+      )}
+
       <TicketDetailClient {...props} />
+
+      {mergedChildren.length > 0 && (
+        <MergedTicketsSection
+          parentId={ticket.id}
+          tickets={mergedChildren.map((c) => ({
+            id: c.id,
+            ticketNumber: c.ticketNumber,
+            title: c.title,
+            requesterName: c.requester.name ?? c.requester.email,
+            status: c.status,
+            mergedAt: c.mergedAt?.toISOString() ?? null,
+            mergedByName: c.mergedBy ? c.mergedBy.name ?? c.mergedBy.email : null,
+          }))}
+        />
+      )}
     </div>
   );
 }

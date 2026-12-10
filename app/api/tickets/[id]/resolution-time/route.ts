@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { isMergedChild, mergedChildReadOnlyResponse } from "@/lib/ticket-merge-guards";
 import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/permissions";
 import { canViewTicket, hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
@@ -27,6 +28,10 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       hasEffectiveEntityPermission(session.user.id, session.user.role, session.user.customRoleId, ticket.departmentId, "ticket.resolutionTime.edit"),
     ]);
     if (!canView || !canEdit) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+
+    // Ticket Merge: a merged child is read-only for everyone (lifecycle
+    // invariant, privileged roles included) — see lib/ticket-merge-guards.ts.
+    if (isMergedChild(ticket)) return mergedChildReadOnlyResponse();
 
     const { resolutionTimeMinutes } = updateResolutionTimeSchema.parse(await req.json());
 

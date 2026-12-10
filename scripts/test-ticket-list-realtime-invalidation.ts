@@ -238,7 +238,7 @@ async function main() {
       ensureCategoryForDepartment(prisma, deptA.id, { name: "Hardware", description: null, color: "#6366f1" }),
     ]);
     const openStatusB = await prisma.ticketStatus.findFirstOrThrow({ where: { departmentId: deptB.id, isDefault: true } });
-    const closedStatusA = await prisma.ticketStatus.findFirstOrThrow({ where: { departmentId: deptA.id, isClosed: true } });
+    const closedStatusA = await prisma.ticketStatus.findFirstOrThrow({ where: { departmentId: deptA.id, isClosed: true, systemKey: null } }); // an ordinary closed status (not the system-managed Merged status, which can never be set manually)
 
     const admin = await prisma.user.create({ data: { email: `rt-invalidation-admin-${RUN_ID}@kinsen.gr`, role: Role.ADMIN, authProvider: AuthProvider.CREDENTIALS } });
     userIds.push(admin.id);

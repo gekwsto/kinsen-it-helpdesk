@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
+import { isMergedChild, mergedChildReadOnlyResponse, countMergedChildren, mergeGroupProtectedResponse } from "@/lib/ticket-merge-guards";
 import { prisma } from "@/lib/prisma";
 import { requireAuth, hasDepartmentPermission } from "@/lib/permissions";
-import { canActOnEntity, resolveDefaultStatusId, findEquivalentDepartmentConfig, viewAllRoleCovers } from "@/lib/services/department-scope-service";
+import { canActOnEntity, canViewTicket, resolveDefaultStatusId, findEquivalentDepartmentConfig, viewAllRoleCovers } from "@/lib/services/department-scope-service";
 import { getMembership } from "@/lib/services/department-membership-service";
 import { validateSubDepartmentInDepartment } from "@/lib/services/sub-department-service";
 import { changeTicketDepartmentSchema } from "@/lib/validations";
@@ -29,17 +30,27 @@ export async function PATCH(
         departmentId: true,
         subDepartmentId: true,
         shareWithSubDepartment: true,
+        shareWithDepartment: true,
+        requesterId: true,
+        assignedAgentId: true,
         categoryId: true,
         priorityId: true,
         statusId: true,
         cancelReasonId: true,
         projectId: true,
         activityId: true,
+        mergedIntoId: true,
       },
     });
     if (!ticket) {
       return NextResponse.json({ error: "Ticket not found", code: "ticket_not_found" }, { status: 404 });
     }
+
+    // Read precondition (owner decision, Option B): a ticket the caller
+    // cannot open (canViewTicket — the list-based read policy) is never
+    // mutated or echoed back. Visibility alone grants nothing: the action
+    // permission below is still required.
+    if (!(await canViewTicket(session.user.id, session.user.role, ticket))) return NextResponse.json({ error: "Forbidden", code: "ticket_access_denied" }, { status: 403 });
 
     const canChange = await canActOnEntity(
       session.user.id,
@@ -50,6 +61,13 @@ export async function PATCH(
     );
     if (!canChange) {
       return NextResponse.json({ error: "Forbidden", code: "missing_permission" }, { status: 403 });
+    }
+
+    // Ticket Merge: a merged child is read-only; a parent cannot move away
+    // from its merged children (merges are same-department only).
+    if (isMergedChild(ticket)) return mergedChildReadOnlyResponse();
+    if ((await countMergedChildren(ticket.id)) > 0) {
+      return mergeGroupProtectedResponse("This ticket has merged tickets and cannot be moved to another department.");
     }
 
     const body = await req.json();

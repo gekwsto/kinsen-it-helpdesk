@@ -72,6 +72,7 @@ async function main() {
   const departmentIds: string[] = [];
   const userIds: string[] = [];
   const ticketIds: string[] = [];
+  const customRoleIds: string[] = [];
   const membershipIds: string[] = [];
 
   try {
@@ -102,6 +103,32 @@ async function main() {
 
     const { POST } = await import("@/app/api/tickets/route");
     const { GET } = await import("@/app/api/tickets/route");
+
+    // ══════════════ 0. Create Tickets to Own Department (ticket.createOwnDepartment) ══════════════
+    // Since 20261222090000_ticket_merge a plain member may NOT address a
+    // ticket to their own department by default (see
+    // scripts/test-own-department-ticket-rule.ts for the full matrix). This
+    // file's §1/§3 deliberately exercise the own-department path, so
+    // requesterA is first proven denied, then granted the permission
+    // department-scoped to Dept A only (never Dept B).
+    console.log("\n=== 0. Own-department default restriction ===\n");
+    currentSession = { user: { id: requesterA.id, role: Role.USER, customRoleId: null } };
+    const ownDeniedRes = await POST(
+      new NextRequest("http://localhost/api/tickets", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ title: "Own department without grant", description: "Must be refused by the own-department rule.", departmentId: deptA.id, categoryId: categoryA.id }),
+      })
+    );
+    const ownDeniedBody = await ownDeniedRes.json();
+    check("Without ticket.createOwnDepartment: POST to own Dept A -> 403 own_department_ticket_creation_not_allowed", ownDeniedRes.status === 403 && ownDeniedBody.code === "own_department_ticket_creation_not_allowed");
+    const ownDeptRole = await prisma.customRole.create({ data: { key: `DEPT_SELECTOR_OWN_${RUN_ID}`, name: `Dept selector own ${RUN_ID}`, scope: "DEPARTMENT", isActive: true } });
+    customRoleIds.push(ownDeptRole.id);
+    for (const key of ["ticket.create", "ticket.view", "ticket.reply", "ticket.createOwnDepartment"]) {
+      const perm = await prisma.permission.findUniqueOrThrow({ where: { key } });
+      await prisma.rolePermission.create({ data: { roleKey: ownDeptRole.key, permissionId: perm.id } });
+    }
+    await membershipFixture.update({ where: { id: membershipA.id }, data: { customRoleId: ownDeptRole.id } });
 
     // ══════════════ 1. Legitimate: requesterA submits Dept A (their own, permitted) ══════════════
     console.log("\n=== 1. Legitimate department selection ===\n");
@@ -205,6 +232,9 @@ async function main() {
       await prisma.ticket.deleteMany({ where: { id: { in: ticketIds } } });
       await prisma.departmentMembership.deleteMany({ where: { id: { in: membershipIds } } });
       await prisma.user.deleteMany({ where: { id: { in: userIds } } });
+      const ownRoleKeys = (await prisma.customRole.findMany({ where: { id: { in: customRoleIds } }, select: { key: true } })).map((r) => r.key);
+      await prisma.rolePermission.deleteMany({ where: { roleKey: { in: ownRoleKeys } } });
+      await prisma.customRole.deleteMany({ where: { id: { in: customRoleIds } } });
       await prisma.ticketCategory.deleteMany({ where: { departmentId: { in: departmentIds } } });
       await prisma.ticketStatus.deleteMany({ where: { departmentId: { in: departmentIds } } });
       await prisma.department.deleteMany({ where: { id: { in: departmentIds } } });

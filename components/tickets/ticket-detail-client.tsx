@@ -132,6 +132,8 @@ export interface TicketDetailClientProps {
   currentUserId: string;
   userRole: Role;
   isAdmin: boolean;
+  /** False hides Delete even for admins (Ticket Merge: either side of a merge is protected). Defaults to true. */
+  canDelete?: boolean;
   isRequester: boolean;
   initialCancelReasonId: string | null;
   cancelReasons: Array<{ id: string; name: string }>;
@@ -190,6 +192,7 @@ export function TicketDetailClient({
   currentUserId,
   userRole,
   isAdmin,
+  canDelete = true,
   isRequester,
   initialCancelReasonId,
   cancelReasons,
@@ -282,9 +285,15 @@ export function TicketDetailClient({
           setAssignedAgent(a);
           break;
         }
+        case "TICKET_UPDATED": {
+          // Ticket Merge: this ticket was just merged — re-render from the
+          // server so it becomes read-only and shows the merge banner.
+          if ((event.payload as { merge?: { merged?: boolean } } | null)?.merge?.merged) router.refresh();
+          break;
+        }
       }
     },
-    []
+    [router]
   );
 
   useTicketRealtime(ticketId, handleEvent);
@@ -719,7 +728,7 @@ export function TicketDetailClient({
                   Cancel Ticket
                 </Button>
               )}
-              {isAdmin && (
+              {isAdmin && canDelete && (
               <Button
                 variant="destructive"
                 size="sm"

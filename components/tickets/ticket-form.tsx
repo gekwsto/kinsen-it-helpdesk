@@ -132,7 +132,7 @@ interface CreateTicketFormProps {
   categories: Array<{ id: string; name: string; departmentId: string | null }>;
   priorities: Array<{ id: string; name: string; color: string; level: number; departmentId: string | null }>;
   /** Every valid ticket DESTINATION department (every active department in the org — see getTicketDestinationDepartments) — NOT scoped to ones the requester belongs to. Always rendered, even when it's a single entry. */
-  departments: Array<{ id: string; name: string }>;
+  departments: Array<{ id: string; name: string; companyName?: string | null }>;
   /** Active workspace's department — pre-selected as the default destination, but always changeable via the always-rendered Department field above. */
   defaultDepartmentId?: string | null;
   /**
@@ -176,7 +176,7 @@ interface CreateTicketFormProps {
 export function CreateTicketForm({
   categories,
   priorities,
-  departments,
+  departments: initialDepartments,
   defaultDepartmentId,
   hasGlobalLinkPermission,
   linkPermissionDepartmentIds,
@@ -187,6 +187,12 @@ export function CreateTicketForm({
 }: CreateTicketFormProps) {
   const router = useRouter();
   const [isSubmitting, setIsSubmitting] = useState(false);
+  // Destination list as currently known to be eligible — starts from the
+  // server-filtered list; a destination the server later refuses (Create
+  // Tickets to Own Department, e.g. a membership/permission change since
+  // page load) is dropped from it and its selection cleared.
+  const [departments, setDepartments] = useState(initialDepartments);
+  const [destinationError, setDestinationError] = useState<string | null>(null);
   const [files, setFiles] = useState<File[]>([]);
   const [pendingComments, setPendingComments] = useState<string[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState<string>("");
@@ -463,6 +469,13 @@ export function CreateTicketForm({
 
       if (!res.ok) {
         const err = await res.json();
+        if (err?.code === "own_department_ticket_creation_not_allowed") {
+          // Stale eligibility: never keep (or silently re-submit to) a
+          // destination the server just refused.
+          setDepartments((prev) => prev.filter((d) => d.id !== data.departmentId));
+          setValue("departmentId", "" as any, { shouldValidate: false });
+          setDestinationError(err.error);
+        }
         throw new Error(err.error ?? "Failed to create ticket");
       }
 
@@ -615,16 +628,20 @@ export function CreateTicketForm({
                   Department <span className="text-destructive">*</span>
                 </Label>
                 <Select
-                  value={selectedDepartmentId ?? ""}
-                  onValueChange={(v) => setValue("departmentId", v, { shouldValidate: true })}
+                  value={selectedDepartmentId && departments.some((d) => d.id === selectedDepartmentId) ? selectedDepartmentId : ""}
+                  onValueChange={(v) => {
+                    setDestinationError(null);
+                    setValue("departmentId", v, { shouldValidate: true });
+                  }}
+                  disabled={departments.length === 0}
                 >
-                  <SelectTrigger>
-                    <SelectValue placeholder="Select department…" />
+                  <SelectTrigger data-testid="ticket-destination-department">
+                    <SelectValue placeholder={departments.length === 0 ? "No eligible departments" : "Select department…"} />
                   </SelectTrigger>
                   <SelectContent>
                     {departments.map((d) => (
                       <SelectItem key={d.id} value={d.id}>
-                        {d.name}
+                        {destinationLabel(d, departments)}
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -632,6 +649,16 @@ export function CreateTicketForm({
                 <p className="text-xs text-muted-foreground">
                   This selection determines the department the ticket will be sent to, not your own department.
                 </p>
+                {departments.length === 0 && (
+                  <p className="text-xs text-destructive" role="alert">
+                    There are no departments you can currently send a ticket to. Contact an administrator if you need to raise a ticket with your own department.
+                  </p>
+                )}
+                {destinationError && (
+                  <p className="text-xs text-destructive" role="alert" data-testid="destination-error">
+                    {destinationError}
+                  </p>
+                )}
                 {errors.departmentId && (
                   <p className="text-xs text-destructive">{errors.departmentId.message}</p>
                 )}
@@ -850,4 +877,10 @@ export function CreateTicketForm({
       </div>
     </form>
   );
+}
+
+/** Department label for the destination list — the Company is appended only when another listed department shares the same name (e.g. "IT" in two companies). */
+function destinationLabel(d: { id: string; name: string; companyName?: string | null }, all: Array<{ id: string; name: string; companyName?: string | null }>): string {
+  const duplicate = all.some((o) => o.id !== d.id && o.name.localeCompare(d.name, undefined, { sensitivity: "base" }) === 0);
+  return duplicate && d.companyName ? `${d.name} — ${d.companyName}` : d.name;
 }

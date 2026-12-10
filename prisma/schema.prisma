@@ -51,6 +51,15 @@ enum TicketHistoryType {
   // Manual Resolution Time edits (Ticket.resolutionTimeMinutes) — oldValue/
   // newValue hold the raw total minutes as text, NULL = "not recorded".
   RESOLUTION_TIME_CHANGE
+  // Ticket Merge (lib/services/ticket-merge-service.ts). TICKET_MERGED: on a
+  // child, it was merged into the parent (newValue = parent ticket number).
+  // TICKETS_MERGED_IN: on the parent, children were merged into it
+  // (newValue = comma-separated child ticket numbers). PARENT_LIFECYCLE_UPDATE:
+  // on a child, its parent was resolved/closed/reopened/cancelled — the
+  // child itself stays Merged.
+  TICKET_MERGED
+  TICKETS_MERGED_IN
+  PARENT_LIFECYCLE_UPDATE
 }
 
 enum AuthProvider {
@@ -1220,6 +1229,8 @@ model User {
   requestedTickets                     Ticket[]                             @relation("TicketRequester")
   assignedTickets                      Ticket[]                             @relation("TicketAgent")
   departmentChangedTickets             Ticket[]                             @relation("TicketDepartmentChangedBy")
+  // Ticket Merge operator — see Ticket.mergedBy.
+  ticketsMergedBy                      Ticket[]                             @relation("TicketMergedBy")
   ticketMessages                       TicketMessage[]
   ticketAttachments                    TicketAttachment[]
   ticketHistories                      TicketHistory[]
@@ -1371,6 +1382,12 @@ model TicketStatus {
   isClosed     Boolean    @default(false)
   isActive     Boolean    @default(true)
   order        Int        @default(0)
+  // Stable semantic identifier for a SYSTEM-MANAGED status — null for every
+  // ordinary, admin-configurable status. Only value today: "MERGED" (see
+  // lib/services/ticket-merge-status.ts), provisioned once per department
+  // and applied exclusively by the Ticket Merge operation. Never derived
+  // from the display name, which an admin may still rename.
+  systemKey    String?
   // Always owned by exactly one department — there is no more global/shared
   // status. Mirrors TicketCategory.
   department   Department @relation(fields: [departmentId], references: [id])
@@ -1380,6 +1397,8 @@ model TicketStatus {
   updatedAt    DateTime   @updatedAt
 
   @@unique([departmentId, name])
+  // At most one row per (department, system status); NULLs never collide.
+  @@unique([departmentId, systemKey])
 }
 
 model TicketCancelReason {
@@ -1493,6 +1512,20 @@ model Ticket {
   // createdAt/closedAt and any elapsed-time calculation.
   resolutionTimeMinutes Int?
 
+  // Ticket Merge (lib/services/ticket-merge-service.ts): a merged CHILD
+  // points at its operational PARENT. Single level only — a parent is never
+  // itself merged and a child never has children; same department; set once
+  // and never cleared (no unmerge). Enforced server-side and by the
+  // "Ticket_merge_integrity" trigger (migration 20261222090000_ticket_merge).
+  // onDelete: Restrict — a parent with merged children can never be deleted
+  // out from under them.
+  mergedInto    Ticket?   @relation("TicketMerge", fields: [mergedIntoId], references: [id], onDelete: Restrict)
+  mergedIntoId  String?
+  mergedTickets Ticket[]  @relation("TicketMerge")
+  mergedAt      DateTime?
+  mergedBy      User?     @relation("TicketMergedBy", fields: [mergedById], references: [id], onDelete: SetNull)
+  mergedById    String?
+
   closedAt  DateTime?
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
@@ -1512,6 +1545,8 @@ model Ticket {
   @@index([shareWithSubDepartment])
   @@index([departmentChangedById])
   @@index([integrationId])
+  @@index([mergedIntoId])
+  @@index([mergedById])
 }
 
 // ─── External Integrations ─────────────────────────────────────────────────────
@@ -3515,6 +3550,9 @@ enum EmailNotificationType {
   REPLY
   CLOSED
   CREATED
+  // Ticket Merge lifecycle (merge completed / parent status propagated to
+  // affected requesters) — see lib/services/ticket-merge-notification-service.ts.
+  MERGE_UPDATE
 }
 
 enum EmailNotificationStatus {
@@ -3590,6 +3628,8 @@ enum PushNotificationType {
   // gets at most one notification per Ticket, exactly like REPLY/TERMINAL
   // already guarantee for their own events.
   DEPARTMENT_NEW_TICKET
+  // See EmailNotificationType.MERGE_UPDATE.
+  MERGE_UPDATE
 }
 
 enum PushNotificationStatus {

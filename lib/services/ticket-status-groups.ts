@@ -1,3 +1,5 @@
+import type { Prisma } from "@prisma/client";
+
 /**
  * The single shared definition of each ticket "status group" — used
  * identically by the Tickets Dashboard's KPI counts (app/(main)/dashboard/page.tsx)
@@ -21,23 +23,40 @@ export function parseTicketStatusGroup(raw: string | string[] | undefined): Tick
   return (VALID_GROUPS as readonly string[]).includes(value) ? (value as TicketStatusGroup) : null;
 }
 
-/** `undefined` means "no extra condition" (the `all` group) — spread it into a where object, never AND an empty/undefined clause in. */
+/**
+ * `undefined` means "no extra condition" (the `all` group) — spread it into
+ * a where object, never AND an empty/undefined clause in.
+ *
+ * Each group is EXACTLY the population of the list its Dashboard KPI card
+ * opens (components/dashboard/kpi-cards.tsx), so a card's count and the
+ * list behind it can never disagree:
+ *  - open        → /tickets/open: never cancelled AND a non-closed status;
+ *  - in_progress → /tickets?status=in_progress: the same base scope plus
+ *                  the name-contains("Progress") narrowing (commit 6d075b7);
+ *  - closed      → /tickets/closed: a closed status OR cancelled, EXCLUDING
+ *                  merged children — a merged child is a consolidated issue,
+ *                  never an independently closed/resolved one (Ticket Merge).
+ *                  Merged children remain reachable via All Tickets → All
+ *                  statuses (Merged status filter), My Tickets and their own
+ *                  detail/history pages.
+ * The cancelReasonId clause only matters for the rare ticket cancelled in a
+ * department with no closed status configured (its status stays non-closed).
+ */
 export function buildTicketStatusGroupCondition(group: TicketStatusGroup): Record<string, unknown> | undefined {
   switch (group) {
     case "all":
       return undefined;
     case "open":
-      return { status: { isClosed: false } };
+      return { cancelReasonId: null, status: { isClosed: false } };
     case "in_progress":
-      return { status: { name: { contains: "Progress", mode: "insensitive" } } };
+      return { cancelReasonId: null, status: { isClosed: false, name: { contains: "Progress", mode: "insensitive" } } };
     case "closed":
-      return { status: { isClosed: true } };
+      return CLOSED_TICKETS_POPULATION as Record<string, unknown>;
   }
 }
 
-export const TICKET_STATUS_GROUP_LABEL: Record<TicketStatusGroup, string> = {
-  all: "All statuses",
-  open: "Open",
-  in_progress: "In Progress",
-  closed: "Closed",
+/** The /tickets/closed base population (and the Closed KPI count) — see buildTicketStatusGroupCondition. */
+export const CLOSED_TICKETS_POPULATION: Prisma.TicketWhereInput = {
+  OR: [{ status: { isClosed: true } }, { cancelReasonId: { not: null } }],
+  mergedIntoId: null,
 };

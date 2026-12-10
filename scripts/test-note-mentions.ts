@@ -250,9 +250,13 @@ async function main() {
     const authorRole = await makeCustomRole("AUTHOR", RoleScope.DEPARTMENT, [
       "project.view", "project.edit", "activity.view", "activity.edit", "ticket.view",
     ]);
-    const viewerRole = await makeCustomRole("VIEWER", RoleScope.DEPARTMENT, ["project.view", "activity.view", "ticket.view"]);
-    const viewer2Role = await makeCustomRole("VIEWER2", RoleScope.DEPARTMENT, ["project.view", "activity.view", "ticket.view"]);
-    const deptBViewerRole = await makeCustomRole("DEPTB_VIEWER", RoleScope.DEPARTMENT, ["project.view", "activity.view", "ticket.view"]);
+    // Department staff who can open colleagues' tickets hold ticket.view.all —
+    // under the owner-approved list-based policy (Option B) ticket.view alone
+    // is the own-only tier (see ownOnly below and the OWN-ONLY section).
+    const viewerRole = await makeCustomRole("VIEWER", RoleScope.DEPARTMENT, ["project.view", "activity.view", "ticket.view", "ticket.view.all"]);
+    const viewer2Role = await makeCustomRole("VIEWER2", RoleScope.DEPARTMENT, ["project.view", "activity.view", "ticket.view", "ticket.view.all"]);
+    const deptBViewerRole = await makeCustomRole("DEPTB_VIEWER", RoleScope.DEPARTMENT, ["project.view", "activity.view", "ticket.view", "ticket.view.all"]);
+    const ownOnlyRole = await makeCustomRole("OWN_ONLY", RoleScope.DEPARTMENT, ["project.view", "activity.view", "ticket.view"]);
     // ticket.reply/ticket.internalNote are checked as GLOBAL-role
     // permissions by POST /api/tickets/[id]/reply (hasPermission, not
     // canActOnEntity — Phase 2A intentionally kept these two ungated by
@@ -270,6 +274,9 @@ async function main() {
 
     const eligible2 = await makeUser("eligible2", noopGlobal.id);
     await grantManualMembership(eligible2.id, deptA.id, { customRoleId: viewer2Role.id });
+
+    const ownOnly = await makeUser("ownonly", noopGlobal.id);
+    await grantManualMembership(ownOnly.id, deptA.id, { customRoleId: ownOnlyRole.id });
 
     const outsider = await makeUser("outsider", noopGlobal.id);
     // No membership anywhere — ineligible for everything below.
@@ -441,6 +448,27 @@ async function main() {
     const unauthedSearchRes = await search("project", project.id, "x");
     currentSession = prevSession;
     check("Search: a call with no session at all -> 401", unauthedSearchRes.status === 401);
+
+    // ══════════════════════ Own-only tier (owner decision, Option B) ══════════════════════
+    // A Dept A member with ticket.view but NOT ticket.view.all cannot open a
+    // colleague's ticket, so they are not a mention target for it — and a
+    // crafted mention neither notifies them nor grants access.
+    console.log("\n--- OWN-ONLY MEMBER (ticket.view without ticket.view.all) ---\n");
+    const ticketShape = { departmentId: deptA.id, subDepartmentId: null, requesterId: ticket.requesterId, assignedAgentId: null, shareWithDepartment: false, shareWithSubDepartment: false };
+    check("Own-only: cannot view a colleague's Dept A ticket (list-based policy)", !(await canViewTicket(ownOnly.id, Role.USER, ticketShape)));
+    asUser(author.id, Role.USER, authorGlobalRole.id);
+    const ownOnlySearch = await (await search("ticket", ticket.id, "Mention")).json();
+    check("Own-only: NOT offered by ticket mention search, while full-view staff are", Array.isArray(ownOnlySearch) && !ownOnlySearch.some((c: any) => c.id === ownOnly.id) && ownOnlySearch.some((c: any) => c.id === eligible.id));
+    const projSearch = await (await search("project", project.id, "Mention")).json();
+    check("Own-only: still offered for the Dept A PROJECT (project.view is unaffected)", Array.isArray(projSearch) && projSearch.some((c: any) => c.id === ownOnly.id));
+    await clearNotifications();
+    const ticketSurface = surfaces.find((x) => x.name === "ticket")!;
+    const craftedRes = await ticketSurface.post(`Hey ${buildMentionToken(ownOnly.id, "Own Only")}`, [ownOnly.id]);
+    const craftedBody = await craftedRes.json();
+    check("Own-only: a crafted ticket mention of them is dropped (note saved, no resolved mention, no mention row)", craftedRes.status === 201 && Array.isArray(craftedBody.mentions) && !craftedBody.mentions.some((m: any) => m.userId === ownOnly.id) && (await ticketSurface.countMentions(craftedBody.id)) === 0);
+    check("Own-only: no notification for a ticket they cannot open", (await getNotifications(ownOnly.id)).length === 0);
+    check("Own-only: still cannot view the ticket after the attempted mention (mentions never grant access)", !(await canViewTicket(ownOnly.id, Role.USER, ticketShape)));
+    await ticketSurface.deleteParent(craftedBody.id);
 
     // ══════════════════════ Existing permission gate unchanged (item 16) ══════════════════════
     console.log("\n--- EXISTING NOTE PERMISSIONS UNCHANGED ---\n");

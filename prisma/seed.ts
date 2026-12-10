@@ -16,6 +16,7 @@ import {
   ensureStatusAndPriorityConfigForDepartment,
 } from "@/lib/services/config-starter-data";
 import { checkAllDepartmentsConfigHealth } from "@/lib/services/config-health";
+import { ensureMergedStatusForDepartment } from "@/lib/services/ticket-merge-status";
 import { normalizeCompanyName } from "@/lib/services/organization-normalization";
 import { mutateMemberships } from "@/lib/services/membership/membership-service";
 
@@ -203,6 +204,17 @@ const PERMISSIONS = [
   { key: "ticket.pending.view", description: "View pending tickets awaiting review", module: "tickets" },
   { key: "ticket.pending.accept", description: "Accept a pending ticket into a real ticket", module: "tickets" },
   { key: "ticket.pending.reject", description: "Reject/discard a pending ticket", module: "tickets" },
+  // Create Tickets to Own Department — without it, a user can no longer
+  // address a ticket (web form / authenticated API) to any department they
+  // hold an active DepartmentMembership in; ADMIN/DIRECTOR are unrestricted.
+  // Inbound email ticket creation is never affected. See
+  // lib/services/own-department-ticket-rule.ts. Also created by migration
+  // 20261222090000_ticket_merge; not granted to any non-privileged role.
+  { key: "ticket.createOwnDepartment", description: "Create Tickets to Own Department", module: "tickets" },
+  // Ticket Merge (lib/services/ticket-merge-service.ts) — department-scoped.
+  // Never grants access to a ticket by itself. Same migration; not granted
+  // to any non-privileged role.
+  { key: "ticket.merge", description: "Merge Tickets", module: "tickets" },
   // Admin
   { key: "admin.access", description: "Access admin panel", module: "admin" },
   { key: "user.manage", description: "Manage users", module: "admin" },
@@ -581,6 +593,7 @@ async function main() {
     for (const status of STARTER_STATUSES) {
       await ensureStatusForDepartment(prisma, dept.id, status);
     }
+    await ensureMergedStatusForDepartment(prisma, dept.id);
     await ensureActivityProgressConfigForDepartment(prisma, dept.id);
   }
   console.log("✓ Ticket categories/priorities/statuses seeded per department");
@@ -735,6 +748,8 @@ async function main() {
       "projectRequest.approve",
       "projectRequest.intermediateApprove",
       "ticket.resolutionTime.edit",
+      "ticket.createOwnDepartment",
+      "ticket.merge",
     ],
     DIRECTOR: ["organization.tree.view", "gantt.view"],
     // gantt.view backfill for every OTHER role that already had implicit

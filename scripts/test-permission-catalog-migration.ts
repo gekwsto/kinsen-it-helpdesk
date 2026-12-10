@@ -100,6 +100,9 @@ const CANONICAL_TICKET_KEYS = [
   "ticket.linkProjectActivity",
   // Added by 20261130090000_ticket_resolution_time.
   "ticket.resolutionTime.edit",
+  // Added by 20261222090000_ticket_merge.
+  "ticket.createOwnDepartment",
+  "ticket.merge",
 ].sort();
 
 /**
@@ -155,9 +158,9 @@ async function main() {
     // folded into this migration's replayed SQL, but they ARE the catalogue.
     const baselineKeys = (await prisma.permission.findMany({ select: { key: true } })).map((p) => p.key).sort();
     check(`1. Canonical catalogue currently has all ${CANONICAL_TOTAL} seed permissions — exactly the seed's key set`, baselineCount === CANONICAL_TOTAL && JSON.stringify(baselineKeys) === JSON.stringify(SEED_CATALOGUE.map((r) => r.key).sort()));
-    check("1-pre. Seed catalogue keys are unique and include the 17 canonical ticket keys", new Set(SEED_CATALOGUE.map((r) => r.key)).size === CANONICAL_TOTAL && JSON.stringify(CANONICAL_KEYS_BY_MODULE.tickets) === JSON.stringify(CANONICAL_TICKET_KEYS));
+    check("1-pre. Seed catalogue keys are unique and include the 19 canonical ticket keys", new Set(SEED_CATALOGUE.map((r) => r.key)).size === CANONICAL_TOTAL && JSON.stringify(CANONICAL_KEYS_BY_MODULE.tickets) === JSON.stringify(CANONICAL_TICKET_KEYS));
     const baselineTicketKeys = (await prisma.permission.findMany({ where: { module: "tickets" }, select: { key: true } })).map((p) => p.key).sort();
-    check("2. Tickets module currently has exactly the 17 canonical keys", JSON.stringify(baselineTicketKeys) === JSON.stringify(CANONICAL_TICKET_KEYS));
+    check("2. Tickets module currently has exactly the 19 canonical keys", JSON.stringify(baselineTicketKeys) === JSON.stringify(CANONICAL_TICKET_KEYS));
 
     console.log("\n=== 1b. Every module's permission keys match the canonical catalogue exactly (not just tickets) ===\n");
     for (const [module, expectedKeys] of Object.entries(CANONICAL_KEYS_BY_MODULE)) {
@@ -207,7 +210,7 @@ async function main() {
     const afterCount = await prisma.permission.count();
     check(`3. Only the missing records were inserted — catalogue is back to all ${CANONICAL_TOTAL}`, afterCount === CANONICAL_TOTAL);
     const afterTicketKeys = (await prisma.permission.findMany({ where: { module: "tickets" }, select: { key: true } })).map((p) => p.key).sort();
-    check("2 (post-migration). Tickets module has exactly the 17 canonical keys again", JSON.stringify(afterTicketKeys) === JSON.stringify(CANONICAL_TICKET_KEYS));
+    check("2 (post-migration). Tickets module has exactly the 19 canonical keys again", JSON.stringify(afterTicketKeys) === JSON.stringify(CANONICAL_TICKET_KEYS));
 
     // ══════════════════════ 5. Newly-inserted permissions get their canonical default grants ══════════════════════
     console.log("\n=== 5. Newly (re-)inserted permissions get their intended fresh-install default grants ===\n");

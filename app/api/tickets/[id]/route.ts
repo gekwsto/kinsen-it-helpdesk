@@ -1,4 +1,6 @@
 import { canViewTicketLinkTargets } from "@/lib/services/ticket-link-access-service";
+import { classifyParentLifecycle, recordParentLifecycleOnChildren, publishParentStatusToChildren, notifyParentLifecycle } from "@/lib/services/ticket-merge-notification-service";
+import { isMergedChild, mergedChildReadOnlyResponse, isSystemManagedStatusId, systemStatusNotAssignableResponse, mergeGroupProtectedResponse } from "@/lib/ticket-merge-guards";
 import { NextRequest, NextResponse } from "next/server";
 import { after } from "next/server";
 import { prisma } from "@/lib/prisma";
@@ -109,8 +111,15 @@ export async function PATCH(
 
     if (!canEdit) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
+    // Ticket Merge: a merged child is read-only for everyone — see
+    // lib/ticket-merge-guards.ts.
+    if (isMergedChild(ticket)) return mergedChildReadOnlyResponse();
+
     const body = await req.json();
     const data = updateTicketSchema.parse(body);
+
+    // The system-managed Merged status is applied only by the merge operation.
+    if (data.statusId && (await isSystemManagedStatusId(data.statusId))) return systemStatusNotAssignableResponse();
 
     // Linking a ticket to a Project/Activity is its own, independently-
     // grantable permission (ticket.linkProjectActivity) — DEPARTMENT-SCOPED
@@ -310,6 +319,20 @@ export async function PATCH(
         status: updatedTicket.status,
         closedAt: updatedTicket.closedAt?.toISOString() ?? null,
       });
+      // Ticket Merge: propagate a PARENT's lifecycle change to its merged
+      // children (this route's writes are not transactional; the child
+      // records follow the same write order as the history above).
+      const lifecycleEvent = classifyParentLifecycle(oldStatus, newStatus);
+      const childIds = lifecycleEvent && newStatus
+        ? await recordParentLifecycleOnChildren(prisma, { parentId: id, parentTicketNumber: ticket.ticketNumber, event: lifecycleEvent, statusName: newStatus.name, actorId: session.user.id })
+        : (await prisma.ticket.findMany({ where: { mergedIntoId: id }, select: { id: true } })).map((c) => c.id);
+      if (childIds.length > 0) {
+        publishParentStatusToChildren(childIds, session.user.id, { name: updatedTicket.status.name, color: updatedTicket.status.color, isClosed: updatedTicket.status.isClosed });
+        if (lifecycleEvent) {
+          const instanceKey = updatedTicket.updatedAt.toISOString();
+          after(() => notifyParentLifecycle({ parentId: id, event: lifecycleEvent, instanceKey, actorId: session.user.id }));
+        }
+      }
     }
     if (data.assignedAgentId !== undefined && data.assignedAgentId !== ticket.assignedAgentId) {
       publishTicketEvent("TICKET_ASSIGNEE_CHANGED", id, session.user.id, {
@@ -371,11 +394,21 @@ export async function DELETE(
 
     const ticket = await prisma.ticket.findUnique({
       where: { id },
-      select: { id: true, ticketNumber: true },
+      select: { id: true, ticketNumber: true, mergedIntoId: true, _count: { select: { mergedTickets: true } } },
     });
 
     if (!ticket) {
       return NextResponse.json({ error: "Not found" }, { status: 404 });
+    }
+
+    // Ticket Merge: deleting either side of a merge would destroy the
+    // relationship and the consolidated history (the FK also refuses a
+    // parent with children) — refused with a clear conflict instead.
+    if (ticket.mergedIntoId) {
+      return mergeGroupProtectedResponse("This ticket has been merged into another ticket and cannot be deleted.");
+    }
+    if (ticket._count.mergedTickets > 0) {
+      return mergeGroupProtectedResponse("This ticket has merged tickets and cannot be deleted.");
     }
 
     // Remove physical attachment files stored under UPLOAD_DIR/{ticketId}/

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { CLOSED_TICKETS_POPULATION } from "@/lib/services/ticket-status-groups";
 import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/permissions";
 import { buildTicketListWhere } from "@/lib/services/department-scope-service";
@@ -35,8 +36,10 @@ export async function GET() {
       prisma.ticket.count({
         where: { ...ticketWhere, status: { name: "Resolved" } },
       }),
+      // Same population as the Closed KPI card and /tickets/closed (merged
+      // children excluded — consolidated, not independently closed).
       prisma.ticket.count({
-        where: { ...ticketWhere, status: { isClosed: true } },
+        where: { AND: [ticketWhere, CLOSED_TICKETS_POPULATION] },
       }),
 
       // Assigned to current user

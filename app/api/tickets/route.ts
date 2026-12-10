@@ -17,6 +17,7 @@ import {
 import { getActiveWorkspace } from "@/lib/services/workspace-service";
 import { validateSubDepartmentInDepartment } from "@/lib/services/sub-department-service";
 import { createTicketAtomic } from "@/lib/services/ticket-creation-service";
+import { isOwnDepartmentTicketCreationAllowed, OWN_DEPARTMENT_DENIAL_CODE, OWN_DEPARTMENT_DENIAL_MESSAGE } from "@/lib/services/own-department-ticket-rule";
 import { createTicketSchema } from "@/lib/validations";
 import { notifyRequesterCreated, notifyDepartmentOfNewTicket } from "@/lib/ticket-notification-service";
 
@@ -219,6 +220,17 @@ export async function POST(req: NextRequest) {
         { error: departmentDenialMessage(deptResolution.denied) },
         { status: departmentDenialStatus(deptResolution.denied) }
       );
+    }
+
+    // Create Tickets to Own Department — an additional restriction on top of
+    // the creation rules above (never a grant): addressing a ticket to a
+    // department the caller holds an ACTIVE membership in requires
+    // ticket.createOwnDepartment there (ADMIN/DIRECTOR exempt). Evaluated
+    // against the RESOLVED destination and fresh membership/permission
+    // data — never the client's filtered list or the active workspace. See
+    // lib/services/own-department-ticket-rule.ts.
+    if (!(await isOwnDepartmentTicketCreationAllowed(session.user.id, session.user.role, session.user.customRoleId, deptResolution.departmentId))) {
+      return NextResponse.json({ error: OWN_DEPARTMENT_DENIAL_MESSAGE, code: OWN_DEPARTMENT_DENIAL_CODE }, { status: 403 });
     }
 
     if (data.projectId || data.activityId) {

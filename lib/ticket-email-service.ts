@@ -263,10 +263,28 @@ export async function processInboundEmails(): Promise<{
         if (parsed.existingTicketNumber !== null) {
           const ticket = await prisma.ticket.findUnique({
             where: { ticketNumber: parsed.existingTicketNumber },
-            select: { id: true, ticketNumber: true, title: true },
+            select: { id: true, ticketNumber: true, title: true, mergedIntoId: true, departmentId: true },
           });
 
-          if (ticket) {
+          if (ticket?.mergedIntoId) {
+            // Ticket Merge: a merged child is read-only, so a reply addressed
+            // to it is NEVER appended to it and NEVER forwarded into the
+            // parent (which may belong to another requester). It goes through
+            // the existing safe path instead — a PendingTicket in the child's
+            // department, where an agent reviews it (accept as a new ticket,
+            // or reject). No automatic reply forwarding, no auto-reply email.
+            try {
+              const pendingTicket = await createPendingTicketFromEmail(parsed, ticket.departmentId ? { id: ticket.departmentId } : null);
+              await logEmail(run.id, mailbox.email, parsed, "CREATED_TICKET", pendingTicket.id);
+              created++;
+              mailboxResult.created++;
+            } catch (err) {
+              if (!isUniqueConstraintViolation(err)) throw err;
+              await logEmail(run.id, mailbox.email, parsed, "SKIPPED_DUPLICATE");
+              skipped++;
+              mailboxResult.skipped++;
+            }
+          } else if (ticket) {
             const user = await findOrCreateRequesterForReply(parsed);
             try {
               await appendEmailReply(parsed, ticket, user.id);

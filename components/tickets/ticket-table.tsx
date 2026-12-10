@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, usePathname, useSearchParams } from "next/navigation";
 import {
@@ -18,7 +18,8 @@ import type { PaginationMeta } from "@/lib/pagination";
 import { StatusBadge, PriorityBadge, SourceBadge } from "@/components/tickets/ticket-badge";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { formatTicketNumber, formatDateTime, getInitials } from "@/lib/utils";
-import { Paperclip, MessageSquare, Inbox } from "lucide-react";
+import { Paperclip, MessageSquare, Inbox, Merge, X } from "lucide-react";
+import { TicketMergeDialog } from "@/components/tickets/ticket-merge-dialog";
 
 interface Ticket {
   id: string;
@@ -44,6 +45,14 @@ interface TicketTableProps {
   pagination: PaginationMeta;
   showRequester?: boolean;
   emptyMessage?: string;
+  /**
+   * Ticket Merge multi-select (All Tickets only). Omitted = no selection UI
+   * at all (the operator holds no merge capability in any listed
+   * department). Per visible ticket id: null = selectable, string = why it
+   * can't be merged (shown on its disabled checkbox). Computed server-side;
+   * the merge API re-validates everything.
+   */
+  mergeEligibility?: Record<string, string | null>;
 }
 
 export function TicketTable({
@@ -51,10 +60,44 @@ export function TicketTable({
   pagination,
   showRequester = true,
   emptyMessage = "No tickets match your filters.",
+  mergeEligibility,
 }: TicketTableProps) {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
+
+  // ── Ticket Merge selection (ids only; never carried across pages/filters) ──
+  const selectable = !!mergeEligibility;
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [mergeOpen, setMergeOpen] = useState(false);
+  const eligibleVisibleIds = useMemo(
+    () => (mergeEligibility ? tickets.filter((t) => mergeEligibility[t.id] === null).map((t) => t.id) : []),
+    [tickets, mergeEligibility]
+  );
+  // Prune anything no longer visible/eligible (pagination, filters, a
+  // realtime refresh, another operator's merge) — a stale selection can
+  // never silently act on a ticket that is not on screen.
+  useEffect(() => {
+    setSelectedIds((prev) => {
+      const next = prev.filter((id) => eligibleVisibleIds.includes(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [eligibleVisibleIds]);
+  const queryKey = searchParams.toString();
+  useEffect(() => {
+    setSelectedIds([]);
+  }, [queryKey]);
+  const selectedTickets = tickets.filter((t) => selectedIds.includes(t.id));
+  const selectedDepartmentIds = new Set(selectedTickets.map((t) => t.department?.id ?? null));
+  const mixedDepartments = selectedDepartmentIds.size > 1;
+  const canOpenMerge = selectedTickets.length >= 2 && !mixedDepartments;
+  const allEligibleSelected = eligibleVisibleIds.length > 0 && eligibleVisibleIds.every((id) => selectedIds.includes(id));
+  const someSelected = selectedIds.length > 0 && !allEligibleSelected;
+  const selectAllRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (selectAllRef.current) selectAllRef.current.indeterminate = someSelected;
+  }, [someSelected]);
+  const toggle = (id: string, on: boolean) => setSelectedIds((prev) => (on ? (prev.includes(id) ? prev : [...prev, id]) : prev.filter((x) => x !== id)));
 
   // Same convention as components/projects/project-pagination-bar.tsx /
   // components/activities/activity-pagination-bar.tsx: a page change
@@ -76,11 +119,70 @@ export function TicketTable({
 
   return (
     <div className="space-y-4">
+      {selectable && (
+        <div
+          className="flex flex-col gap-2 rounded-lg border bg-muted/30 px-3 py-2 text-sm sm:flex-row sm:items-center sm:justify-between"
+          role="region"
+          aria-label="Ticket selection"
+          data-testid="ticket-selection-toolbar"
+        >
+          <div className="flex flex-wrap items-center gap-3">
+            <span aria-live="polite" data-testid="ticket-selection-count">
+              {selectedIds.length === 0 ? "Select tickets to merge" : `${selectedIds.length} selected`}
+            </span>
+            {selectedIds.length > 0 && (
+              <Button type="button" variant="ghost" size="sm" className="h-7 px-2" onClick={() => setSelectedIds([])} data-testid="ticket-selection-clear">
+                <X className="mr-1 h-3.5 w-3.5" aria-hidden /> Clear selection
+              </Button>
+            )}
+            {mixedDepartments && (
+              <span className="text-xs text-destructive" role="alert" data-testid="ticket-selection-incompatible">
+                Selected tickets belong to different departments — tickets can only be merged within the same department.
+              </span>
+            )}
+          </div>
+          <Button type="button" size="sm" disabled={!canOpenMerge} onClick={() => setMergeOpen(true)} data-testid="merge-tickets-button">
+            <Merge className="mr-1.5 h-4 w-4" aria-hidden /> Merge Tickets
+          </Button>
+        </div>
+      )}
+      {selectable && (
+        <TicketMergeDialog
+          open={mergeOpen}
+          onOpenChange={setMergeOpen}
+          tickets={selectedTickets.map((t) => ({
+            id: t.id,
+            ticketNumber: t.ticketNumber,
+            title: t.title,
+            requesterName: t.requester.name ?? t.requester.email,
+            departmentName: t.department?.name ?? null,
+            status: { name: t.status.name, color: t.status.color },
+          }))}
+          onMerged={() => {
+            setSelectedIds([]);
+            router.refresh();
+          }}
+        />
+      )}
       {/* Table */}
       <div className="rounded-lg border overflow-hidden">
         <Table>
           <TableHeader>
             <TableRow className="bg-muted/50">
+              {selectable && (
+                <TableHead className="w-10">
+                  <input
+                    ref={selectAllRef}
+                    type="checkbox"
+                    className="h-4 w-4 rounded accent-primary align-middle"
+                    aria-label="Select all eligible tickets on this page"
+                    checked={allEligibleSelected}
+                    disabled={eligibleVisibleIds.length === 0}
+                    onChange={(e) => setSelectedIds(e.target.checked ? eligibleVisibleIds : [])}
+                    data-testid="ticket-select-all"
+                  />
+                </TableHead>
+              )}
               <SortableTableHead sortKey="ticketNumber" className="w-32">Ticket #</SortableTableHead>
               <SortableTableHead sortKey="title">Title</SortableTableHead>
               {showRequester && <SortableTableHead sortKey="requester">Requester</SortableTableHead>}
@@ -100,7 +202,7 @@ export function TicketTable({
             {tickets.length === 0 && (
               <TableRow>
                 <TableCell
-                  colSpan={showRequester ? 13 : 12}
+                  colSpan={(showRequester ? 13 : 12) + (selectable ? 1 : 0)}
                   className="py-20"
                 >
                   <div className="flex flex-col items-center gap-2 text-muted-foreground">
@@ -111,7 +213,21 @@ export function TicketTable({
               </TableRow>
             )}
             {tickets.map((ticket) => (
-              <TableRow key={ticket.id} className="group">
+              <TableRow key={ticket.id} className="group" data-state={selectedIds.includes(ticket.id) ? "selected" : undefined}>
+                {selectable && (
+                  <TableCell>
+                    <input
+                      type="checkbox"
+                      className="h-4 w-4 rounded accent-primary align-middle disabled:cursor-not-allowed disabled:opacity-40"
+                      aria-label={`Select ${formatTicketNumber(ticket.ticketNumber)} for merging`}
+                      checked={selectedIds.includes(ticket.id)}
+                      disabled={mergeEligibility![ticket.id] !== null}
+                      title={mergeEligibility![ticket.id] ?? undefined}
+                      onChange={(e) => toggle(ticket.id, e.target.checked)}
+                      data-testid={`ticket-select-${ticket.ticketNumber}`}
+                    />
+                  </TableCell>
+                )}
                 <TableCell>
                   <Link
                     href={`/tickets/${ticket.id}`}

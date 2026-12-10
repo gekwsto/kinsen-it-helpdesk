@@ -41,9 +41,13 @@ async function main() {
     // ── Path 1: plain admin-style createDepartment (businessUnitId path) ──
     const plainDept = await createDepartment({ name: `Starter Config Test ${RUN_ID}` });
     departmentIds.push(plainDept.id);
-    const plainStatuses = await prisma.ticketStatus.findMany({ where: { departmentId: plainDept.id } });
+    // Ordinary (non-system) statuses only — every department additionally
+    // gets exactly one system-managed Merged status (systemKey "MERGED",
+    // Ticket Merge, 20261222090000_ticket_merge), asserted separately below.
+    const plainStatuses = await prisma.ticketStatus.findMany({ where: { departmentId: plainDept.id, systemKey: null } });
     const plainPriorities = await prisma.ticketPriority.findMany({ where: { departmentId: plainDept.id } });
     check("1. A plain admin-created department gets all STARTER_STATUSES", plainStatuses.length === STARTER_STATUSES.length);
+    check("1-merged. ...plus exactly one system-managed Merged status", (await prisma.ticketStatus.count({ where: { departmentId: plainDept.id, systemKey: "MERGED" } })) === 1);
     check("   ...including exactly one isDefault status", plainStatuses.filter((s) => s.isDefault).length === 1);
     check("   ...and still gets all STARTER_PRIORITIES too (unaffected by the fix)", plainPriorities.length === STARTER_PRIORITIES.length);
     const plainHealth = await checkDepartmentConfigHealth(prisma, plainDept.id);
@@ -66,14 +70,16 @@ async function main() {
     const placement = await resolveOrganizationPlacement(cache, `Starter Config Co ${RUN_ID}`, `Starter Config Dept ${RUN_ID}`);
     check("   ...resolves to the pre-created Company (exact normalizedName match, not a duplicate)", placement.companyId === company.id);
     departmentIds.push(placement.departmentId);
-    const syncStatuses = await prisma.ticketStatus.findMany({ where: { departmentId: placement.departmentId } });
+    const syncStatuses = await prisma.ticketStatus.findMany({ where: { departmentId: placement.departmentId, systemKey: null } });
     check("2. The resolved (Unassigned, companyId-placed) department ALSO gets all STARTER_STATUSES", syncStatuses.length === STARTER_STATUSES.length);
+    check("2-merged. ...plus exactly one system-managed Merged status", (await prisma.ticketStatus.count({ where: { departmentId: placement.departmentId, systemKey: "MERGED" } })) === 1);
 
     // ── Idempotency: calling ensureStarterStatusesForDepartment-equivalent path twice never duplicates ──
     const secondPlacement = await resolveOrganizationPlacement(cache, `Starter Config Co ${RUN_ID}`, `Starter Config Dept ${RUN_ID}`);
     check("3. Resolving the SAME company+department a second time reuses the same department (no duplicate)", secondPlacement.departmentId === placement.departmentId);
-    const statusesAfterSecondResolve = await prisma.ticketStatus.count({ where: { departmentId: placement.departmentId } });
+    const statusesAfterSecondResolve = await prisma.ticketStatus.count({ where: { departmentId: placement.departmentId, systemKey: null } });
     check("   ...and still exactly STARTER_STATUSES.length statuses (no duplicate statuses either)", statusesAfterSecondResolve === STARTER_STATUSES.length);
+    check("   ...and still exactly one Merged status (no duplicate system status either)", (await prisma.ticketStatus.count({ where: { departmentId: placement.departmentId, systemKey: "MERGED" } })) === 1);
   } finally {
     console.log("\nCleaning up test data...\n");
     if (departmentIds.length > 0) {

@@ -515,3 +515,49 @@ export function buildTicketClosedNotificationHtml(params: {
 </body>
 </html>`;
 }
+
+/**
+ * Ticket Merge lifecycle email (merge completed / parent status propagated —
+ * lib/services/ticket-merge-notification-service.ts). Same layout and
+ * branding as the other ticket notification emails above. Every dynamic
+ * value is escaped; the content never includes another requester's details,
+ * parent comments, internal notes or attachments — only ticket numbers and
+ * a lifecycle sentence.
+ */
+export function buildTicketMergeUpdateNotificationHtml(params: {
+  heading: string;
+  paragraphs: string[];
+  ticketUrl: string;
+  appUrl: string;
+}): string {
+  const { heading, paragraphs, ticketUrl, appUrl } = params;
+  return `
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"></head>
+<body style="font-family: Arial, sans-serif; color: #333; max-width: 600px; margin: 0 auto; padding: 20px;">
+  <div style="background: #1e3a5f; padding: 20px; border-radius: 8px 8px 0 0;">
+    <h1 style="color: white; margin: 0; font-size: 20px;">Kinsen IT Support</h1>
+  </div>
+  <div style="background: #f9fafb; padding: 24px; border: 1px solid #e5e7eb; border-top: none; border-radius: 0 0 8px 8px;">
+    <p><strong>${escapeHtml(heading)}</strong></p>
+    <div style="background: white; border: 1px solid #e5e7eb; border-radius: 6px; padding: 16px; margin: 16px 0;">
+      ${paragraphs.map((p) => `<p style="margin: 0 0 12px 0; color: #374151;">${escapeHtml(p)}</p>`).join("\n      ")}
+    </div>
+    <p>
+      <a href="${ticketUrl}" style="background: #3b82f6; color: white; padding: 10px 20px; border-radius: 6px; text-decoration: none; display: inline-block; font-weight: 500;">
+        View Your Ticket
+      </a>
+      &nbsp;
+      <a href="${appUrl}/tickets/new" style="color: #3b82f6; padding: 10px 20px; text-decoration: none; display: inline-block;">
+        Open a New Ticket
+      </a>
+    </p>
+    <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 24px 0;">
+    <p style="color: #6b7280; font-size: 12px; margin: 0;">
+      Kinsen IT Support | kinsenitsupport@kinsen.gr
+    </p>
+  </div>
+</body>
+</html>`;
+}

@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
-import { requireAuth, canViewAllTickets, hasPermission } from "@/lib/permissions";
+import { requireAuth, hasPermission } from "@/lib/permissions";
+import { canViewTicket } from "@/lib/services/department-scope-service";
 import { prisma } from "@/lib/prisma";
 import { ticketEventBus } from "@/lib/realtime/event-bus";
 import type { TicketRealtimeEvent } from "@/lib/realtime/types";
@@ -22,14 +23,20 @@ export async function GET(
 
   const ticket = await prisma.ticket.findUnique({
     where: { id },
-    select: { id: true, requesterId: true },
+    select: {
+      id: true, requesterId: true, assignedAgentId: true, departmentId: true, subDepartmentId: true,
+      shareWithDepartment: true, shareWithSubDepartment: true,
+    },
   });
 
   if (!ticket) return new Response("Not found", { status: 404 });
 
-  const canView =
-    canViewAllTickets(session.user.role) ||
-    ticket.requesterId === session.user.id;
+  // The same single-ticket read policy as the detail page and GET
+  // /api/tickets/[id] (canViewTicket — list-based, owner decision Option B).
+  // Previously a coarse global-role check (ADMIN/IT_AGENT/DEPARTMENT_MANAGER
+  // or requester) let those roles subscribe to ANY department's ticket and
+  // shut out Directors, assignees and full-view members.
+  const canView = await canViewTicket(session.user.id, session.user.role, ticket);
 
   if (!canView) return new Response("Forbidden", { status: 403 });
 

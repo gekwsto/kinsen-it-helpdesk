@@ -107,7 +107,7 @@ export function WorkspaceSelector() {
   // department roles always have "All Workspaces" as a real second choice
   // even with a single department, so they never degrade to the badge.
   if (departments.length <= 1 && !canViewAllDepartments) {
-    return <ActiveWorkspaceBadge name={active?.name ?? departments[0]?.name ?? null} />;
+    return <ActiveWorkspaceBadge testId="workspace-chip" name={active?.name ?? departments[0]?.name ?? null} />;
   }
 
   const isSearchMode = query.trim().length > 0;
@@ -123,14 +123,16 @@ export function WorkspaceSelector() {
       <DropdownMenuTrigger asChild>
         <button
           type="button"
+          data-testid="workspace-chip"
+          title={activeName ?? undefined}
           disabled={switching}
-          className="group inline-flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-1.5 shadow-sm transition-colors hover:border-blue-300 dark:hover:border-blue-700 hover:bg-blue-50/50 dark:hover:bg-blue-900/20 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-60"
+          className="group inline-flex min-w-0 max-w-full items-center gap-1.5 sm:gap-2 rounded-lg border border-border bg-card px-2 sm:px-3 py-1.5 shadow-sm transition-colors hover:border-blue-300 dark:hover:border-blue-700 hover:bg-blue-50/50 dark:hover:bg-blue-900/20 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-60"
         >
           <ActiveWorkspaceBadge name={activeName} className="border-0 bg-transparent p-0 shadow-none" />
           {switching ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
+            <Loader2 className="h-3.5 w-3.5 flex-shrink-0 animate-spin text-muted-foreground" />
           ) : (
-            <ChevronDown className="h-3.5 w-3.5 text-muted-foreground transition-transform group-data-[state=open]:rotate-180" />
+            <ChevronDown className="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-180" />
           )}
         </button>
       </DropdownMenuTrigger>

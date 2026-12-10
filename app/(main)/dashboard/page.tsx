@@ -209,9 +209,9 @@ export default async function DashboardPage({
     // the exact same function the All Tickets list's `?status=` filter uses,
     // so a card's count and what clicking it shows can never disagree.
     prisma.ticket.count({ where: ticketWhere }),
-    prisma.ticket.count({ where: { ...ticketWhere, ...buildTicketStatusGroupCondition("open") } }),
-    prisma.ticket.count({ where: { ...ticketWhere, ...buildTicketStatusGroupCondition("in_progress") } }),
-    prisma.ticket.count({ where: { ...ticketWhere, ...buildTicketStatusGroupCondition("closed") } }),
+    prisma.ticket.count({ where: { AND: [ticketWhere, buildTicketStatusGroupCondition("open")!] } }),
+    prisma.ticket.count({ where: { AND: [ticketWhere, buildTicketStatusGroupCondition("in_progress")!] } }),
+    prisma.ticket.count({ where: { AND: [ticketWhere, buildTicketStatusGroupCondition("closed")!] } }),
     prisma.ticket.count({ where: { ...ticketWhere, source: "EMAIL" } }),
 
     // Chart: by status — scoped to the active workspace's own department.

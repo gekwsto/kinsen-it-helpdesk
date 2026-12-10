@@ -466,7 +466,13 @@ export async function canViewTicket(
   const hasView = await hasDepartmentPermission(membership.role, "ticket.view", membership.customRoleId);
   if (!hasView) return false;
 
-  if (membership.role !== DepartmentRole.REQUESTER) return true;
+  // Full-view tier — LIST-BASED (owner decision, Option B): decided by
+  // ticket.view.all on the membership's EFFECTIVE role (custom role
+  // authoritative), exactly as splitTicketViewScope/buildTicketListWhere
+  // decide it, never by the DepartmentRole enum. Without ticket.view.all a
+  // member of any base role sees only their own / assigned tickets plus
+  // tickets explicitly shared below — the same set the list shows.
+  if (await hasDepartmentPermission(membership.role, "ticket.view.all", membership.customRoleId)) return true;
 
   // 4. Sharing — own-only (REQUESTER) tier only, and only for a real
   // (non-legacy) department ticket: sharing doesn't apply to legacy rows,

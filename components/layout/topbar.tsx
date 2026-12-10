@@ -55,8 +55,11 @@ export function Topbar({ user }: TopbarProps) {
   const { setOpen: setCommandPaletteOpen } = useCommandPalette();
 
   return (
-    <header className="h-[var(--app-header-height)] border-b bg-background flex items-center justify-between px-4 sm:px-6 sticky top-0 z-30">
-      <div className="flex items-center gap-2 min-w-0">
+    <header className="h-[var(--app-header-height)] border-b bg-background flex items-center justify-between gap-2 sm:gap-4 px-3 sm:px-6 sticky top-0 z-30">
+      {/* Left group takes the remaining width and may shrink (the department
+          chip truncates); the right-hand controls never shrink, so the two
+          groups can no longer overlap on narrow screens. */}
+      <div className="flex flex-1 items-center gap-2 min-w-0">
         {/* Hamburger — mobile/tablet only (hidden at `md` and up, where the
             persistent desktop Sidebar is visible instead). Not a
             SheetTrigger: the drawer it opens lives in a sibling component
@@ -75,7 +78,7 @@ export function Topbar({ user }: TopbarProps) {
         <WorkspaceSelector />
       </div>
 
-      <div className="flex items-center gap-3">
+      <div className="flex flex-shrink-0 items-center gap-1 sm:gap-3">
         {/* Opens the global ⌘K/Ctrl+K palette — same instance the keyboard
             shortcut opens (components/command-palette/command-palette.tsx),
             coordinated through CommandPaletteProvider. */}
@@ -83,7 +86,7 @@ export function Topbar({ user }: TopbarProps) {
           type="button"
           onClick={() => setCommandPaletteOpen(true)}
           aria-label="Search tickets and projects"
-          className="flex items-center gap-2 h-9 px-3 rounded-lg border text-sm text-muted-foreground hover:bg-accent hover:text-accent-foreground transition-colors"
+          className="flex items-center gap-2 h-9 px-2.5 sm:px-3 rounded-lg border text-sm text-muted-foreground hover:bg-accent hover:text-accent-foreground transition-colors"
         >
           <Search className="h-4 w-4" />
           <span className="hidden lg:inline">Search…</span>
@@ -100,7 +103,7 @@ export function Topbar({ user }: TopbarProps) {
           <DropdownMenuTrigger asChild>
             <Button
               variant="ghost"
-              className="flex items-center gap-2 pl-2 pr-3 h-9"
+              className="flex items-center gap-2 px-1 sm:pl-2 sm:pr-3 h-9"
             >
               <Avatar className="h-7 w-7">
                 <AvatarImage src={user.image ?? undefined} alt={user.name ?? "User"} />
@@ -108,13 +111,13 @@ export function Topbar({ user }: TopbarProps) {
                   {getInitials(user.name)}
                 </AvatarFallback>
               </Avatar>
-              <div className="hidden md:block text-left">
+              <div className="hidden lg:block text-left">
                 <p className="text-sm font-medium leading-none">{user.name}</p>
                 <p className="text-xs text-muted-foreground leading-none mt-0.5">
                   {user.email}
                 </p>
               </div>
-              <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
+              <ChevronDown className="hidden sm:block h-3.5 w-3.5 text-muted-foreground" />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-56">

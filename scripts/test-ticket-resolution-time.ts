@@ -137,7 +137,7 @@ async function main() {
     departmentIds.push(deptA.id, deptB.id);
     const st = async (deptId: string, name: string) => prisma.ticketStatus.findFirstOrThrow({ where: { departmentId: deptId, name } });
     const [openA, resolvedA, openB] = await Promise.all([st(deptA.id, "Open"), st(deptA.id, "Resolved"), st(deptB.id, "Open")]);
-    const closedA = await prisma.ticketStatus.findFirstOrThrow({ where: { departmentId: deptA.id, isClosed: true } });
+    const closedA = await prisma.ticketStatus.findFirstOrThrow({ where: { departmentId: deptA.id, isClosed: true, systemKey: null } }); // ordinary closed status (not the system-managed Merged status)
     const otherOpenA = await prisma.ticketStatus.findFirstOrThrow({ where: { departmentId: deptA.id, isClosed: false, NOT: { name: { in: ["Open", "Resolved"] } } } });
 
     const mkUser = async (suffix: string, role: Role = Role.USER) => {
@@ -176,6 +176,16 @@ async function main() {
       ticketIds.push(t.id);
       return t;
     };
+
+    // Isolated "historical" fixtures for G3: created before any workflow
+    // below runs and never touched by it — one with no recorded value, one
+    // with a deterministic pre-existing value. G3 proves nothing in this
+    // suite (status changes, resolution, closing, migration re-run)
+    // backfills or recalculates resolution time on unrelated tickets,
+    // without depending on whatever other tickets exist in the database.
+    const historicalNull = await mkTicket(deptA.id, openA.id, "historical, no value");
+    const historicalPreset = await prisma.ticket.create({ data: { title: `${TAG} historical, preset value`, description: "fixture", departmentId: deptA.id, statusId: openA.id, requesterId: requester.id, resolutionTimeMinutes: 42 } });
+    ticketIds.push(historicalPreset.id);
 
     // ── C. Resolve workflow ──
     console.log("\n=== C. Resolve workflow (status route) ===\n");
@@ -367,8 +377,13 @@ async function main() {
     const countBefore = await prisma.rolePermission.count({ where: { permission: { key: "ticket.resolutionTime.edit" } } });
     for (const st of permStatements) await prisma.$executeRawUnsafe(st.replace(/^--.*$/gm, ""));
     check("G2. catalogue/grant statements are idempotent (re-run adds nothing)", permStatements.length === 2 && (await prisma.permission.count({ where: { key: "ticket.resolutionTime.edit" } })) === 1 && (await prisma.rolePermission.count({ where: { permission: { key: "ticket.resolutionTime.edit" } } })) === countBefore);
-    const nonFixtureRecorded = await prisma.ticket.count({ where: { resolutionTimeMinutes: { not: null }, id: { notIn: ticketIds } } });
-    check("G3. historical (non-fixture) tickets remain NULL — no automatic backfill/calculation", nonFixtureRecorded === 0, `${nonFixtureRecorded} non-fixture tickets have a value`);
+    const histNullAfter = await loadTicket(historicalNull.id);
+    const histPresetAfter = await loadTicket(historicalPreset.id);
+    check(
+      "G3. historical tickets untouched — no automatic backfill/calculation (isolated fixtures: NULL stays NULL, preset 42 stays 42)",
+      histNullAfter.resolutionTimeMinutes === null && histPresetAfter.resolutionTimeMinutes === 42,
+      `null-fixture=${histNullAfter.resolutionTimeMinutes} preset-fixture=${histPresetAfter.resolutionTimeMinutes}`
+    );
     let dbRejected = false;
     try { await prisma.ticket.update({ where: { id: tB.id }, data: { resolutionTimeMinutes: -1 } }); } catch { dbRejected = true; }
     check("G4. DB CHECK rejects a negative value even on a raw write", dbRejected);

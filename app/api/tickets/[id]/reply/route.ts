@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
+import { notifyParentPublicReply } from "@/lib/services/ticket-merge-notification-service";
+import { isMergedChild, mergedChildReadOnlyResponse } from "@/lib/ticket-merge-guards";
 import { after } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireAuth, canManageTickets, hasPermission } from "@/lib/permissions";
@@ -9,6 +11,7 @@ import { notifyNewMentions } from "@/lib/services/mention-notification-service";
 import { formatTicketNumber } from "@/lib/utils";
 import { publishTicketEvent } from "@/lib/realtime/publisher";
 import { Role } from "@prisma/client";
+import { canViewTicket } from "@/lib/services/department-scope-service";
 
 const messageInclude = {
   author: { select: { id: true, name: true, email: true, image: true, role: true } },
@@ -37,12 +40,24 @@ export async function POST(
       return NextResponse.json({ error: "Not found" }, { status: 404 });
     }
 
+    // Read precondition (owner decision, Option B): comments and internal
+    // notes can only be added to a ticket the caller can open
+    // (canViewTicket — the list-based read policy). ticket.reply /
+    // ticket.internalNote are still required on top; visibility grants nothing.
+    if (!(await canViewTicket(session.user.id, session.user.role, ticket))) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
     const canReply = await hasPermission(session.user.role, "ticket.reply", session.user.customRoleId);
     const isRequester = ticket.requesterId === session.user.id;
 
     if (!canReply && !isRequester) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
+
+    // Ticket Merge: a merged child is read-only for everyone (lifecycle
+    // invariant, privileged roles included) — see lib/ticket-merge-guards.ts.
+    if (isMergedChild(ticket)) return mergedChildReadOnlyResponse();
 
     const body = await req.json();
     const data = replyTicketSchema.parse(body);
@@ -139,6 +154,13 @@ export async function POST(
     // already have their notification by the time this response reaches
     // the client — a failure here is logged, never allowed to fail message
     // creation itself (the message is already committed above).
+    // Ticket Merge: a PUBLIC reply on a parent gives its merged children's
+    // requesters a safe, content-free update (internal notes never do).
+    // No-op for a ticket without merged children.
+    if (!data.isInternal) {
+      after(() => notifyParentPublicReply({ parentId: id, messageId: message.id }));
+    }
+
     if (eligibleMentions.length > 0) {
       try {
         await notifyNewMentions({

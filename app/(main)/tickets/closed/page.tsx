@@ -17,6 +17,7 @@ import {
 import { parsePageParam, parsePageSizeParam, computePagination, isOutOfRange } from "@/lib/pagination";
 import { resolveListSort } from "@/lib/list-sort";
 import { TICKET_SORT_KEYS, TICKET_DEFAULT_ORDER_BY } from "@/lib/services/ticket-list-sort";
+import { CLOSED_TICKETS_POPULATION } from "@/lib/services/ticket-status-groups";
 
 /** Same purpose as app/(main)/tickets/page.tsx's own helper — see there for the full rationale. */
 function buildClosedTicketsUrlWithCorrections(
@@ -111,7 +112,9 @@ export default async function ClosedTicketsPage({
   // app/(main)/tickets/page.tsx — this list's Status options are further
   // narrowed to isClosed:true statuses only, matching what this page shows.
   const filterOptions = await getTicketFilterOptions(effectiveDepartmentId, session.user.id, session.user.role, {
-    statusWhere: { isClosed: true },
+    // The system-managed Merged status is not offered here: merged
+    // children are not part of this page's population (see below).
+    statusWhere: { isClosed: true, systemKey: null },
   });
   const [reconciledStatusId, reconciledPriorityId, reconciledCategoryId] = await Promise.all([
     reconcileTicketFilterParam("status", params.statusId, filterOptions.statuses),
@@ -126,11 +129,12 @@ export default async function ClosedTicketsPage({
     redirect(buildClosedTicketsUrlWithCorrections(params, corrections));
   }
 
-  // Base filter: all tickets with a closed status OR with a cancel reason
-  const andConditions: any[] = [
-    scope,
-    { OR: [{ status: { isClosed: true } }, { cancelReasonId: { not: null } }] },
-  ];
+  // Base filter: all tickets with a closed status OR with a cancel reason,
+  // excluding merged children — the identical population the Dashboard's
+  // Closed KPI counts (CLOSED_TICKETS_POPULATION). Merged children stay
+  // reachable via All Tickets → All statuses + the Merged status filter, My
+  // Tickets and their own detail/history pages.
+  const andConditions: any[] = [scope, CLOSED_TICKETS_POPULATION];
 
   if (params.search) {
     const numSearch = parseInt(params.search);

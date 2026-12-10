@@ -1,4 +1,5 @@
 import type { ActivityStatus, ProjectStatus, ActivityPriority, Prisma, PrismaClient } from "@prisma/client";
+import { ensureMergedStatusForDepartment } from "@/lib/services/ticket-merge-status";
 import { ProjectStatus as ProjectStatusEnum, ActivityStatus as ActivityStatusEnum, ActivityPriority as ActivityPriorityEnum } from "@prisma/client";
 
 /**
@@ -105,6 +106,10 @@ export async function ensureStarterStatusesForDepartment(db: Db, departmentId: s
   for (const status of STARTER_STATUSES) {
     await ensureStatusForDepartment(db, departmentId, status);
   }
+  // The system-managed Merged status (Ticket Merge) — every department needs
+  // exactly one; created after the starter set so an existing custom
+  // "Merged" is detected and never repurposed.
+  await ensureMergedStatusForDepartment(db, departmentId);
 }
 
 export async function ensureStatusForDepartment(

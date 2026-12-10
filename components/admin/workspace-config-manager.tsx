@@ -535,7 +535,17 @@ export function WorkspaceConfigManager({
           <TableBody>
             {items.map((item) => (
               <TableRow key={item.id} className={item.isActive === false ? "opacity-50" : undefined}>
-                <TableCell className="font-medium">{item.name}</TableCell>
+                <TableCell className="font-medium">
+                  {item.name}
+                  {/* System-managed rows (e.g. the Ticket Merge "Merged" status,
+                      TicketStatus.systemKey) can be renamed/recoloured but never
+                      deactivated or deleted — the API enforces the same. */}
+                  {item.systemKey ? (
+                    <span className="ml-2 rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-violet-800 dark:bg-violet-900/40 dark:text-violet-200" title="System-managed: applied only by merging tickets">
+                      System
+                    </span>
+                  ) : null}
+                </TableCell>
                 {hasColorField && (
                   <TableCell>
                     <div className="flex items-center gap-2">
@@ -565,7 +575,7 @@ export function WorkspaceConfigManager({
                         <Pencil className="h-3.5 w-3.5" />
                       </Button>
                     )}
-                    {togglingId === item.id ? (
+                    {item.systemKey ? null : togglingId === item.id ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground mx-1.5" />
                     ) : (
                       (item.isActive ? canDelete : canEdit) && (
@@ -580,7 +590,7 @@ export function WorkspaceConfigManager({
                         </Button>
                       )
                     )}
-                    {deleteSemantics === "hard-when-unused" && canDelete && (() => {
+                    {deleteSemantics === "hard-when-unused" && canDelete && !item.systemKey && (() => {
                       const ticketCount = item._count?.tickets ?? 0;
                       const inUse = ticketCount > 0;
                       return (

@@ -77,7 +77,8 @@ async function main() {
     // test specific overlapping/non-overlapping scenarios, so those starter
     // rows are deactivated immediately and this test's own TAG-prefixed rows
     // (below) are the only active ones for A/B/C.
-    await prisma.ticketStatus.updateMany({ where: { departmentId: { in: [deptA.id, deptB.id, deptC.id] } }, data: { isActive: false } });
+    // The system-managed Merged status (Ticket Merge) cannot be deactivated (DB guard) — only the ordinary starter statuses are.
+    await prisma.ticketStatus.updateMany({ where: { departmentId: { in: [deptA.id, deptB.id, deptC.id] }, systemKey: null }, data: { isActive: false } });
     await prisma.ticketPriority.updateMany({ where: { departmentId: { in: [deptA.id, deptB.id, deptC.id] } }, data: { isActive: false } });
 
     const OPEN = `${TAG}-Open`;
@@ -178,15 +179,24 @@ async function main() {
 
     console.log("\n1-2. Duplicate tickets on the same status still produce exactly ONE option each ===\n");
     const optionsA = await getTicketFilterOptions(deptA.id, admin.id, Role.ADMIN);
-    const namesA = optionsA.statuses.map((s) => s.name);
+    // Every department also has exactly one system-managed Merged status
+    // (Ticket Merge — closed, order 1000, always last; it must stay
+    // filterable so merged children can be found). The configured,
+    // ordinary statuses are compared without it; its presence is asserted
+    // separately below.
+    const SYSTEM_MERGED = "Merged";
+    const allNamesA = optionsA.statuses.map((s) => s.name);
+    const namesA = allNamesA.filter((n) => n !== SYSTEM_MERGED);
     check("5 tickets on Open -> exactly one 'Open' status option", namesA.filter((n) => n === OPEN).length === 1, `names: ${namesA.join(", ")}`);
     check("3 tickets on InProgress -> exactly one 'InProgress' status option", namesA.filter((n) => n === IN_PROGRESS).length === 1);
 
     console.log("\n3-4. Workspace-specific scoping (Dept A vs Dept B) ===\n");
     check("Dept A statuses: exactly [Open, InProgress, Resolved, Closed]", namesA.join(",") === [OPEN, IN_PROGRESS, RESOLVED, CLOSED].join(","), namesA.join(","));
     const optionsB = await getTicketFilterOptions(deptB.id, admin.id, Role.ADMIN);
-    const namesB = optionsB.statuses.map((s) => s.name);
+    const allNamesB = optionsB.statuses.map((s) => s.name);
+    const namesB = allNamesB.filter((n) => n !== SYSTEM_MERGED);
     check("Dept B statuses: exactly [Open, Waiting, Closed]", namesB.join(",") === [OPEN, WAITING, CLOSED].join(","), namesB.join(","));
+    check("Dept A and Dept B each also list the system Merged status exactly once, last (order 1000)", allNamesA.filter((n) => n === SYSTEM_MERGED).length === 1 && allNamesA[allNamesA.length - 1] === SYSTEM_MERGED && allNamesB.filter((n) => n === SYSTEM_MERGED).length === 1 && allNamesB[allNamesB.length - 1] === SYSTEM_MERGED);
     const openA = optionsA.statuses.find((s) => s.name === OPEN)!;
     const openB = optionsB.statuses.find((s) => s.name === OPEN)!;
     check("Dept A's 'Open' and Dept B's 'Open' are different underlying rows (different ids)", openA.value !== openB.value);
@@ -270,11 +280,13 @@ async function main() {
     console.log("\n10. Empty-workspace case: a department with no active statuses/priorities/categories still returns a safe, empty (never throwing) result ===\n");
     const emptyDept = await createDepartment({ name: `${TAG}-Empty`, slug: `${TAG}-empty` });
     deptIds.push(emptyDept.id);
-    await prisma.ticketStatus.updateMany({ where: { departmentId: emptyDept.id }, data: { isActive: false } });
+    // The system-managed Merged status cannot be deactivated (DB guard) — a
+    // department's only remaining status is then that one.
+    await prisma.ticketStatus.updateMany({ where: { departmentId: emptyDept.id, systemKey: null }, data: { isActive: false } });
     await prisma.ticketPriority.updateMany({ where: { departmentId: emptyDept.id }, data: { isActive: false } });
     await prisma.ticketCategory.updateMany({ where: { departmentId: emptyDept.id }, data: { isActive: false } });
     const emptyOptions = await getTicketFilterOptions(emptyDept.id, admin.id, Role.ADMIN);
-    check("Empty department: statuses is an empty array, not an error", Array.isArray(emptyOptions.statuses) && emptyOptions.statuses.length === 0);
+    check("Empty department: statuses holds only the system Merged status, not an error", Array.isArray(emptyOptions.statuses) && emptyOptions.statuses.length === 1 && emptyOptions.statuses[0].name === SYSTEM_MERGED);
     check("Empty department: priorities is an empty array", Array.isArray(emptyOptions.priorities) && emptyOptions.priorities.length === 0);
     check("Empty department: categories is an empty array", Array.isArray(emptyOptions.categories) && emptyOptions.categories.length === 0);
     const reconcileAgainstEmpty = await reconcileTicketFilterParam("status", openA.value, emptyOptions.statuses);

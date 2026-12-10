@@ -3,6 +3,8 @@ import { prisma } from "@/lib/prisma";
 import { hasPermission } from "@/lib/permissions";
 import { getAccessibleDepartmentSummaries, getTicketDestinationDepartments, getNavVisibilityFlags, hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
 import { getActiveWorkspace } from "@/lib/services/workspace-service";
+import { getRestrictedOwnDepartmentIds } from "@/lib/services/own-department-ticket-rule";
+import { listActiveDepartmentPickerOptions } from "@/lib/services/department-service";
 import { NoWorkspaceState, ChooseWorkspaceState } from "@/components/workspace/workspace-gate";
 import { CreateTicketForm } from "@/components/tickets/ticket-form";
 import { redirect } from "next/navigation";
@@ -96,8 +98,28 @@ export default async function NewTicketPage() {
   // `canCreate` gate above; POST /api/tickets re-derives both independently
   // via resolveTicketDestinationDepartment — a client-supplied departmentId
   // is never trusted here either.
-  const destinationDepartments = await getTicketDestinationDepartments();
+  //
+  // Create Tickets to Own Department: departments the user holds an active
+  // membership in are excluded unless ticket.createOwnDepartment covers
+  // them (getRestrictedOwnDepartmentIds — ADMIN/DIRECTOR never restricted).
+  // Purely a UX filter; POST /api/tickets re-checks with fresh data. Company
+  // names are attached so same-named departments in different companies
+  // stay distinguishable.
+  const [allDestinationDepartments, restrictedOwnDepartmentIds, pickerOptions] = await Promise.all([
+    getTicketDestinationDepartments(),
+    getRestrictedOwnDepartmentIds(session.user.id, session.user.role, session.user.customRoleId),
+    listActiveDepartmentPickerOptions(),
+  ]);
+  const restrictedOwn = new Set(restrictedOwnDepartmentIds);
+  const companyNameById = new Map(pickerOptions.map((o) => [o.id, o.companyName]));
+  const destinationDepartments = allDestinationDepartments
+    .filter((d) => !restrictedOwn.has(d.id))
+    .map((d) => ({ id: d.id, name: d.name, companyName: companyNameById.get(d.id) ?? null }));
   const destinationDepartmentIds = destinationDepartments.map((d) => d.id);
+  // Never pre-select a destination the user may not address (their own
+  // active workspace is usually exactly such a department).
+  const defaultDestinationDepartmentId =
+    activeWorkspace.departmentId && destinationDepartmentIds.includes(activeWorkspace.departmentId) ? activeWorkspace.departmentId : null;
 
   // Both category and priority are strictly department-owned now (no more
   // global fallback) — scoped to every valid destination department, since
@@ -190,7 +212,7 @@ export default async function NewTicketPage() {
         categories={categories}
         priorities={priorities}
         departments={destinationDepartments}
-        defaultDepartmentId={activeWorkspace.departmentId}
+        defaultDepartmentId={defaultDestinationDepartmentId}
         hasGlobalLinkPermission={hasGlobalLinkPermission}
         linkPermissionDepartmentIds={linkPermissionDepartmentIds}
         projectCreateDepartmentIds={projectCreateDepartments.map((d) => d.id)}

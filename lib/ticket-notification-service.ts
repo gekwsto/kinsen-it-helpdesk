@@ -9,6 +9,7 @@ import { formatTicketNumber, truncate } from "@/lib/utils";
 import { sendPushNotificationsToUser } from "@/lib/web-push";
 import { publishNotificationCreated } from "@/lib/realtime/notification-publisher";
 import { getActiveDepartmentMemberUsers } from "@/lib/services/department-membership-service";
+import { canViewTicket } from "@/lib/services/department-scope-service";
 import {
   EmailNotificationType,
   EmailNotificationStatus,
@@ -32,7 +33,7 @@ const SUPPORT_EMAIL = (
 // runtime — exactly the bug this was changed to fix. A plain APP_URL is
 // read fresh from process.env whenever this code actually runs, which is
 // what every consumer here (building an email/notification link) needs.
-const APP_URL = process.env.APP_URL || "http://localhost:3000";
+export const APP_URL = process.env.APP_URL || "http://localhost:3000";
 
 const NO_REPLY_LOCAL_PARTS = new Set([
   "no-reply", "noreply", "do-not-reply", "donotreply",
@@ -53,14 +54,14 @@ function notifyDiag(step: string, data: Record<string, unknown>) {
 }
 
 /** Central recipient/loop guard for every lifecycle notification — never re-implemented at a call site. */
-function isNotifiableEmail(email: string): boolean {
+export function isNotifiableEmail(email: string): boolean {
   const lower = email.toLowerCase();
   if (lower === SUPPORT_EMAIL) return false;
   const localPart = lower.split("@")[0];
   return !NO_REPLY_LOCAL_PARTS.has(localPart);
 }
 
-const LOOP_PREVENTION_HEADERS = (ref: string) => [
+export const LOOP_PREVENTION_HEADERS = (ref: string) => [
   { name: "X-Ticket-Number", value: ref },
   { name: "Auto-Submitted", value: "auto-generated" },
   { name: "X-Auto-Response-Suppress", value: "All" },
@@ -287,7 +288,10 @@ export async function notifyDepartmentOfNewTicket(params: { ticketId: string }):
 async function notifyDepartmentOfNewTicketImpl(params: { ticketId: string }): Promise<void> {
   const ticket = await prisma.ticket.findUnique({
     where: { id: params.ticketId },
-    select: { id: true, title: true, ticketNumber: true, departmentId: true, requesterId: true },
+    select: {
+      id: true, title: true, ticketNumber: true, departmentId: true, requesterId: true,
+      subDepartmentId: true, assignedAgentId: true, shareWithDepartment: true, shareWithSubDepartment: true,
+    },
   });
   // A ticket with no department (schema allows Ticket.departmentId to be
   // null) has no department membership to notify — nothing to do, not an
@@ -301,10 +305,18 @@ async function notifyDepartmentOfNewTicketImpl(params: { ticketId: string }): Pr
 
   // Opt-in filter — getActiveDepartmentMemberUsers already restricts to
   // isActive:true members, so this only narrows further by the preference.
-  const optedIn = await prisma.user.findMany({
+  const optedInCandidates = await prisma.user.findMany({
     where: { id: { in: candidateIds }, newDepartmentTicketsEnabled: true },
-    select: { id: true },
+    select: { id: true, role: true },
   });
+  // Read authorization (owner decision, Option B): only members who can
+  // actually open this ticket — canViewTicket, the same list-based policy as
+  // the ticket list — are told about it. An own-only member (no
+  // ticket.view.all) is never sent another person's ticket number/title.
+  const optedIn: Array<{ id: string }> = [];
+  for (const u of optedInCandidates) {
+    if (await canViewTicket(u.id, u.role, ticket)) optedIn.push(u);
+  }
   if (optedIn.length === 0) return;
 
   const ref = formatTicketNumber(ticket.ticketNumber);
@@ -614,7 +626,7 @@ async function notifyTicketRequesterTerminalTransitionImpl(params: {
  * whenever the in-app write didn't succeed, so a later legitimate retry can
  * re-claim the SAME eventKey and try again — see releasePushClaim below.
  */
-async function deliverRequesterPush(params: {
+export async function deliverRequesterPush(params: {
   logId: string;
   userId: string;
   title: string;
@@ -693,7 +705,7 @@ async function deliverRequesterPush(params: {
 // without sending anything. The row is then updated in place to its final
 // SENT/FAILED/SKIPPED status once the actual attempt resolves.
 
-async function claimEvent(params: {
+export async function claimEvent(params: {
   eventKey: string;
   ticketId: string;
   messageId: string | null;
@@ -724,7 +736,7 @@ async function claimEvent(params: {
   }
 }
 
-async function resolveClaim(logId: string, status: "SENT" | "FAILED" | "SKIPPED", error?: string): Promise<void> {
+export async function resolveClaim(logId: string, status: "SENT" | "FAILED" | "SKIPPED", error?: string): Promise<void> {
   await prisma.emailNotificationLog
     .update({
       where: { id: logId },
@@ -769,7 +781,7 @@ async function writeLog(params: {
 // recipientEmail, and REPLY push events (unlike REPLY emails) DO need this
 // same-message-collapses-onto-one-row guarantee.
 
-async function claimPushEvent(params: {
+export async function claimPushEvent(params: {
   eventKey: string;
   ticketId: string;
   messageId: string | null;

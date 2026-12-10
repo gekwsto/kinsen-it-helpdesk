@@ -81,6 +81,49 @@ export async function listAccessibleWorkspaces(
  * lib/services/project-request-service.ts) so it can reuse this exact rule
  * instead of a second, narrower (and, as found, buggy) resolver of its own.
  */
+/** A workspace choice with its Company — for the "Choose a department" panel (components/workspace/department-selection-panel.tsx). */
+export interface WorkspaceChoice {
+  id: string;
+  name: string;
+  companyId: string | null;
+  companyName: string | null;
+}
+
+/**
+ * The COMPLETE set of workspaces the caller may switch to, each with its
+ * Company (direct, or through its Business Unit) — exactly the same
+ * authorization rule as listAccessibleWorkspaces (every active department
+ * for a canViewAllDepartments role / organization-wide module scope,
+ * otherwise only the caller's own active memberships), just unbounded and
+ * company-aware so the chooser can group, filter and search by company.
+ * Identified by department id only — never by display name.
+ */
+export async function listAccessibleWorkspaceChoices(
+  userId: string,
+  role: Role,
+  options: { orgWideScope?: boolean } = {}
+): Promise<WorkspaceChoice[]> {
+  const where =
+    canViewAllDepartments(role) || options.orgWideScope
+      ? { isActive: true }
+      : { isActive: true, memberships: { some: { userId, isActive: true } } };
+  const rows = await prisma.department.findMany({
+    where,
+    select: {
+      id: true,
+      name: true,
+      company: { select: { id: true, name: true } },
+      businessUnit: { select: { company: { select: { id: true, name: true } } } },
+    },
+  });
+  return rows
+    .map((d) => {
+      const company = d.company ?? d.businessUnit?.company ?? null;
+      return { id: d.id, name: d.name, companyId: company?.id ?? null, companyName: company?.name ?? null };
+    })
+    .sort((a, b) => (a.companyName ?? "\uffff").localeCompare(b.companyName ?? "\uffff", "el", { sensitivity: "base" }) || a.name.localeCompare(b.name, "el", { sensitivity: "base" }));
+}
+
 export async function isAccessibleDepartment(userId: string, role: Role, departmentId: string): Promise<boolean> {
   if (canViewAllDepartments(role)) {
     const dept = await prisma.department.findFirst({ where: { id: departmentId, isActive: true }, select: { id: true } });

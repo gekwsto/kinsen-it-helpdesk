@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
+import { recordParentLifecycleOnChildren, publishParentStatusToChildren, notifyParentLifecycle } from "@/lib/services/ticket-merge-notification-service";
+import { isMergedChild, mergedChildReadOnlyResponse } from "@/lib/ticket-merge-guards";
 import { after } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireAuth, isAdmin } from "@/lib/permissions";
@@ -36,6 +38,10 @@ export async function POST(
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
+    // Ticket Merge: a merged child is read-only for everyone (lifecycle
+    // invariant, privileged roles included) — see lib/ticket-merge-guards.ts.
+    if (isMergedChild(ticket)) return mergedChildReadOnlyResponse();
+
     if (ticket.cancelReasonId !== null) {
       return NextResponse.json({ error: "Ticket is already cancelled" }, { status: 409 });
     }
@@ -63,11 +69,13 @@ export async function POST(
     const statusDepartmentId = ticket.departmentId ?? (await getDefaultLegacyDepartmentId());
     const closedStatus = statusDepartmentId
       ? await prisma.ticketStatus.findFirst({
-          where: { departmentId: statusDepartmentId, isClosed: true, isActive: true },
+          // Never the system-managed Merged status (also closed).
+          where: { departmentId: statusDepartmentId, isClosed: true, isActive: true, systemKey: null },
           orderBy: { order: "asc" },
         })
       : null;
 
+    let cancelChildIds: string[] = [];
     const result = await prisma.$transaction(async (tx) => {
       const updated = await tx.ticket.update({
         where: { id },
@@ -93,6 +101,16 @@ export async function POST(
       });
 
       // Admin notes become internal messages; requester notes stay in history only
+      // Ticket Merge: cancelling a PARENT is propagated to its merged
+      // children in this same transaction (system update + history).
+      cancelChildIds = await recordParentLifecycleOnChildren(tx, {
+        parentId: id,
+        parentTicketNumber: ticket.ticketNumber,
+        event: "CANCELLED",
+        statusName: updated.status.name,
+        actorId: session.user.id,
+      });
+
       if (actorIsAdmin && data.note?.trim()) {
         await tx.ticketMessage.create({
           data: {
@@ -112,6 +130,11 @@ export async function POST(
       status: result.status,
       closedAt: result.closedAt?.toISOString() ?? null,
     });
+    if (cancelChildIds.length > 0) {
+      publishParentStatusToChildren(cancelChildIds, session.user.id, { name: result.status.name, color: result.status.color, isClosed: result.status.isClosed });
+      const instanceKey = result.closedAt?.toISOString() ?? new Date().toISOString();
+      after(() => notifyParentLifecycle({ parentId: id, event: "CANCELLED", instanceKey, actorId: session.user.id }));
+    }
 
     // The 409 guard above already required the ticket to have been OPEN
     // (ticket.status.isClosed === false) before this ran, so this is a real

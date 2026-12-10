@@ -28,6 +28,7 @@ import {
 import { parsePageParam, parsePageSizeParam, computePagination, isOutOfRange } from "@/lib/pagination";
 import { resolveListSort } from "@/lib/list-sort";
 import { TICKET_SORT_KEYS, TICKET_DEFAULT_ORDER_BY } from "@/lib/services/ticket-list-sort";
+import { hasMergePermissionInDepartment, isOperationallyActive } from "@/lib/services/ticket-merge-service";
 
 /**
  * Rebuilds the current URL with one or more statusId/priorityId/categoryId
@@ -318,8 +319,13 @@ export default async function AllTicketsPage({
   // are derived from the identical `isAllStatusesMode` value, a statusId the
   // user actually selected can never be outside this scope: it's always
   // implied compatible by construction, not just implied likely.
-  const andConditions: any[] = [scope, { cancelReasonId: null }];
-  if (!isAllStatusesMode) andConditions.push({ status: { isClosed: false } });
+  //
+  // "all" mode (the Dashboard's Total card) is the full authorized
+  // population — closed, cancelled AND merged tickets included — so the
+  // card's count and this list are the same set (owner decision). The
+  // default active queue is unchanged: non-closed, never cancelled.
+  const andConditions: any[] = [scope];
+  if (!isAllStatusesMode) andConditions.push({ cancelReasonId: null }, { status: { isClosed: false } });
   if (isInProgressMode) andConditions.push(buildTicketStatusGroupCondition("in_progress"));
 
   if (params.myOnly === "true") {
@@ -376,7 +382,7 @@ export default async function AllTicketsPage({
   const ticketInclude = {
     requester: { select: { id: true, name: true, email: true, image: true } },
     assignedAgent: { select: { id: true, name: true, email: true, image: true } },
-    status: { select: { id: true, name: true, color: true } },
+    status: { select: { id: true, name: true, color: true, isClosed: true, systemKey: true } },
     priority: { select: { id: true, name: true, color: true, level: true } },
     category: { select: { id: true, name: true, color: true } },
     department: { select: { id: true, name: true } },
@@ -420,6 +426,33 @@ export default async function AllTicketsPage({
       prisma.ticket.findMany({ where, skip, take: pageSize, orderBy, include: ticketInclude }),
       prisma.ticket.count({ where }),
     ]);
+  }
+
+  // Ticket Merge multi-select: computed per visible ticket, only when the
+  // operator can merge in at least one listed department (otherwise the
+  // selection UI is not rendered at all). Department capability = ticket.merge
+  // (ADMIN/DIRECTOR exempt from the explicit grant) + ticket.changeStatus there —
+  // the same rule the merge API re-checks with row locks.
+  let mergeEligibility: Record<string, string | null> | undefined;
+  if (!isBoardView && tickets.length > 0) {
+    const actor = { userId: session.user.id, role, customRoleId };
+    const deptIds = [...new Set(tickets.map((t) => t.departmentId).filter((d): d is string => !!d))];
+    const allowedDepts = new Set<string>();
+    for (const deptId of deptIds) {
+      if ((await hasMergePermissionInDepartment(actor, deptId)) && (await canActOnEntity(session.user.id, role, deptId, "ticket.changeStatus", false))) {
+        allowedDepts.add(deptId);
+      }
+    }
+    if (allowedDepts.size > 0) {
+      mergeEligibility = {};
+      for (const t of tickets) {
+        mergeEligibility[t.id] = !t.departmentId || !allowedDepts.has(t.departmentId)
+          ? "You can't merge tickets in this department."
+          : !isOperationallyActive(t)
+            ? `${t.status.name} tickets can't be merged.`
+            : null;
+      }
+    }
   }
 
   const pagination = computePagination(total, requestedPage, pageSize);
@@ -476,6 +509,7 @@ export default async function AllTicketsPage({
           tickets={tickets as any}
           pagination={pagination}
           showRequester
+          mergeEligibility={mergeEligibility}
         />
       )}
     </div>

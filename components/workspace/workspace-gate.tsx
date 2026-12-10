@@ -1,6 +1,8 @@
 "use client";
 
-import { Building2, ShieldOff } from "lucide-react";
+import { useEffect, useState } from "react";
+import { ShieldOff } from "lucide-react";
+import { DepartmentSelectionPanel, type DepartmentChoice } from "@/components/workspace/department-selection-panel";
 import { useActiveWorkspace } from "@/components/workspace/active-workspace-provider";
 import type { WorkspaceOption } from "@/types/department";
 
@@ -23,32 +25,42 @@ export function NoWorkspaceState() {
  * exactly the state that means "ask the user to pick one," not a place to
  * silently guess. Reuses the same setActiveDepartment the topbar selector
  * uses, so the two pick-a-workspace paths stay identical.
+ *
+ * `departments` (the server's take-bounded initial list, id + name only) is
+ * shown immediately as a fallback; the complete, company-aware list is then
+ * loaded from GET /api/workspace/choices (same authorization rule, scoped to
+ * the page's module permission key exactly like the topbar search) so the
+ * panel can search/filter/group by company and distinguish same-named
+ * departments across companies.
  */
 export function ChooseWorkspaceState({ departments }: { departments: WorkspaceOption[] }) {
-  const { switching, setActiveDepartment } = useActiveWorkspace();
+  const { switching, setActiveDepartment, permissionKey } = useActiveWorkspace();
+  const [choices, setChoices] = useState<DepartmentChoice[] | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const qs = permissionKey ? `?permissionKey=${encodeURIComponent(permissionKey)}` : "";
+    fetch(`/api/workspace/choices${qs}`)
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error("Failed to load departments"))))
+      .then((data) => {
+        if (!cancelled) setChoices(Array.isArray(data.workspaces) ? data.workspaces : []);
+      })
+      .catch(() => {
+        // Fallback: the server-provided initial list (no company data) —
+        // still fully usable, never a dead end.
+        if (!cancelled) setChoices(departments.map((d) => ({ id: d.id, name: d.name, companyId: null, companyName: null })));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [permissionKey, departments]);
 
   return (
-    <div className="flex flex-col items-center justify-center min-h-[60vh] text-center gap-5">
-      <Building2 className="h-12 w-12 text-muted-foreground" />
-      <div>
-        <h1 className="text-xl font-semibold">Choose a department</h1>
-        <p className="text-muted-foreground text-sm max-w-sm mt-1">
-          You have access to multiple departments. Pick one to continue.
-        </p>
-      </div>
-      <div className="flex flex-wrap justify-center gap-2 max-w-lg">
-        {departments.map((d) => (
-          <button
-            key={d.id}
-            type="button"
-            disabled={switching}
-            onClick={() => void setActiveDepartment(d.id)}
-            className="rounded-lg border border-border bg-card px-4 py-2 text-sm font-medium text-foreground shadow-sm transition-colors hover:border-blue-300 dark:hover:border-blue-700 hover:bg-blue-50/50 dark:hover:bg-blue-900/20 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {d.name}
-          </button>
-        ))}
-      </div>
-    </div>
+    <DepartmentSelectionPanel
+      choices={choices ?? []}
+      loading={choices === null}
+      busy={switching}
+      onContinue={(id) => void setActiveDepartment(id)}
+    />
   );
 }

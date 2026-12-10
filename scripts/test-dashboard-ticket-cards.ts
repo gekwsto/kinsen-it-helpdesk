@@ -14,14 +14,10 @@
  *    specific statusId selection used to be two independently-computed
  *    conditions that could silently contradict each other and zero out a
  *    real match; there is now exactly one page for "closed").
- *  - "in_progress" (In Progress card): the OLD name-heuristic AND-condition
- *    that used to narrow the list to just name-contains-"Progress" tickets
- *    is retired (it was the other half of the same contradiction risk).
- *    The Dashboard's own KPI COUNT for this card is unaffected (still the
- *    exact same lib/services/ticket-status-groups.ts query), but clicking
- *    through now intentionally lands on the same default non-closed view
- *    as "Open" rather than a further-narrowed subset — a deliberate,
- *    disclosed decoupling, not a bug.
+ *  - "in_progress" (In Progress card): exact parity with the Dashboard's
+ *    count — commit 6d075b7 deliberately re-introduced the narrowing, so the
+ *    list ANDs in the same buildTicketStatusGroupCondition("in_progress")
+ *    the card counts with.
  *
  * Must run with --experimental-test-module-mocks.
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-dashboard-ticket-cards.ts
@@ -108,6 +104,8 @@ async function main() {
   const statusIds: string[] = [];
   const priorityIds: string[] = [];
   const ticketIds: string[] = [];
+  const mergedChildIds: string[] = [];
+  const cancelReasonIds: string[] = [];
 
   try {
     const dept = await createDepartment({ name: `Dash Ticket Cards Dept ${RUN_ID}`, slug: `dash-ticket-cards-dept-${RUN_ID}` });
@@ -186,7 +184,7 @@ async function main() {
     ];
     for (const { group, expectedIds } of parityGroups) {
       console.log(`\nGroup "${group}"...\n`);
-      const dashboardCount = await prisma.ticket.count({ where: { ...ticketWhere, ...buildTicketStatusGroupCondition(group) } });
+      const dashboardCount = await prisma.ticket.count({ where: { AND: [ticketWhere, buildTicketStatusGroupCondition(group) ?? {}] } });
       check(`Dashboard count for "${group}" matches the expected fixture count (${expectedIds.length})`, dashboardCount === expectedIds.length);
 
       // Explicit departmentId=dept.id (not the active-workspace cookie, which
@@ -203,7 +201,7 @@ async function main() {
     }
 
     console.log("\nGroup \"closed\" — the list page no longer filters, it redirects to the dedicated Closed Tickets page...\n");
-    const closedDashboardCount = await prisma.ticket.count({ where: { ...ticketWhere, ...buildTicketStatusGroupCondition("closed") } });
+    const closedDashboardCount = await prisma.ticket.count({ where: { AND: [ticketWhere, buildTicketStatusGroupCondition("closed")!] } });
     check("Dashboard count for \"closed\" matches the expected fixture count (1)", closedDashboardCount === 1);
     const closedListResult = await callList({ status: "closed", departmentId: dept.id });
     check("?status=closed on All Tickets redirects (never silently returns an empty/wrong scope)", "redirectTo" in closedListResult);
@@ -211,22 +209,20 @@ async function main() {
       check("...specifically to /tickets/closed (the actual canonical closed-tickets page)", closedListResult.redirectTo.startsWith("/tickets/closed"));
     }
 
-    console.log("\nGroup \"in_progress\" — Dashboard's own KPI count is unaffected; the List page's old name-heuristic AND-condition is retired...\n");
-    const inProgressDashboardCount = await prisma.ticket.count({ where: { ...ticketWhere, ...buildTicketStatusGroupCondition("in_progress") } });
-    check("Dashboard count for \"in_progress\" still matches the expected fixture count (1) — its own KPI query is untouched", inProgressDashboardCount === 1);
+    console.log("\nGroup \"in_progress\" — the List page narrows to exactly the Dashboard's own condition (owner commit 6d075b7)...\n");
+    const inProgressDashboardCount = await prisma.ticket.count({ where: { AND: [ticketWhere, buildTicketStatusGroupCondition("in_progress")!] } });
+    check("Dashboard count for \"in_progress\" matches the expected fixture count (1)", inProgressDashboardCount === 1);
     const inProgressListResult = await callList({ status: "in_progress", departmentId: dept.id });
     if (!("total" in inProgressListResult)) {
       check("?status=in_progress on All Tickets does not redirect", false);
     } else {
-      // Deliberately NOT asserting parity with inProgressDashboardCount here —
-      // that parity is exactly the old, retired, contradiction-prone
-      // mechanism. The list now intentionally shows the same default
-      // non-closed view "Open" does (t1, t2, t4), proving the retirement is
-      // a coherent, disclosed simplification rather than an error/empty result.
-      check(
-        "?status=in_progress now shows the same default non-closed view as the absent/\"open\" case (t1, t2, t4) — not a narrower, potentially-contradicting subset",
-        inProgressListResult.ids.slice().sort().join(",") === [t1.id, t2.id, t4.id].slice().sort().join(",")
-      );
+      // Commit 6d075b7 ("quick fix for in progress tickets bug") deliberately
+      // re-introduced the narrowing: ?status=in_progress ANDs in the same
+      // buildTicketStatusGroupCondition("in_progress") the Dashboard counts
+      // with (and narrows the Status dropdown's options to match), so the
+      // card's count and the list behind it are the same population.
+      check("?status=in_progress has the same total as the Dashboard's In Progress count", inProgressListResult.total === inProgressDashboardCount);
+      check("?status=in_progress shows exactly the In Progress ticket (t2) — not the broader Open view", inProgressListResult.ids.slice().sort().join(",") === [t2.id].join(","));
     }
 
     console.log("\nSource = EMAIL...\n");
@@ -239,6 +235,41 @@ async function main() {
       check("List result for source=EMAIL has the same total as the dashboard count", emailListResult.total === dashboardEmailCount);
       check("List result for source=EMAIL contains exactly t4", emailListResult.ids.join(",") === t4.id);
     }
+
+    // ── Owner decision: Total = every authorized ticket, incl. Cancelled and Merged ──
+    console.log("\nTotal card vs All Tickets (?status=all) incl. Cancelled and Merged...\n");
+    const { ensureMergedStatusForDepartment } = await import("@/lib/services/ticket-merge-status");
+    const { CLOSED_TICKETS_POPULATION } = await import("@/lib/services/ticket-status-groups");
+    const cancelledStatus = await prisma.ticketStatus.create({ data: { name: "Cancelled", color: "#6b7280", departmentId: dept.id, isClosed: true, order: 4 } });
+    statusIds.push(cancelledStatus.id);
+    const cancelReason = await prisma.ticketCancelReason.create({ data: { name: `Dash Cancel ${RUN_ID}`, departmentId: dept.id, isActive: true } as any });
+    cancelReasonIds.push(cancelReason.id);
+    const t5 = await prisma.ticket.create({ data: { title: `Dash Test Ticket ${RUN_ID} cancelled`, description: "fixture", departmentId: dept.id, requesterId: requester.id, statusId: cancelledStatus.id, priorityId: priority.id, cancelReasonId: cancelReason.id } });
+    ticketIds.push(t5.id);
+    const mergedStatus = await ensureMergedStatusForDepartment(prisma, dept.id);
+    const t6 = await prisma.ticket.create({ data: { title: `Dash Test Ticket ${RUN_ID} merged child`, description: "fixture", departmentId: dept.id, requesterId: requester.id, statusId: mergedStatus.id, priorityId: priority.id, mergedIntoId: t1.id, mergedAt: new Date() } });
+    mergedChildIds.push(t6.id);
+    ticketIds.push(t6.id);
+
+    const totalCard = await prisma.ticket.count({ where: ticketWhere }); // exactly the dashboard page's Total query
+    check("Total card counts every authorized ticket incl. the cancelled and the merged one (6)", totalCard === 6);
+    const allList = await callList({ status: "all", departmentId: dept.id, pageSize: "100" });
+    if (!("total" in allList)) {
+      check("?status=all did not unexpectedly redirect", false);
+    } else {
+      check("Total card and ?status=all list have the same total", allList.total === totalCard);
+      check("?status=all lists exactly the same tickets (incl. Cancelled t5 and Merged t6)", allList.ids.slice().sort().join(",") === [t1.id, t2.id, t3.id, t4.id, t5.id, t6.id].sort().join(","));
+    }
+    const activeQueue = await callList({ departmentId: dept.id });
+    check("Default active queue unchanged: no closed, cancelled or merged ticket", "ids" in activeQueue && activeQueue.ids.slice().sort().join(",") === [t1.id, t2.id, t4.id].sort().join(","));
+    const mergedFilter = await callList({ status: "all", statusId: mergedStatus.id, departmentId: dept.id });
+    check("Merged status filter within All Tickets lists exactly the merged child", "ids" in mergedFilter && mergedFilter.ids.join(",") === t6.id);
+    const cancelledFilter = await callList({ status: "all", statusId: cancelledStatus.id, departmentId: dept.id });
+    check("Cancelled status filter within All Tickets lists exactly the cancelled ticket", "ids" in cancelledFilter && cancelledFilter.ids.join(",") === t5.id);
+    const closedPop = await prisma.ticket.findMany({ where: { AND: [ticketWhere, CLOSED_TICKETS_POPULATION] }, select: { id: true } });
+    check("Closed population (card + /tickets/closed) still excludes the merged child: resolved/closed t3 + cancelled t5 only", closedPop.map((t) => t.id).sort().join(",") === [t3.id, t5.id].sort().join(","));
+    const t6Row = await prisma.ticket.findUniqueOrThrow({ where: { id: t6.id } });
+    check("Merged child keeps closedAt null (no fabricated resolution timestamp)", t6Row.closedAt === null);
 
     console.log("\nKeyboard accessibility of the KPI cards (structural check)...\n");
     const { readFileSync } = await import("node:fs");
@@ -255,7 +286,9 @@ async function main() {
   } finally {
     console.log("\nCleaning up test data...\n");
     try {
+      await prisma.ticket.deleteMany({ where: { id: { in: mergedChildIds } } });
       await prisma.ticket.deleteMany({ where: { id: { in: ticketIds } } });
+      await prisma.ticketCancelReason.deleteMany({ where: { id: { in: cancelReasonIds } } });
       await prisma.user.deleteMany({ where: { id: { in: userIds } } });
       await prisma.ticketStatus.deleteMany({ where: { departmentId: { in: departmentIds } } });
       // By departmentId, not just priorityIds — createDepartment() also

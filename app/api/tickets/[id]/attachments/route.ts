@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
+import { isMergedChild, mergedChildReadOnlyResponse } from "@/lib/ticket-merge-guards";
 import { prisma } from "@/lib/prisma";
 import { requireAuth, canViewAllTickets } from "@/lib/permissions";
+import { canViewTicket } from "@/lib/services/department-scope-service";
 import path from "path";
 import fs from "fs/promises";
 import { UPLOAD_DIR, MAX_ATTACHMENT_SIZE_BYTES, validateAttachmentUpload, generateStoredFilename } from "@/lib/attachment-policy";
@@ -28,11 +30,19 @@ export async function POST(
     const ticket = await prisma.ticket.findUnique({ where: { id } });
     if (!ticket) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
+    // Upload rule unchanged (privileged global role or the requester), now
+    // ALSO bounded by the list-based read policy (canViewTicket, owner
+    // decision Option B) — a global IT_AGENT/DEPARTMENT_MANAGER can no
+    // longer attach files to a ticket outside their visibility.
     const canUpload =
-      canViewAllTickets(session.user.role) ||
-      ticket.requesterId === session.user.id;
+      (canViewAllTickets(session.user.role) || ticket.requesterId === session.user.id) &&
+      (await canViewTicket(session.user.id, session.user.role, ticket));
 
     if (!canUpload) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+
+    // Ticket Merge: a merged child is read-only for everyone (lifecycle
+    // invariant, privileged roles included) — see lib/ticket-merge-guards.ts.
+    if (isMergedChild(ticket)) return mergedChildReadOnlyResponse();
 
     const formData = await req.formData();
     const file = formData.get("file") as File | null;

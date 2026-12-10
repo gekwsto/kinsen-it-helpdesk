@@ -60,9 +60,13 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ tic
       return rateLimitedResponse(rateLimit.retryAfterSeconds);
     }
 
-    const ticket = await prisma.ticket.findUnique({ where: { id: ticketId }, select: { id: true, integrationId: true } });
+    const ticket = await prisma.ticket.findUnique({ where: { id: ticketId }, select: { id: true, integrationId: true, mergedIntoId: true } });
     if (!ticket || ticket.integrationId !== integration.id) {
       return NextResponse.json(apiError("not_found", "Ticket not found."), { status: 404 });
+    }
+    // Ticket Merge: a merged child is read-only (lib/ticket-merge-guards.ts).
+    if (ticket.mergedIntoId) {
+      return NextResponse.json(apiError("ticket_merged_read_only", "This ticket has been merged into another ticket and is read-only."), { status: 409 });
     }
 
     let formData: FormData;
