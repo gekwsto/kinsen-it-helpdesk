@@ -1,0 +1,55 @@
+# PROPOSAL (M31.1, 2026-12-01) - not active until the Helpdesk owner merges it.
+# Fails a pull request / push when the Docker image could contain data or secrets:
+#   1. the scanner's own tests (synthetic files only);
+#   2. static guards: deny-by-default .dockerignore, no `COPY . .`, no whole-/app copy into the runtime stage;
+#   3. builds the runtime and the ops image (never pushed) and scans both (paths, sizes and counts only; never contents or file names).
+# The repository scan (step 4) only reports until the owner has decided on the tracked files it lists.
+name: image-hygiene
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-hygiene-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  image-hygiene:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4   # pin to a full commit SHA when enabling
+        with:
+          persist-credentials: false
+
+      - name: Scanner self-test (synthetic data only)
+        run: sh scripts/security/test-scan-forbidden.sh
+
+      - name: Static build-context guards
+        run: |
+          set -eu
+          head -n 20 .dockerignore | grep -qx '\*' || { echo "::error::.dockerignore must be deny-by-default (a line with only '*')"; exit 1; }
+          if grep -nE '^[[:space:]]*(COPY|ADD)([[:space:]]+--[^[:space:]]+)*[[:space:]]+\.[[:space:]]+' Dockerfile; then
+            echo "::error::Dockerfile copies the whole build context (COPY . ...). Copy named paths only."; exit 1; fi
+          if grep -nE '^[[:space:]]*COPY[[:space:]]+--from=[a-z]+[[:space:]]+/app/?[[:space:]]+\./?[[:space:]]*$' Dockerfile; then
+            echo "::error::Dockerfile copies a whole stage's /app into another stage. Copy named paths only."; exit 1; fi
+          echo "static guards passed"
+
+      - name: Build runtime and ops images (local only, never pushed)
+        run: |
+          docker build --pull -t helpdesk-ci:runner .
+          docker build --target ops -t helpdesk-ci:ops .
+
+      - name: Scan the images (fails on any finding)
+        run: sh scripts/security/scan-image.sh helpdesk-ci:runner helpdesk-ci:ops
+
+      - name: Repository scan (report only for now)
+        continue-on-error: true
+        run: sh scripts/security/scan-forbidden.sh --root "$GITHUB_WORKSPACE"
