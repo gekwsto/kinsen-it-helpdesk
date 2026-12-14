@@ -483,11 +483,17 @@ function SqlGeneralManagerExplorer({
   );
 }
 
-export function OrganizationChartView({ canManageSqlGeneralUsers = false }: { canManageSqlGeneralUsers?: boolean } = {}) {
+export function OrganizationChartView({
+  canManageSqlGeneralUsers = false,
+  canViewSyncStatus = false,
+  initialTab = null,
+  mappingDepartmentId = null,
+}: { canManageSqlGeneralUsers?: boolean; canViewSyncStatus?: boolean; initialTab?: string | null; mappingDepartmentId?: string | null } = {}) {
   const [mode, setMode] = useState<Mode>("departments");
   // "SQLGeneral Users" tab (organization.sqlgeneralSync) — separate from
   // `mode`, so the chart's own data loading is untouched while it's shown.
-  const [showSqlGeneralUsers, setShowSqlGeneralUsers] = useState(false);
+  // Deep link (?tab=sqlgeneral-users) — e.g. Department Settings' "Manage SQLGeneral Department Mappings".
+  const [showSqlGeneralUsers, setShowSqlGeneralUsers] = useState(initialTab === "sqlgeneral-users" && canManageSqlGeneralUsers);
   const [activeOnly, setActiveOnly] = useState(true);
   const [data, setData] = useState<RawTreeNode[] | null>(null);
   const [fullAccess, setFullAccess] = useState(false);
@@ -594,6 +600,9 @@ export function OrganizationChartView({ canManageSqlGeneralUsers = false }: { ca
   }, [fetchTree]);
 
   const fetchSyncStatus = useCallback(async () => {
+    // Same gate as the API (canViewFullOrganizationTree, computed on the
+    // server page) — users without full-tree access never request it.
+    if (!canViewSyncStatus) return;
     try {
       const res = await fetch("/api/admin/organization/sync/status");
       if (!res.ok) return; // 403 = no full-tree access, silently skip (not an error state for this widget)
@@ -602,7 +611,7 @@ export function OrganizationChartView({ canManageSqlGeneralUsers = false }: { ca
     } catch {
       // best-effort widget, never surfaces its own error state
     }
-  }, []);
+  }, [canViewSyncStatus]);
 
   useEffect(() => {
     fetchSyncStatus();
@@ -704,7 +713,7 @@ export function OrganizationChartView({ canManageSqlGeneralUsers = false }: { ca
     return (
       <div className="flex h-full min-h-[600px] flex-col gap-4">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">{modeTabs}</div>
-        <SqlGeneralUsersPanel />
+        <SqlGeneralUsersPanel mappingDepartmentId={mappingDepartmentId} />
       </div>
     );
   }

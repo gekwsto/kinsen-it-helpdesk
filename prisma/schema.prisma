@@ -373,6 +373,7 @@ model Department {
   userPlacements                     UserDepartmentPlacement[]
   accessGrants                       DepartmentAccessGrant[]
   accessSuppressions                 DepartmentAccessSuppression[]
+  pmGrants                           ProjectManagementDepartmentGrant[]
   microsoftMappings                  MicrosoftDepartmentMapping[]
   tickets                            Ticket[]
   pendingTickets                     PendingTicket[]
@@ -1223,6 +1224,8 @@ model User {
   departmentPlacement          UserDepartmentPlacement?
   departmentAccessGrants       DepartmentAccessGrant[]
   departmentAccessSuppressions DepartmentAccessSuppression[]
+  /// Department-scoped Project Management visibility (read-only) — see ProjectManagementDepartmentGrant.
+  pmDepartmentGrants           ProjectManagementDepartmentGrant[]
   membershipSyncWatermarks     MembershipSyncWatermark[]
   subDepartmentMemberships     SubDepartmentMembership[]
 
@@ -3986,4 +3989,59 @@ model OutOfOfficeEntry {
   @@index([startDate, endDate])
   @@index([createdById])
   @@index([updatedById])
+}
+
+/// Department-scoped Project Management VISIBILITY (owner-approved): a
+/// user-specific, READ-ONLY grant to see Projects/Activities of one
+/// Department through one or more of four independent relationships. It is
+/// effective only while the user (active) also holds the matching permission
+/// (project.view.belongsTo / project.view.implementedBy /
+/// activity.view.belongsTo / activity.view.implementedBy) through the normal
+/// role system, and only for an ACTIVE Department. It never creates a
+/// DepartmentMembership and never authorizes any mutation, creation, Ticket,
+/// Project Request or administration access — see
+/// lib/services/pm-visibility-service.ts. A row with all four flags false is
+/// never stored (removed instead).
+model ProjectManagementDepartmentGrant {
+  id                          String     @id @default(cuid())
+  userId                      String
+  user                        User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  departmentId                String
+  department                  Department @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+  viewProjectsBelongsTo       Boolean    @default(false)
+  viewProjectsImplementedBy   Boolean    @default(false)
+  viewActivitiesBelongsTo     Boolean    @default(false)
+  viewActivitiesImplementedBy Boolean    @default(false)
+  /// Operator who created / last changed the row (no relation, same convention as DepartmentAccessGrant.grantedById).
+  createdById                 String?
+  updatedById                 String?
+  createdAt                   DateTime   @default(now())
+  updatedAt                   DateTime   @updatedAt
+
+  @@unique([userId, departmentId])
+  @@index([departmentId])
+}
+
+enum ProjectManagementGrantAuditAction {
+  CREATED
+  UPDATED
+  REMOVED
+}
+
+/// Audit trail of ProjectManagementDepartmentGrant changes. Denormalized
+/// (emails/names) like MembershipAuditEvent so it survives user/department deletion.
+model ProjectManagementGrantAuditEvent {
+  id             String                            @id @default(cuid())
+  userId         String
+  userEmail      String
+  departmentId   String
+  departmentName String
+  action         ProjectManagementGrantAuditAction
+  actorUserId    String?
+  before         Json?
+  after          Json?
+  createdAt      DateTime                          @default(now())
+
+  @@index([userId, createdAt])
+  @@index([departmentId, createdAt])
 }

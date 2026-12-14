@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { hasProjectViewAccess } from "@/lib/services/project-access-service";
+import { hasProjectReadAccess } from "@/lib/services/pm-visibility-service";
 import { partitionProjectActivities } from "@/lib/services/project-activity-visibility-service";
 import { buildProjectDetailWorkbook, type ProjectDetailExportData } from "@/lib/services/project-export-service";
 import { getFacilitiesServicesDepartmentId } from "@/lib/services/project-facilities-service";
@@ -50,7 +50,8 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
 
-  const canView = await hasProjectViewAccess(session.user.id, session.user.role, session.user.customRoleId, project);
+  // READ: operational access OR a read-only Project Management visibility grant.
+    const canView = await hasProjectReadAccess(session.user.id, session.user.role, session.user.customRoleId, project);
   if (!canView) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }

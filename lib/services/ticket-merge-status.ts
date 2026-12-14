@@ -47,8 +47,8 @@ type Db = PrismaClient | Prisma.TransactionClient;
  * its systemKey, creating it if missing (never by renaming/repurposing an
  * existing custom status).
  *
- * Creation is a single INSERT … ON CONFLICT ("departmentId", "systemKey")
- * DO NOTHING against the existing unique index: when several merges in the
+ * Creation is an INSERT … ON CONFLICT DO NOTHING against the existing
+ * unique indexes: when several merges in the
  * same department recreate a deleted (unused) system status at the same
  * time, exactly one row is inserted and every other caller waits for it and
  * then re-reads it — none fails with a unique violation (which would abort
@@ -58,12 +58,24 @@ type Db = PrismaClient | Prisma.TransactionClient;
 export async function ensureMergedStatusForDepartment(db: Db, departmentId: string) {
   const existing = await db.ticketStatus.findFirst({ where: { departmentId, systemKey: MERGED_STATUS_SYSTEM_KEY } });
   if (existing) return existing;
-  const nameTaken = await db.ticketStatus.findFirst({ where: { departmentId, name: MERGED_STATUS_DEFAULTS.name }, select: { id: true } });
   const d = MERGED_STATUS_DEFAULTS;
-  const name = nameTaken ? d.fallbackName : d.name;
-  await db.$executeRaw`
-    INSERT INTO "TicketStatus" ("id", "name", "color", "isDefault", "isClosed", "isActive", "order", "systemKey", "departmentId", "createdAt", "updatedAt")
-    VALUES (gen_random_uuid()::text, ${name}, ${d.color}, ${d.isDefault}, ${d.isClosed}, ${d.isActive}, ${d.order}, ${MERGED_STATUS_SYSTEM_KEY}, ${departmentId}, now(), now())
-    ON CONFLICT ("departmentId", "systemKey") DO NOTHING`;
+  // TicketStatus has TWO unique indexes a concurrent recreation can hit:
+  // (departmentId, systemKey) and (departmentId, name). The racing inserts
+  // carry the same name, so the loser may conflict on the NAME index first —
+  // an ON CONFLICT naming only (departmentId, systemKey) would then raise a
+  // unique violation and abort its merge. ON CONFLICT DO NOTHING without a
+  // target absorbs a conflict on either index; the system row is then
+  // re-read by its systemKey. Only if it is still absent was the name taken
+  // by a CUSTOM status (never renamed or repurposed) — then the fallback
+  // name is used, exactly as before.
+  const nameTaken = await db.ticketStatus.findFirst({ where: { departmentId, name: d.name }, select: { id: true } });
+  for (const name of nameTaken ? [d.fallbackName] : [d.name, d.fallbackName]) {
+    await db.$executeRaw`
+      INSERT INTO "TicketStatus" ("id", "name", "color", "isDefault", "isClosed", "isActive", "order", "systemKey", "departmentId", "createdAt", "updatedAt")
+      VALUES (gen_random_uuid()::text, ${name}, ${d.color}, ${d.isDefault}, ${d.isClosed}, ${d.isActive}, ${d.order}, ${MERGED_STATUS_SYSTEM_KEY}, ${departmentId}, now(), now())
+      ON CONFLICT DO NOTHING`;
+    const created = await db.ticketStatus.findFirst({ where: { departmentId, systemKey: MERGED_STATUS_SYSTEM_KEY } });
+    if (created) return created;
+  }
   return db.ticketStatus.findFirstOrThrow({ where: { departmentId, systemKey: MERGED_STATUS_SYSTEM_KEY } });
 }

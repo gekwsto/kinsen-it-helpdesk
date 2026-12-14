@@ -33,6 +33,7 @@ import { getInitials, formatDateTime } from "@/lib/utils";
 import { Role } from "@prisma/client";
 import { Search, Pencil, Loader2, UserCheck, UserX, Plus, Ban, ShieldCheck, Trash2, Link2, X } from "lucide-react";
 import { UserDepartmentMemberships, type UserMembership } from "@/components/admin/user-department-memberships";
+import { ProjectManagementAccess } from "@/components/admin/project-management-access";
 import type { MembershipState } from "@/lib/services/membership/membership-service";
 import { MEMBERSHIP_SOURCE_COLORS } from "@/components/admin/department-role-info";
 import { PaginationControls } from "@/components/ui/pagination";
@@ -92,6 +93,8 @@ interface UserManagementProps {
   departments: Department[];
   businessUnits: BusinessUnit[];
   currentUserId: string;
+  /** Server-computed (canManagePmGrants): may this operator manage Project Management Access grants? The API re-checks. */
+  canManagePmAccess?: boolean;
   /** "all" or a department id — the server already filtered `users` accordingly; this just drives the Select's displayed value. */
   selectedDepartmentId?: string;
   /** The server-applied search term (already reflected in `users`) — drives the search input's displayed value, e.g. after a refresh or direct URL navigation. */
@@ -146,6 +149,7 @@ export function UserManagement({
   departments,
   businessUnits,
   currentUserId,
+  canManagePmAccess = false,
   selectedDepartmentId = "all",
   search: serverSearch,
   pagination,
@@ -1132,6 +1136,14 @@ export function UserManagement({
                   }}
                 />
               </div>
+
+              {/* Project Management Access — per-user, read-only Department visibility grants (own load/save) */}
+              {canManagePmAccess && (
+                <div className="space-y-2 pt-3 border-t" data-testid="pm-access-section">
+                  <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Project Management Access</p>
+                  <ProjectManagementAccess key={editUser.id} userId={editUser.id} />
+                </div>
+              )}
 
               {/* Legacy fields — low priority, collapsed by default */}
               <details className="pt-3 border-t">

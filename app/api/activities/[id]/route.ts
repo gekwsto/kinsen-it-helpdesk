@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { activityVisibleByGrant, hasProjectReadAccess } from "@/lib/services/pm-visibility-service";
 import { isCostSnapshotFrozen, lockTaskSubTypeCostShared, reopenedActivityCost } from "@/lib/services/task-sub-type-cost-service";
 import { loadWorkingCalendar } from "@/lib/services/working-calendar-service";
 import { canEditActivity, canEditActivityCostDrivers, canAssignActivityUser, canAddActivityRelatedUser, canAddActivityWorkspace, canRemoveActivityWorkspace, canEditActivityWorkspaceSubDepartment, canViewActivity, canDeleteActivity, getActivityWorkspaceIds, canCreateActivityInDepartment } from "@/lib/services/workspace-authorization-service";
@@ -75,7 +76,7 @@ export async function GET(
     const activity = await prisma.projectActivity.findUnique({
       where: { id },
       include: {
-        project: { select: { id: true, title: true, projectRequestId: true } },
+        project: { select: { id: true, title: true, projectRequestId: true, departmentId: true } },
         assignedUsers: { select: { id: true, name: true, email: true, image: true } },
         department: { select: { id: true, name: true } },
         businessUnit: { select: { id: true, name: true } },
@@ -99,10 +100,18 @@ export async function GET(
     // Activity's own implementation Workspaces (project visibility never grants it).
     const viewerRef = { userId: session.user.id, role: session.user.role, customRoleId: session.user.customRoleId };
     const activityAuthRef = { id: activity.id, departmentId: activity.departmentId, workspaceIds: await getActivityWorkspaceIds(activity.id) };
-    const canView = await canViewActivity(viewerRef, activityAuthRef);
-    if (!canView) {
+    const operationalView = await canViewActivity(viewerRef, activityAuthRef);
+    // Read-only Project Management visibility grant (evaluated on the
+    // Activity's OWN Departments). Never feeds any mutation flag below.
+    const grantView = !operationalView && (await activityVisibleByGrant(session.user.id, session.user.role, activity, activityAuthRef.workspaceIds));
+    if (!operationalView && !grantView) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
+    // Grant-only viewer of an Activity whose parent Project they cannot read:
+    // a neutral placeholder instead of the Project's title / request link.
+    const projectRestricted =
+      grantView && !!activity.project &&
+      !(await hasProjectReadAccess(session.user.id, session.user.role, session.user.customRoleId, { id: activity.project.id, departmentId: activity.project.departmentId ?? null, projectRequestId: activity.project.projectRequestId }));
 
     // The STORED progress (historical snapshot from the multi-Workspace
     // migration, or the global percentage at the last status change) — a
@@ -161,7 +170,8 @@ export async function GET(
     // work instead of the current master cost of the Task Sub Type.
     const costSnapshotFrozen = await isCostSnapshotFrozen(prisma, { departmentId: activity.departmentId, status: activity.status, projectId: activity.projectId });
 
-    return NextResponse.json({ ...activity, estimatedCost: estimatedCost.toString(), actualCost: actualCost.toString(), progress, progressConfigError, statusLabel: statusDisplay.label, statusColor: statusDisplay.color, canCreateProjectInDept, canEditActivity: canEditActivityFlag, canDeleteActivity: canDeleteActivityFlag, effectiveDepartmentId, costSnapshotFrozen });
+    const projectForViewer = projectRestricted ? { id: activity.project!.id, title: "Restricted project", projectRequestId: null, restricted: true } : activity.project;
+    return NextResponse.json({ ...activity, project: projectForViewer, readOnlyViaGrant: grantView, estimatedCost: estimatedCost.toString(), actualCost: actualCost.toString(), progress, progressConfigError, statusLabel: statusDisplay.label, statusColor: statusDisplay.color, canCreateProjectInDept, canEditActivity: canEditActivityFlag, canDeleteActivity: canDeleteActivityFlag, effectiveDepartmentId, costSnapshotFrozen });
   } catch {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }

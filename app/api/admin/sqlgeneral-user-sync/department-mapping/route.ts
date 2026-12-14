@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
+import { Prisma } from "@prisma/client";
+import { prisma } from "@/lib/prisma";
 import { requireAuth, hasPermission } from "@/lib/permissions";
 import { previewSqlGeneralDepartmentMappingCandidate, approveSqlGeneralDepartmentMapping } from "@/lib/services/sqlgeneral-user-sync-service";
 import { apiError, unauthorizedResponse, forbiddenResponse, internalErrorResponse } from "@/lib/api-errors";
@@ -50,7 +52,25 @@ export async function POST(req: NextRequest) {
     const confirmMultipleMapping = body?.confirmMultipleMapping === true;
     const confirmReplaceExisting = body?.confirmReplaceExisting === true;
 
-    const result = await approveSqlGeneralDepartmentMapping(sqlGeneralDepartmentId, targetDepartmentId, session.user.id, confirmMultipleMapping, confirmReplaceExisting);
+    // Active targets only (Department Mappings UI offers active targets
+    // only; a forged request is refused the same way).
+    const target = await prisma.department.findUnique({ where: { id: targetDepartmentId }, select: { isActive: true } });
+    if (target && !target.isActive) {
+      return NextResponse.json(apiError("mapping_rejected", `Department "${targetDepartmentId}" is inactive — a SQLGeneral Department mapping can only target an active department.`), { status: 409 });
+    }
+
+    const approve = () => approveSqlGeneralDepartmentMapping(sqlGeneralDepartmentId, targetDepartmentId, session.user.id, confirmMultipleMapping, confirmReplaceExisting);
+    let result;
+    try {
+      result = await approve();
+    } catch (err) {
+      // Two concurrent approvals of the same source: sqlGeneralDepartmentId
+      // is unique, so the loser's create fails — re-evaluate once against
+      // the winner's row (idempotent success or the normal conflict reason),
+      // never a duplicate row and never a 500.
+      if (!(err instanceof Prisma.PrismaClientKnownRequestError) || err.code !== "P2002") throw err;
+      result = await approve();
+    }
     if (!result.ok) return NextResponse.json(apiError("mapping_rejected", result.reason), { status: 409 });
     return NextResponse.json(result.mapping);
   } catch (error: any) {

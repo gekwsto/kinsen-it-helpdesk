@@ -17,6 +17,8 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { BusinessUnitCombobox, type BusinessUnitOption } from "@/components/admin/business-unit-combobox";
 import {
   Dialog,
   DialogContent,
@@ -38,9 +40,12 @@ interface DepartmentRow {
 
 interface DepartmentManagementProps {
   departments: DepartmentRow[];
+  /** Options for the Create form's optional Company / Business Unit fields. */
+  companies?: { id: string; name: string }[];
+  businessUnits?: BusinessUnitOption[];
 }
 
-export function DepartmentManagement({ departments: initialDepartments }: DepartmentManagementProps) {
+export function DepartmentManagement({ departments: initialDepartments, companies = [], businessUnits = [] }: DepartmentManagementProps) {
   const router = useRouter();
   const [departments, setDepartments] = useState(initialDepartments);
   const [search, setSearch] = useState("");
@@ -50,6 +55,21 @@ export function DepartmentManagement({ departments: initialDepartments }: Depart
   const [creating, setCreating] = useState(false);
   const [createName, setCreateName] = useState("");
   const [createDescription, setCreateDescription] = useState("");
+  const [createCompanyId, setCreateCompanyId] = useState("");
+  const [createBusinessUnitId, setCreateBusinessUnitId] = useState("");
+  const createBusinessUnits = createCompanyId ? businessUnits.filter((bu) => bu.company.id === createCompanyId) : businessUnits;
+
+  const handleCreateCompanyChange = (nextCompanyId: string) => {
+    setCreateCompanyId(nextCompanyId);
+    const bu = businessUnits.find((b) => b.id === createBusinessUnitId);
+    if (bu && bu.company.id !== nextCompanyId) setCreateBusinessUnitId("");
+  };
+
+  const handleCreateBusinessUnitChange = (nextBusinessUnitId: string) => {
+    setCreateBusinessUnitId(nextBusinessUnitId);
+    const bu = businessUnits.find((b) => b.id === nextBusinessUnitId);
+    if (bu && bu.company.id !== createCompanyId) setCreateCompanyId(bu.company.id);
+  };
 
   const filtered = departments.filter(
     (d) =>
@@ -60,10 +80,12 @@ export function DepartmentManagement({ departments: initialDepartments }: Depart
   const resetCreate = () => {
     setCreateName("");
     setCreateDescription("");
+    setCreateCompanyId("");
+    setCreateBusinessUnitId("");
   };
 
   const handleCreate = async () => {
-    if (!createName.trim()) return;
+    if (!createName.trim() || !createCompanyId) return;
     setCreating(true);
     try {
       const res = await fetch("/api/admin/departments", {
@@ -72,6 +94,8 @@ export function DepartmentManagement({ departments: initialDepartments }: Depart
         body: JSON.stringify({
           name: createName,
           description: createDescription.trim() || undefined,
+          companyId: createCompanyId,
+          businessUnitId: createBusinessUnitId || undefined,
         }),
       });
       if (!res.ok) {
@@ -79,7 +103,9 @@ export function DepartmentManagement({ departments: initialDepartments }: Depart
         throw new Error(err.error ?? "Failed to create department");
       }
       const created = await res.json();
-      setDepartments((prev) => [...prev, created].sort((a, b) => a.name.localeCompare(b.name)));
+      setDepartments((prev) =>
+        [...prev, { ...created, _count: created._count ?? { users: 0, tickets: 0 } }].sort((a, b) => a.name.localeCompare(b.name))
+      );
       toast.success("Department created");
       setCreateOpen(false);
       resetCreate();
@@ -221,10 +247,37 @@ export function DepartmentManagement({ departments: initialDepartments }: Depart
                 onChange={(e) => setCreateDescription(e.target.value)}
               />
             </div>
+            <div className="space-y-2">
+              <Label>Company</Label>
+              <Select value={createCompanyId} onValueChange={handleCreateCompanyChange}>
+                <SelectTrigger data-testid="create-department-company-select">
+                  <SelectValue placeholder="Select a company" />
+                </SelectTrigger>
+                <SelectContent>
+                  {companies.map((c) => (
+                    <SelectItem key={c.id} value={c.id}>
+                      {c.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-2">
+              <Label>Business Unit (optional)</Label>
+              <BusinessUnitCombobox
+                businessUnits={createBusinessUnits}
+                value={createBusinessUnitId}
+                onChange={handleCreateBusinessUnitChange}
+                disabled={creating}
+                noneLabel={createCompanyId ? "No business unit (directly under the company)" : undefined}
+                emptyMessage={createCompanyId ? "The selected company has no business units." : undefined}
+                testId="create-department-business-unit-select"
+              />
+            </div>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => { setCreateOpen(false); resetCreate(); }}>Cancel</Button>
-            <Button onClick={handleCreate} disabled={creating || !createName.trim()}>
+            <Button onClick={handleCreate} disabled={creating || !createName.trim() || !createCompanyId}>
               {creating && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
               Create Department
             </Button>

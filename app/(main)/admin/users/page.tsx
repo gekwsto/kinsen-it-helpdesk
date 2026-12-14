@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { requireAdmin } from "@/lib/permissions";
 import { redirect } from "next/navigation";
 import { UserManagement } from "@/components/admin/user-management";
+import { canManagePmGrants } from "@/lib/services/pm-grant-admin-service";
 import {
   parsePageParam,
   parsePageSizeParam,
@@ -97,6 +98,7 @@ export default async function UsersAdminPage({
         departments={departments}
         businessUnits={businessUnits}
         currentUserId={session.user.id}
+        canManagePmAccess={await canManagePmGrants(session.user)}
         selectedDepartmentId={selectedDepartmentId}
         search={search}
         pagination={pagination}

@@ -51,6 +51,17 @@ const PERMISSIONS = [
   { key: "project.delete", description: "Delete projects", module: "projects" },
   { key: "project.assignable", description: "Can be assigned to projects", module: "projects" },
   { key: "project.scope.all", description: "All Departments & Companies (Projects scope) — lets this global role use its own Project permissions (view, create, edit, delete) in every Department without membership. Grants no action by itself.", module: "projects" },
+  // Department-scoped Project Management Visibility (read-only): each is
+  // effective ONLY together with an explicit per-user Department grant
+  // (ProjectManagementDepartmentGrant, managed in User Management →
+  // Project Management Access); without a grant it adds nothing, and it
+  // never covers every Department. Also created by migration
+  // 20261223090000_project_management_visibility_grants; not granted to any
+  // non-privileged role.
+  { key: "project.view.belongsTo", description: "View Projects by Owning Department", module: "projects" },
+  { key: "project.view.implementedBy", description: "View Projects by Implementing Department", module: "projects" },
+  { key: "activity.view.belongsTo", description: "View Activities by Owning Department", module: "activities" },
+  { key: "activity.view.implementedBy", description: "View Activities by Implementing Department", module: "activities" },
   // A capability gate for the Gantt UI itself (Project Gantt / Activity
   // Gantt) — NOT a replacement for the underlying project.view/
   // activity.view checks those pages still independently require, and NOT
@@ -750,6 +761,10 @@ async function main() {
       "ticket.resolutionTime.edit",
       "ticket.createOwnDepartment",
       "ticket.merge",
+      "project.view.belongsTo",
+      "project.view.implementedBy",
+      "activity.view.belongsTo",
+      "activity.view.implementedBy",
     ],
     DIRECTOR: ["organization.tree.view", "gantt.view"],
     // gantt.view backfill for every OTHER role that already had implicit

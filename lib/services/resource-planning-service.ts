@@ -10,7 +10,8 @@
 import { prisma } from "@/lib/prisma";
 import { Role, ActivityStatus, ActivityPriority, type Prisma } from "@prisma/client";
 import { resolveParticipants } from "@/lib/services/participation-service";
-import { buildResourcePlanningWhere } from "@/lib/services/department-scope-service";
+import { buildResourcePlanningWhere, hasEffectiveModulePermission } from "@/lib/services/department-scope-service";
+import { activityGrantWhere, activityVisibilityDepartmentIds, getEffectivePmVisibility, restrictedProjectActivityIds, RESTRICTED_PROJECT_TITLE } from "@/lib/services/pm-visibility-service";
 import {
   getAssignableUsersForActivity,
   getAssignableUsersForProject,
@@ -103,11 +104,13 @@ export interface ResourcePlanningResourceScope {
   projectId?: string | null;
   status?: ActivityStatus | null;
   priority?: ActivityPriority | null;
+  /** Read-only grant board only: the viewer's Activity visibility-grant predicate — every in-scope Activity must also match it. */
+  visibilityWhere?: Prisma.ProjectActivityWhereInput | null;
 }
 
 /** The in-scope activities of a Resource Planning view — shared by events and resource rows so both always describe the same dataset. */
 export async function buildResourcePlanningActivityWhere(scope: ResourcePlanningResourceScope): Promise<Prisma.ProjectActivityWhereInput> {
-  const { departmentId, subDepartmentId, projectId, status, priority } = scope;
+  const { departmentId, subDepartmentId, projectId, status, priority, visibilityWhere } = scope;
   // ProjectActivity.departmentId is nullable — rows predating department
   // scoping (or created by a path that never set it, e.g. seed/import data)
   // sit with departmentId: null. Every OTHER department-scoped list query
@@ -126,6 +129,7 @@ export async function buildResourcePlanningActivityWhere(scope: ResourcePlanning
     ...(projectId ? { projectId } : {}),
     ...(status ? { status } : {}),
     ...(priority ? { priority } : {}),
+    ...(visibilityWhere ? { AND: [visibilityWhere] } : {}),
   };
 }
 
@@ -204,6 +208,8 @@ export interface ResourcePlanningEventFilters {
   rangeEnd: Date;
   /** Which date fields place, range-filter and lane events — "actual" when omitted (the pre-existing behaviour; the page always passes the URL-resolved mode). */
   timelineMode?: TimelineMode;
+  /** See ResourcePlanningResourceScope.visibilityWhere. */
+  visibilityWhere?: Prisma.ProjectActivityWhereInput | null;
 }
 
 export interface ResourcePlanningEventsResult {
@@ -365,7 +371,27 @@ export interface ResourcePlanningDataFilters {
 
 export type ResourcePlanningDataResult =
   | { denied: true }
-  | { denied: false; resources: ResourcePlanningResource[]; events: ResourceEvent[]; unscheduled: ResourceEvent[]; outOfOffice: OutOfOfficeEntryDto[] };
+  | {
+      denied: false;
+      resources: ResourcePlanningResource[];
+      events: ResourceEvent[];
+      unscheduled: ResourceEvent[];
+      outOfOffice: OutOfOfficeEntryDto[];
+      /** True on a board reached only through a read-only Activity visibility grant: Activities limited to the grant, no eligible / out-of-office-only rows, never editable. */
+      readOnlyGrant?: boolean;
+    };
+
+/**
+ * Departments whose board the viewer may open ONLY through a read-only
+ * Activity visibility grant (module permission resourcePlanning.view is
+ * still required, checked by the caller). Excludes Departments they already
+ * reach operationally.
+ */
+export async function getGrantResourcePlanningDepartmentIds(userId: string, role: Role, operationalIds: string[]): Promise<string[]> {
+  const v = await getEffectivePmVisibility(userId, role);
+  const have = new Set(operationalIds);
+  return activityVisibilityDepartmentIds(v).filter((id) => !have.has(id));
+}
 
 /**
  * The single entry point the page (and tests) call — resolves the
@@ -381,7 +407,7 @@ export async function getResourcePlanningData(
   filters: ResourcePlanningDataFilters
 ): Promise<ResourcePlanningDataResult> {
   const scope = await buildResourcePlanningWhere(viewer.userId, viewer.role, filters.departmentId);
-  if ("denied" in scope) return { denied: true };
+  if ("denied" in scope) return getGrantResourcePlanningData(viewer, filters);
 
   const { events, unscheduled } = await getResourcePlanningEvents({
     departmentId: filters.departmentId,
@@ -411,4 +437,42 @@ export async function getResourcePlanningData(
   const outOfOffice = await getOutOfOfficeForUsers({ userId: viewer.userId, role: viewer.role }, resources.map((r) => r.id), filters.rangeStart, filters.rangeEnd);
 
   return { denied: false, resources, events, unscheduled, outOfOffice };
+}
+
+/**
+ * Read-only board for a Department the viewer reaches only through an
+ * Activity visibility grant (pm-visibility-service). Same events/rows
+ * pipeline, with three restrictions: every Activity must match the grant;
+ * rows come only from those Activities' participants (no "eligible" or
+ * out-of-office-only rows — a person never appears without an authorized
+ * Activity); a Project the viewer cannot read is shown as "Restricted
+ * project". Never editable (the caller forces canEdit off).
+ */
+async function getGrantResourcePlanningData(
+  viewer: { userId: string; role: Role; customRoleId?: string | null },
+  filters: ResourcePlanningDataFilters
+): Promise<ResourcePlanningDataResult> {
+  if (!(await hasEffectiveModulePermission(viewer.userId, viewer.role, viewer.customRoleId ?? null, "resourcePlanning.view"))) return { denied: true };
+  const v = await getEffectivePmVisibility(viewer.userId, viewer.role);
+  if (!activityVisibilityDepartmentIds(v).includes(filters.departmentId)) return { denied: true };
+  const visibilityWhere = activityGrantWhere(v);
+  if (!visibilityWhere) return { denied: true };
+
+  const scope = {
+    departmentId: filters.departmentId,
+    subDepartmentId: filters.subDepartmentId,
+    projectId: filters.projectId,
+    status: filters.status,
+    priority: filters.priority,
+    visibilityWhere,
+  };
+  const { events, unscheduled } = await getResourcePlanningEvents({ ...scope, rangeStart: filters.rangeStart, rangeEnd: filters.rangeEnd, timelineMode: filters.timelineMode });
+  const resources = (await getResourcePlanningResources(scope, {})).map((r) => ({ ...r, assignableFor: [] as ResourcePlanningResource["assignableFor"] }));
+
+  const all = [...events, ...unscheduled];
+  const restricted = await restrictedProjectActivityIds(viewer.userId, viewer.role, all.map((e) => ({ id: e.id, projectId: e.projectId })));
+  const mask = (e: ResourceEvent): ResourceEvent => (restricted.has(e.id) ? { ...e, projectTitle: RESTRICTED_PROJECT_TITLE } : e);
+
+  const outOfOffice = await getOutOfOfficeForUsers({ userId: viewer.userId, role: viewer.role }, resources.map((r) => r.id), filters.rangeStart, filters.rangeEnd);
+  return { denied: false, resources, events: events.map(mask), unscheduled: unscheduled.map(mask), outOfOffice, readOnlyGrant: true };
 }

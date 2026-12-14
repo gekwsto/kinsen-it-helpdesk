@@ -9,6 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { SqlGeneralDepartmentMappings } from "@/components/admin/organization-chart/sqlgeneral-department-mappings";
 
 type PlanAction = "provision" | "queue" | "unchanged" | "skipped" | "conflict";
 interface PlanRow {
@@ -87,7 +88,7 @@ function Stat({ label, value, testId, tone }: { label: string; value: number | s
  * worker, so results distinguish provisioned / queued / processing / placed
  * / failed — a queued user is never shown as synchronized.
  */
-export function SqlGeneralUsersPanel() {
+export function SqlGeneralUsersPanel({ mappingDepartmentId = null }: { mappingDepartmentId?: string | null } = {}) {
   const [preview, setPreview] = useState<Preview | null>(null);
   const [previewing, setPreviewing] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
@@ -255,6 +256,8 @@ export function SqlGeneralUsersPanel() {
           </CardContent>
         </Card>
       )}
+
+      <SqlGeneralDepartmentMappings focusDepartmentId={mappingDepartmentId} />
 
       <Card>
         <CardHeader className="flex flex-row items-center justify-between pb-2">

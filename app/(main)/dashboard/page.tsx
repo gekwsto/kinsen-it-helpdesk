@@ -1,4 +1,5 @@
 import { auth } from "@/lib/auth";
+import { getEffectivePmVisibility, hasAnyActivityVisibility, hasAnyProjectVisibility } from "@/lib/services/pm-visibility-service";
 import { prisma } from "@/lib/prisma";
 import { buildTicketListWhere, hasAnyFullTicketView } from "@/lib/services/department-scope-service";
 import { redirect } from "next/navigation";
@@ -77,10 +78,15 @@ export default async function DashboardPage({
   // so header, tabs and data agree), never a hidden fallback.
   const ticketWorkspace = await getActiveWorkspace(userId, role);
   const hasTicketWorkspace = ticketWorkspace.departments.length > 0 || ticketWorkspace.isAllSelected || !!ticketWorkspace.departmentId;
-  const projectsOnlyDashboard = !hasTicketWorkspace && (await holdsGlobalScope(userId, role, "project.view", session.user.customRoleId));
+  // Read-only Project Management visibility grants also open the Projects
+  // dashboard (never the Tickets one) for a user without any workspace.
+  const pmVisibility = await getEffectivePmVisibility(userId, role);
+  const hasPmGrants = hasAnyProjectVisibility(pmVisibility) || hasAnyActivityVisibility(pmVisibility);
+  const projectsOnlyDashboard = !hasTicketWorkspace && ((await holdsGlobalScope(userId, role, "project.view", session.user.customRoleId)) || hasPmGrants);
   if (projectsOnlyDashboard && tab === "tickets") redirect("/dashboard?tab=projects");
   const activeWorkspace = tab === "projects" ? await getModuleWorkspace(userId, role, "project.view") : ticketWorkspace;
-  if (!activeWorkspace.departmentId && !activeWorkspace.isAllSelected) {
+  const grantOnlyProjects = tab === "projects" && hasPmGrants && activeWorkspace.departments.length === 0;
+  if (!activeWorkspace.departmentId && !activeWorkspace.isAllSelected && !grantOnlyProjects) {
     return activeWorkspace.departments.length === 0 ? (
       <NoWorkspaceState />
     ) : (

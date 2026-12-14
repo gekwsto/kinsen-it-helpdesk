@@ -1,6 +1,7 @@
 import { auth } from "@/lib/auth";
+import { buildActivityReadListWhere, buildProjectReadListWhere, getEffectivePmVisibility, hasAnyActivityVisibility, restrictedProjectActivityIds, RESTRICTED_PROJECT_TITLE, withGrantedDepartmentOptions } from "@/lib/services/pm-visibility-service";
 import { prisma } from "@/lib/prisma";
-import { buildActivityListWhere, buildProjectListWhere, getAccessibleDepartmentSummaries, getNavVisibilityFlags } from "@/lib/services/department-scope-service";
+import { getAccessibleDepartmentSummaries, getNavVisibilityFlags } from "@/lib/services/department-scope-service";
 import { getModuleWorkspace } from "@/lib/services/workspace-service";
 import { NoWorkspaceState, ChooseWorkspaceState } from "@/components/workspace/workspace-gate";
 import { redirect } from "next/navigation";
@@ -134,7 +135,11 @@ export default async function ActivitiesPage({
   const params = await searchParams;
 
   const activeWorkspace = await getModuleWorkspace(session.user.id, session.user.role, "activity.view");
-  if (!activeWorkspace.departmentId && !activeWorkspace.isAllSelected) {
+  // Read-only Project Management visibility grants: never require the
+  // header's operational workspace (grant Departments are not workspaces).
+  const pmVisibility = await getEffectivePmVisibility(session.user.id, session.user.role);
+  const hasActivityGrants = hasAnyActivityVisibility(pmVisibility);
+  if (!activeWorkspace.departmentId && !activeWorkspace.isAllSelected && !(hasActivityGrants && activeWorkspace.departments.length === 0)) {
     return activeWorkspace.departments.length === 0 ? (
       <NoWorkspaceState />
     ) : (
@@ -147,7 +152,9 @@ export default async function ActivitiesPage({
   // permission by buildActivityListWhere below (never trusted as-is).
   const effectiveDepartmentId = params.departmentId ?? (activeWorkspace.isAllSelected ? undefined : activeWorkspace.departmentId);
 
-  const scope = await buildActivityListWhere(session.user.id, session.user.role, effectiveDepartmentId);
+  // Operational half follows the header (as before); the grant half is
+  // narrowed only by an explicit ?departmentId=.
+  const scope = await buildActivityReadListWhere(session.user.id, session.user.role, effectiveDepartmentId, { grantDepartmentFilter: params.departmentId });
   if ("denied" in scope) {
     return (
       <div className="flex flex-col items-center justify-center min-h-[60vh] text-center gap-4">
@@ -261,14 +268,14 @@ export default async function ActivitiesPage({
       prisma.projectActivity.count({ where }),
     ]),
     (async () => {
-      const projectScope = await buildProjectListWhere(session.user.id, session.user.role, effectiveDepartmentId);
+      const projectScope = await buildProjectReadListWhere(session.user.id, session.user.role, effectiveDepartmentId, { grantDepartmentFilter: params.departmentId });
       return prisma.project.findMany({
         where: "denied" in projectScope ? { id: { in: [] as string[] } } : (projectScope as Record<string, unknown>),
         orderBy: { title: "asc" },
         select: { id: true, title: true },
       });
     })(),
-    getAccessibleDepartmentSummaries(session.user.id, session.user.role, "activity.view"),
+    getAccessibleDepartmentSummaries(session.user.id, session.user.role, "activity.view").then((o) => withGrantedDepartmentOptions(o, session.user.id, session.user.role, "activity")),
     // Assignee filter-dropdown options — built from the REAL
     // ProjectActivity.assignedUsers relation, scoped by the exact same
     // authorized+department `scope` the main list query above uses as its
@@ -291,6 +298,8 @@ export default async function ActivitiesPage({
   const terminalConfigs = await getActivityTerminalConfigsForDepartments(activityDepartmentIds);
   const statusDisplayConfigs = await getActivityStatusDisplayConfigsForDepartments(activityDepartmentIds);
   const now = new Date();
+  // Grant-only rows whose parent Project the viewer cannot read.
+  const restrictedProjectIds = await restrictedProjectActivityIds(session.user.id, session.user.role, activities);
 
   const serializedActivities: SerializedActivity[] = activities.map((a) => {
     const { estimatedCost, actualCost } = computeActivityFinancials(a);
@@ -307,7 +316,7 @@ export default async function ActivitiesPage({
       progress: a.progress /* stored historical snapshot — see lib/services/global-lifecycle-config.ts */,
       createdAt: a.createdAt.toISOString(),
       overdue: isActivityOverdue(a.dueDate, resolveActivityTerminal(terminalConfigs, a.departmentId, a.status), now),
-      project: a.project,
+      project: a.project && restrictedProjectIds.has(a.id) ? { id: a.project.id, title: RESTRICTED_PROJECT_TITLE, restricted: true } : a.project,
       department: a.department,
       implementationWorkspaces: a.implementationWorkspaces,
       assignedUsers: a.assignedUsers.map((u) => ({

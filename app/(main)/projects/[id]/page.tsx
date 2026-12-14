@@ -5,7 +5,8 @@ import { partitionProjectActivities, projectFinancialsForViewer } from "@/lib/se
 import { SkippedIntermediateStage, SkippedFinalStage, intermediateRowStatusLabel } from "@/components/project-requests/skipped-stage";
 import { prisma } from "@/lib/prisma";
 import { hasEffectiveProjectPermission } from "@/lib/services/department-scope-service";
-import { hasProjectViewAccess } from "@/lib/services/project-access-service";
+import { canCreateActivityInProject, hasProjectViewAccess } from "@/lib/services/project-access-service";
+import { projectVisibleByGrant } from "@/lib/services/pm-visibility-service";
 import { canViewProjectRequest } from "@/lib/services/project-request-service";
 import { notFound, redirect } from "next/navigation";
 import Link from "next/link";
@@ -137,8 +138,13 @@ export default async function ProjectDetailPage({
   // here at all (both are system-wide, see hasProjectViewAccess's own doc
   // comment). Still never grants project.edit/project.delete — those stay
   // exactly the Department-scoped checks below, completely untouched.
-  const canView = await hasProjectViewAccess(session.user.id, session.user.role, session.user.customRoleId, project);
-  if (!canView) redirect("/dashboard");
+  // Operational access (hasProjectViewAccess) OR a read-only Project
+  // Management visibility grant. The grant never feeds any mutation flag
+  // below — those stay Department-permission checks.
+  const operationalAccess = await hasProjectViewAccess(session.user.id, session.user.role, session.user.customRoleId, project);
+  const readOnlyViaGrant = !operationalAccess && (await projectVisibleByGrant(session.user.id, session.user.role, project));
+  if (!operationalAccess && !readOnlyViaGrant) redirect("/dashboard");
+  const canAddActivity = !readOnlyViaGrant && (await canCreateActivityInProject(session.user.id, session.user.role, session.user.customRoleId, project)).ok;
 
   // Request & Approvals section — gated by the SAME, narrower
   // authorization rule the Project Request detail page itself uses
@@ -446,6 +452,8 @@ export default async function ProjectDetailPage({
         canDeleteProject={canDeleteProject}
         canLinkParent={canEditProject && !!project.projectRequestId}
         currentParent={project.parent}
+        canAddActivity={canAddActivity}
+        readOnlyViaGrant={readOnlyViaGrant}
       />
 
       {/* Project Overview + Related Tickets (plus Success Target/Linked

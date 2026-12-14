@@ -228,8 +228,19 @@ async function main() {
     check("activity.create missing where the Activity belongs (Project's B) -> 403, even implemented by the creator's own X", (await activitiesPOST(req({ ...T, title: `MWS A forbidden ${RUN_ID}`, projectId, implementationWorkspaces: ws(X.id) }))).status === 403);
     as(pmX);
     {
+      // Owner-approved relaxation (Project-linked creation): Project access +
+      // activity.create in any authorized scope suffices; activity.create in
+      // the Project's own Department (B) is no longer required.
       const r = await activitiesPOST(req({ ...T, title: `MWS A pmX ${RUN_ID}`, projectId, implementationWorkspaces: ws(X.id) }));
-      check("activity.create only in the implementing X (not @B) -> 403 forbidden_department", r.status === 403 && (await r.json()).code === "forbidden_department");
+      const body = r.status === 201 ? await r.json() : null;
+      check("activity.create only in the implementing X (not @B), with Project access -> 201", r.status === 201, String(r.status));
+      if (body) {
+        const row = await prisma.projectActivity.findUniqueOrThrow({ where: { id: body.id }, include: { implementationWorkspaces: true } });
+        check("...Belongs to still inherits the Project's B (not the creator's X)", row.departmentId === B.id);
+        check("...Implemented by is exactly X", row.implementationWorkspaces.length === 1 && row.implementationWorkspaces[0].departmentId === X.id);
+        // Removed again so the later per-Workspace list counts stay as before.
+        await prisma.projectActivity.delete({ where: { id: body.id } });
+      }
     }
     as(pmB);
     {

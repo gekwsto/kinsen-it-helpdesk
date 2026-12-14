@@ -13,7 +13,7 @@ import { changeProjectBusinessDepartment, diffProjectWorkspaces, setProjectWorks
 
 /** Thrown inside the PATCH transaction when a Workspace change isn't authorized (rolls everything back). */
 class WorkspaceAuthorizationError extends Error {}
-import { hasProjectViewAccess } from "@/lib/services/project-access-service";
+import { hasProjectReadAccess } from "@/lib/services/pm-visibility-service";
 import { userHasAssignablePermissionForEntity } from "@/lib/services/assignment-eligibility-service";
 import { validateSubDepartmentInDepartment } from "@/lib/services/sub-department-service";
 import { updateProjectSchema, updateProjectRequestOriginFieldsSchema, facilitiesProjectFieldsSchema } from "@/lib/validations";
@@ -152,7 +152,8 @@ export async function GET(
 
     // Department-scoped, OR (request-origin only) an explicitly-selected
     // Owner/Audience user — see hasProjectViewAccess's own doc comment.
-    const canView = await hasProjectViewAccess(session.user.id, session.user.role, session.user.customRoleId, project);
+    // READ: operational access OR a read-only Project Management visibility grant.
+    const canView = await hasProjectReadAccess(session.user.id, session.user.role, session.user.customRoleId, project);
     if (!canView) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }

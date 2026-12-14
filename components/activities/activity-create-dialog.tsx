@@ -25,6 +25,8 @@ interface ActivityCreateDialogProps {
    * caller that doesn't pass it.
    */
   canUploadAttachments?: boolean;
+  /** See ActivityNewForm's `requireProject`: only a Project-linked Activity may be created here. */
+  requireProject?: boolean;
   onCreated: (activity: CreatedActivity) => void;
 }
 
@@ -48,7 +50,7 @@ interface ActivityCreateDialogProps {
  * Activity has been created but its attachments are still pending or have
  * failed.
  */
-export function ActivityCreateDialog({ open, onOpenChange, departmentId, preselectedProjectId, canUploadAttachments = false, onCreated }: ActivityCreateDialogProps) {
+export function ActivityCreateDialog({ open, onOpenChange, departmentId, preselectedProjectId, canUploadAttachments = false, requireProject = false, onCreated }: ActivityCreateDialogProps) {
   const [locked, setLocked] = useState(false);
 
   const guardedOnOpenChange = (next: boolean) => {
@@ -74,6 +76,7 @@ export function ActivityCreateDialog({ open, onOpenChange, departmentId, presele
           mode="inline"
           preselectedProjectId={preselectedProjectId}
           canUploadAttachments={canUploadAttachments}
+          requireProject={requireProject}
           onLockChange={setLocked}
           onCreated={handleCreated}
           onCancel={() => onOpenChange(false)}

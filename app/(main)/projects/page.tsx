@@ -27,6 +27,7 @@ import { getFacilitiesServicesDepartmentId, formatFacilitiesQuarterLabel } from 
 import { getFacilitiesImportanceGroupCounts, computeFacilitiesScorePercent } from "@/lib/services/project-scoring-service";
 import { getImportanceScoreFraction, formatScorePercent } from "@/lib/project-scoring-shared";
 import { getViewableActivityWhere } from "@/lib/services/project-activity-visibility-service";
+import { getEffectivePmVisibility, hasAnyProjectVisibility, withGrantedDepartmentOptions } from "@/lib/services/pm-visibility-service";
 
 // Pagination/view-only params — every FILTER/sort param (search, status,
 // origin, date ranges, etc.) comes from ProjectListFilterParams, the SAME
@@ -78,7 +79,8 @@ export default async function ProjectsPage({
   // The header's active department is used ONLY for the "no department
   // access at all" state — it never scopes this list.
   const activeWorkspace = await getModuleWorkspace(session.user.id, session.user.role, "project.view");
-  if (!activeWorkspace.departmentId && !activeWorkspace.isAllSelected && activeWorkspace.departments.length === 0) {
+  const pmVisibility = await getEffectivePmVisibility(session.user.id, session.user.role);
+  if (!activeWorkspace.departmentId && !activeWorkspace.isAllSelected && activeWorkspace.departments.length === 0 && !hasAnyProjectVisibility(pmVisibility)) {
     return <NoWorkspaceState />;
   }
 
@@ -164,7 +166,8 @@ export default async function ProjectsPage({
     // only the departments where the user holds project.view through an
     // ACTIVE membership (every active department for Administrator/
     // Director), with Company names to disambiguate same-named ones.
-    getCreatableDepartmentOptions(session.user.id, session.user.role, "project.view"),
+    // Plus Departments covered by read-only visibility grants.
+    getCreatableDepartmentOptions(session.user.id, session.user.role, "project.view").then((o) => withGrantedDepartmentOptions(o, session.user.id, session.user.role, "project")),
     // Owner/Member filter-dropdown options — built from the REAL Project.owner/
     // Project.members relations, scoped by the exact same authorized+department
     // `scope` the main list query above uses as its own base condition (never a

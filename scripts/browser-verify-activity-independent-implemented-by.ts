@@ -182,7 +182,10 @@ async function main() {
     const patch = await xp.request.patch(`${BASE_URL}/api/activities/${pId}`, { data: { implementationWorkspaces: [{ departmentId: X.id }] } });
     check("5a. changing Implemented by without activity.edit in B → 403", patch.status() === 403, String(patch.status()));
     const post = await xp.request.post(`${BASE_URL}/api/activities`, { data: { title: `${T} forged`, taskTypeId: taskType.id, projectId: project.id, implementationWorkspaces: [{ departmentId: X.id }] } });
-    check("5b. creating in the Project (B) without activity.create in B → 403", post.status() === 403, String(post.status()));
+    // Owner-approved Project-linked rule: activity.create anywhere suffices,
+    // but Project access is still required — pmX has none for this Project.
+    const postBody = await post.json().catch(() => ({}));
+    check("5b. creating in the Project (B) without access to it → 403 forbidden_project", post.status() === 403 && postBody.code === "forbidden_project", `${post.status()} ${JSON.stringify(postBody)}`);
     check("5c. nothing changed", JSON.stringify(await wsOf(pId)) === JSON.stringify([X.id, Y.id].sort()) && (await prisma.projectActivity.count({ where: { title: `${T} forged` } })) === 0);
     await xp.context().close();
   } finally {

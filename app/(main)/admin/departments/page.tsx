@@ -15,6 +15,14 @@ export default async function DepartmentsAdminPage() {
     },
   });
 
+  const [companies, businessUnits] = await Promise.all([
+    prisma.company.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }),
+    prisma.businessUnit.findMany({
+      orderBy: { name: "asc" },
+      select: { id: true, name: true, company: { select: { id: true, name: true } } },
+    }),
+  ]);
+
   return (
     <div className="space-y-6">
       <div>
@@ -23,7 +31,7 @@ export default async function DepartmentsAdminPage() {
           Manage company departments/workspaces — activate, deactivate, and drill into members and categories.
         </p>
       </div>
-      <DepartmentManagement departments={departments} />
+      <DepartmentManagement departments={departments} companies={companies} businessUnits={businessUnits} />
     </div>
   );
 }

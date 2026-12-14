@@ -1,10 +1,10 @@
 import { auth } from "@/lib/auth";
 import { listActiveDepartmentPickerOptions } from "@/lib/services/department-service";
-import { projectViewByDepartment } from "@/lib/services/workspace-authorization-service";
+import { hasProjectViewAccess } from "@/lib/services/project-access-service";
 import { redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { getModuleWorkspace } from "@/lib/services/workspace-service";
-import { canActOnEntity, getCreatableDepartmentOptions, getNavVisibilityFlags, hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
+import { buildProjectListWhere, canActOnEntity, getCreatableDepartmentOptions, getNavVisibilityFlags, hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
 import { ActivityNewForm } from "@/components/activities/activity-new-form";
 import { listProjectRequestDestinationDepartments } from "@/lib/services/project-request-service";
 
@@ -45,12 +45,15 @@ export default async function NewActivityPage({
   if (requestedProjectId) {
     const project = await prisma.project.findUnique({
       where: { id: requestedProjectId },
-      select: { id: true, departmentId: true },
+      select: { id: true, departmentId: true, projectRequestId: true },
     });
     if (project) {
-      // Workspace-aware: project.view in Department Belongs to OR any implementation Workspace.
-      const canViewProject = await projectViewByDepartment({ userId: session.user.id, role: session.user.role, customRoleId: session.user.customRoleId }, project);
-      if (canViewProject) preselectedProject = project;
+      // The SAME Project access rule as the Project detail page and
+      // POST /api/activities (canCreateActivityInProject): department scope,
+      // Audience or request-origin Owner — a Project the user can open is
+      // preselected even when it belongs to another Department/Company.
+      const canViewProject = await hasProjectViewAccess(session.user.id, session.user.role, session.user.customRoleId, project);
+      if (canViewProject) preselectedProject = { id: project.id, departmentId: project.departmentId };
     }
   }
 
@@ -111,8 +114,18 @@ export default async function NewActivityPage({
     idsWhere((id) => hasEffectiveEntityPermission(session.user.id, session.user.role, session.user.customRoleId, id, "project.edit")),
   ]);
 
+  // A Project reached through Audience/Owner access may belong to a
+  // Department whose Project LIST this user can't read (project.view there
+  // is a separate, unchanged rule). The form then loads only the
+  // preselected Project (GET /api/projects/[id], access-checked) instead of
+  // requesting a list the server would refuse.
+  const projectListUnavailable =
+    !!preselectedProject?.departmentId &&
+    "denied" in (await buildProjectListWhere(session.user.id, session.user.role, preselectedProject.departmentId));
+
   return (
     <ActivityNewForm
+      projectListUnavailable={projectListUnavailable}
       departmentId={departmentId}
       preselectedProjectId={preselectedProject?.id ?? null}
       belongsToOptions={belongsToOptions}

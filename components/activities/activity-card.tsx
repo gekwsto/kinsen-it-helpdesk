@@ -113,7 +113,9 @@ export function ActivityCard({ activity, toggling, onToggleComplete, onPreview }
             </div>
           </div>
           <CardDescription>
-            {activity.project ? (
+            {activity.project?.restricted ? (
+              <span className="italic">{activity.project.title}</span>
+            ) : activity.project ? (
               <Link
                 href={`/projects/${activity.project.id}`}
                 className="text-primary hover:underline"

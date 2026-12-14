@@ -332,8 +332,8 @@ async function main() {
     currentSession = { user: { id: closedUser.id, role: Role.USER, customRoleId: null } };
     currentCookieValue = deptA.id;
 
-    const closedStatusA = await prisma.ticketStatus.findFirstOrThrow({ where: { departmentId: deptA.id, isClosed: true } });
-    const closedStatusB = await prisma.ticketStatus.findFirstOrThrow({ where: { departmentId: deptB.id, isClosed: true } });
+    const closedStatusA = await prisma.ticketStatus.findFirstOrThrow({ where: { departmentId: deptA.id, isClosed: true, systemKey: null } });
+    const closedStatusB = await prisma.ticketStatus.findFirstOrThrow({ where: { departmentId: deptB.id, isClosed: true, systemKey: null } });
     const closedA1 = await prisma.ticket.create({ data: { title: `Closed Finance ${RUN_ID}`, description: "d", source: "WEB", requesterId: requester.id, departmentId: deptA.id, statusId: closedStatusA.id, closedAt: new Date() } });
     ticketIds.push(closedA1.id);
     const closedB1 = await prisma.ticket.create({ data: { title: `Closed IT NEW ${RUN_ID}`, description: "d", source: "WEB", requesterId: requester.id, departmentId: deptB.id, statusId: closedStatusB.id, closedAt: new Date() } });

@@ -66,6 +66,8 @@ interface TicketActionsProps {
   effectiveDepartmentId: string | null;
   canCreateProjectInDept: boolean;
   canCreateActivityInDept: boolean;
+  /** Project-linked only: Project access + activity.create in any authorized scope (canCreateActivityInProject). True whenever canCreateActivityInDept is. */
+  canCreateProjectActivityInDept: boolean;
   /** Same hasEffectiveEntityPermission union as canCreateProjectInDept, checked against project.edit instead — governs whether the inline "+ New Project" dialog offers attachment selection. project.create never implies project.edit. */
   canEditProjectInDept: boolean;
   /** Same, for activity.edit / the inline "+ New Activity" dialog. */
@@ -89,6 +91,7 @@ export function TicketActions({
   effectiveDepartmentId,
   canCreateProjectInDept,
   canCreateActivityInDept,
+  canCreateProjectActivityInDept,
   canEditProjectInDept,
   canEditActivityInDept,
   resolutionTimeMinutes,
@@ -679,8 +682,8 @@ export function TicketActions({
                     variant="outline"
                     size="sm"
                     className="shrink-0 gap-1"
-                    disabled={!canCreateActivityInDept}
-                    title={!canCreateActivityInDept ? "You don't have permission to create an activity in this department" : undefined}
+                    disabled={!canCreateProjectActivityInDept}
+                    title={!canCreateProjectActivityInDept ? "You don't have permission to create activities" : undefined}
                     onClick={openActivityCreate}
                   >
                     <Plus className="h-3.5 w-3.5" />
@@ -757,6 +760,7 @@ export function TicketActions({
             departmentId={effectiveDepartmentId}
             preselectedProjectId={selectedProject || null}
             canUploadAttachments={canEditActivityInDept}
+            requireProject={!canCreateActivityInDept}
             onCreated={handleActivityCreated}
           />
         </>

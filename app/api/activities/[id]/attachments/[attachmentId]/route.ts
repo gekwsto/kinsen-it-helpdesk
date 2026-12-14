@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { canReadActivity } from "@/lib/services/pm-visibility-service";
 import { activityAccess } from "@/lib/services/workspace-authorization-service";
 import path from "path";
 import fs from "fs/promises";
@@ -37,7 +38,8 @@ export async function GET(
     // hasEffectiveEntityPermission (global grant OR this entity's own department
     // grant) — bare canActOnEntity ignored a global role/custom-role activity.view.
     // Department is the real row's, never the workspace or the client.
-    const canView = await activityAccess({ userId: session.user.id, role: session.user.role, customRoleId: session.user.customRoleId }, activity, "activity.view");
+    // READ: operational access OR a read-only Project Management visibility grant.
+    const canView = await canReadActivity({ userId: session.user.id, role: session.user.role, customRoleId: session.user.customRoleId }, activity);
     if (!canView) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
     const attachment = await prisma.activityAttachment.findUnique({ where: { id: attachmentId } });

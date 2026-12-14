@@ -1,4 +1,6 @@
+import { getNavVisibilityFlags } from "@/lib/services/department-scope-service";
 import { auth } from "@/lib/auth";
+import { getEffectivePmVisibility, hasAnyActivityVisibility, hasAnyProjectVisibility, operationalActivityIds, operationalProjectIds } from "@/lib/services/pm-visibility-service";
 import { prisma } from "@/lib/prisma";
 import { hasEffectiveModulePermission } from "@/lib/services/department-scope-service";
 import { getModuleWorkspace } from "@/lib/services/workspace-service";
@@ -77,7 +79,8 @@ export default async function ProjectGanttPage({
   // unaffected by either check.
   const [canViewGantt, canViewProjects] = await Promise.all([
     hasEffectiveModulePermission(session.user.id, session.user.role, session.user.customRoleId, "gantt.view"),
-    hasEffectiveModulePermission(session.user.id, session.user.role, session.user.customRoleId, "project.view"),
+    // project.view OR a read-only Project visibility grant (nav flag union).
+    getNavVisibilityFlags(session.user.id, session.user.role, session.user.customRoleId).then((f) => f.canViewProjects),
   ]);
   if (!canViewGantt || !canViewProjects) redirect("/dashboard");
 
@@ -239,6 +242,17 @@ export default async function ProjectGanttPage({
   // longer matches.
   const facilitiesServicesDepartmentId = await getFacilitiesServicesDepartmentId();
 
+  // Records visible only through read-only Project Management visibility
+  // grants are never draggable (the PATCH routes re-check regardless).
+  const pmVisibility = await getEffectivePmVisibility(session.user.id, session.user.role);
+  const hasGrants = hasAnyProjectVisibility(pmVisibility) || hasAnyActivityVisibility(pmVisibility);
+  const [operationalProjects, operationalActivities] = hasGrants
+    ? await Promise.all([
+        operationalProjectIds(session.user.id, session.user.role, projects.map((p) => p.id)),
+        operationalActivityIds(session.user.id, session.user.role, activityIds),
+      ])
+    : [null, null];
+
   const groups: GanttGroup[] = projects.map((p) => {
     // Facilities Quarter labels describe the ACTUAL start/end boundaries
     // only — never shown against Expected dates.
@@ -264,6 +278,7 @@ export default async function ProjectGanttPage({
       ownerName: p.owner.name,
       ownerImage: p.owner.image,
       type: "project" as const,
+      readOnly: operationalProjects ? !operationalProjects.has(p.id) : false,
       overdue: isProjectOverdue(p.endDate, resolveProjectTerminal(projectTerminalConfigs, p.departmentId, p.status), now),
       children: p.activities.map((a) => {
         const activityDates = resolveGanttActivityDates(a, timelineMode);
@@ -289,6 +304,7 @@ export default async function ProjectGanttPage({
         assigneeImage: a.assignedUsers[0]?.image ?? null,
         type: (a.isMilestone ? "milestone" : "activity") as "milestone" | "activity",
         overdue: isActivityOverdue(a.dueDate, resolveActivityTerminal(activityTerminalConfigs, a.departmentId, a.status), now),
+        readOnly: operationalActivities ? !operationalActivities.has(a.id) : false,
         };
       }),
     };

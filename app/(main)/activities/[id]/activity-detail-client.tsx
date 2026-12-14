@@ -58,7 +58,9 @@ interface Activity {
   startDate?: string | null;
   dueDate?: string | null;
   createdAt: string;
-  project?: { id: string; title: string; projectRequestId?: string | null } | null;
+  project?: { id: string; title: string; projectRequestId?: string | null; restricted?: boolean } | null;
+  /** The viewer's ONLY access is a read-only Project Management visibility grant. */
+  readOnlyViaGrant?: boolean;
   assignedUsers: { id: string; name?: string | null; email: string; image?: string | null }[];
   department?: { id: string; name: string } | null;
   // Request-origin-only — only ever populated for an Activity whose parent
@@ -148,9 +150,11 @@ interface Props {
   // the name, this is unrelated to any OTHER admin-only behavior on this
   // page (there is none today).
   canManageDependencies: boolean;
+  /** Ticket module visibility (nav flag) — skips the related-Tickets request for viewers who cannot list Tickets (it would only return 403). */
+  canViewTickets?: boolean;
 }
 
-export function ActivityDetailClient({ id, canManageDependencies }: Props) {
+export function ActivityDetailClient({ id, canManageDependencies, canViewTickets = true }: Props) {
   const router = useRouter();
   const [activity, setActivity] = useState<Activity | null>(null);
   const [relatedTickets, setRelatedTickets] = useState<RelatedTicket[]>([]);
@@ -198,9 +202,11 @@ export function ActivityDetailClient({ id, canManageDependencies }: Props) {
     setAttachments([]);
     const fetches: Promise<any>[] = [
       fetch(`/api/activities/${id}`).then((r) => (r.ok ? r.json() : null)),
-      fetch(`/api/tickets?activityId=${id}&limit=10`)
-        .then((r) => (r.ok ? r.json() : { tickets: [] }))
-        .then((d) => d.tickets ?? []),
+      canViewTickets
+        ? fetch(`/api/tickets?activityId=${id}&limit=10`)
+            .then((r) => (r.ok ? r.json() : { tickets: [] }))
+            .then((d) => d.tickets ?? [])
+        : Promise.resolve([]),
       fetch(`/api/dependencies?activityId=${id}`).then((r) => (r.ok ? r.json() : [])),
       fetch(`/api/activities/${id}/notes`).then((r) => (r.ok ? r.json() : [])),
       fetch(`/api/activities/${id}/attachments`).then((r) => (r.ok ? r.json() : [])),
@@ -267,7 +273,7 @@ export function ActivityDetailClient({ id, canManageDependencies }: Props) {
         }
       })
       .finally(() => setLoading(false));
-  }, [id, canManageDependencies]);
+  }, [id, canManageDependencies, canViewTickets]);
 
   const handleStatusChanged = (updated: ActivityStatusUpdate) => {
     setActivity((prev) =>
@@ -423,9 +429,13 @@ export function ActivityDetailClient({ id, canManageDependencies }: Props) {
         {activity.project && (
           <>
             <ChevronRight className="h-4 w-4" />
-            <Link href={`/projects/${activity.project.id}`} className="hover:text-foreground">
-              {activity.project.title}
-            </Link>
+            {activity.project.restricted ? (
+              <span className="italic">{activity.project.title}</span>
+            ) : (
+              <Link href={`/projects/${activity.project.id}`} className="hover:text-foreground">
+                {activity.project.title}
+              </Link>
+            )}
           </>
         )}
         <ChevronRight className="h-4 w-4" />
@@ -470,6 +480,11 @@ export function ActivityDetailClient({ id, canManageDependencies }: Props) {
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
+                  {activity.readOnlyViaGrant ? (
+                    <span data-testid="activity-read-only-badge" className="text-xs font-medium px-2.5 py-1 rounded-full bg-muted text-muted-foreground" title="Read-only Project Management visibility">
+                      Read-only
+                    </span>
+                  ) : (
                   <Button
                     size="sm"
                     variant="outline"
@@ -478,6 +493,7 @@ export function ActivityDetailClient({ id, canManageDependencies }: Props) {
                     <Pencil className="h-3.5 w-3.5 mr-1.5" />
                     Edit
                   </Button>
+                  )}
                   <ActivityQuickStatus
                     activityId={id}
                     currentStatus={activity.status}
@@ -543,7 +559,11 @@ export function ActivityDetailClient({ id, canManageDependencies }: Props) {
                 <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 text-sm">
                   <div>
                     <p className="text-xs text-muted-foreground mb-1">Project</p>
-                    {activity.project ? (
+                    {activity.project?.restricted ? (
+                      <span data-testid="activity-project-restricted" className="text-muted-foreground italic" title="You don't have access to this Activity's Project">
+                        {activity.project.title}
+                      </span>
+                    ) : activity.project ? (
                       <Link
                         href={`/projects/${activity.project.id}`}
                         className="font-medium text-primary hover:underline"

@@ -4,6 +4,7 @@ import { requireAuth, requireDepartmentPermission, hasPermission } from "@/lib/p
 import { updateDepartmentSchema } from "@/lib/validations";
 import { updateDepartment, setDepartmentActive } from "@/lib/services/department-service";
 import { invalidateOrganizationTreeCache } from "@/lib/services/organization-tree-service";
+import { DepartmentPlacementError, resolveDepartmentPlacement } from "@/lib/services/department-placement-service";
 
 export async function GET(
   _req: NextRequest,
@@ -63,7 +64,9 @@ export async function PATCH(
     // gate above already passed. Cross-company moves are allowed by policy
     // (no separate company-level permission tier exists in this app), but
     // still require these same two permissions — never a bare valid id.
-    if (data.businessUnitId !== undefined) {
+    // Company reassignment (Department Settings form) is the same kind of
+    // structural ancestry change and uses the same two-permission gate.
+    if (data.businessUnitId !== undefined || data.companyId !== undefined) {
       const session = await requireAuth();
       const [canUpdateDepartment, canUpdateBusinessUnit] = await Promise.all([
         hasPermission(session.user.role, "department.update", session.user.customRoleId),
@@ -71,22 +74,32 @@ export async function PATCH(
       ]);
       if (!canUpdateDepartment || !canUpdateBusinessUnit) {
         return NextResponse.json(
-          { error: "You do not have permission to change this department's business unit.", code: "missing_permission" },
+          { error: "You do not have permission to change this department's company or business unit.", code: "missing_permission" },
           { status: 403 }
-        );
-      }
-
-      const targetBusinessUnit = await prisma.businessUnit.findUnique({ where: { id: data.businessUnitId }, select: { id: true } });
-      if (!targetBusinessUnit) {
-        return NextResponse.json(
-          { error: "The selected business unit does not exist.", code: "business_unit_not_found", field: "businessUnitId" },
-          { status: 400 }
         );
       }
     }
 
-    const existingDepartment = await prisma.department.findUnique({ where: { id }, select: { id: true } });
+    const existingDepartment = await prisma.department.findUnique({
+      where: { id },
+      select: { id: true, name: true, businessUnitId: true, companyId: true, importSource: true },
+    });
     if (!existingDepartment) return NextResponse.json({ error: "Not found" }, { status: 404 });
+
+    // Company/Business Unit validation (existence, BU-belongs-to-company,
+    // incompatible BU cleared, company can't be removed, name uniqueness
+    // under the company, SQLGeneral sync safeguard) — one shared path with
+    // Create Department. Null when no placement field was submitted.
+    const placement = await resolveDepartmentPlacement(
+      { companyId: data.companyId, businessUnitId: data.businessUnitId },
+      existingDepartment,
+      data.name ?? existingDepartment.name
+    );
+    // A plain rename of a direct-Company department must also respect the
+    // (companyId, normalizedName) backstop — a clear 409, not a DB error.
+    if (!placement && data.name !== undefined && !existingDepartment.businessUnitId && existingDepartment.companyId) {
+      await resolveDepartmentPlacement({ companyId: existingDepartment.companyId, businessUnitId: null }, existingDepartment, data.name);
+    }
 
     if (data.slug !== undefined) {
       const existing = await prisma.department.findFirst({
@@ -98,14 +111,15 @@ export async function PATCH(
       }
     }
 
-    const { isActive, ...rest } = data;
-    if (Object.keys(rest).length > 0) {
-      await updateDepartment(id, rest);
+    const { isActive, companyId: _companyId, businessUnitId: _businessUnitId, ...rest } = data;
+    const patch = placement ? { ...rest, businessUnitId: placement.businessUnitId, companyId: placement.companyId } : rest;
+    if (Object.keys(patch).length > 0) {
+      await updateDepartment(id, patch);
       // Same businessUnitId submitted again (no actual ancestry change) is a
       // safe, idempotent no-op either way — invalidating the (already-correct)
       // cache here costs nothing and keeps this branch simple, never
       // conditional on whether the value actually differed from before.
-      if (data.businessUnitId !== undefined) {
+      if (placement) {
         // A full Microsoft organization sync is never triggered for this —
         // this is a local hierarchy edit only; invalidateOrganizationTreeCache()
         // just clears the in-process 5-minute tree cache (lib/services/
@@ -121,12 +135,18 @@ export async function PATCH(
 
     const withRelations = await prisma.department.findUnique({
       where: { id },
-      include: { businessUnit: { select: { id: true, name: true, company: { select: { id: true, name: true } } } } },
+      include: {
+        businessUnit: { select: { id: true, name: true, company: { select: { id: true, name: true } } } },
+        company: { select: { id: true, name: true } },
+      },
     });
     if (!withRelations) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
     return NextResponse.json(withRelations);
   } catch (error: any) {
+    if (error instanceof DepartmentPlacementError) {
+      return NextResponse.json({ error: error.message, code: error.code, field: error.field }, { status: error.status });
+    }
     if (error.name === "ZodError") {
       return NextResponse.json({ error: error.errors }, { status: 422 });
     }

@@ -11,6 +11,7 @@ import { getFacilitiesServicesDepartmentId } from "@/lib/services/project-facili
 import { getFacilitiesImportanceGroupCounts, computeFacilitiesScorePercent } from "@/lib/services/project-scoring-service";
 import { formatScorePercent, getImportanceScoreFraction } from "@/lib/project-scoring-shared";
 import { getViewableActivityWhere } from "@/lib/services/project-activity-visibility-service";
+import { getEffectivePmVisibility, hasAnyProjectVisibility } from "@/lib/services/pm-visibility-service";
 
 /**
  * "Export to Excel" for the All Projects list — intentionally re-reads the
@@ -63,7 +64,7 @@ export async function GET(request: NextRequest) {
   // Same gate and scope as the page: the header's active department only
   // matters for "no department access at all", never for scoping.
   const activeWorkspace = await getModuleWorkspace(session.user.id, session.user.role, "project.view");
-  if (!activeWorkspace.departmentId && !activeWorkspace.isAllSelected && activeWorkspace.departments.length === 0) {
+  if (!activeWorkspace.departmentId && !activeWorkspace.isAllSelected && activeWorkspace.departments.length === 0 && !hasAnyProjectVisibility(await getEffectivePmVisibility(session.user.id, session.user.role))) {
     return NextResponse.json({ error: "No accessible department" }, { status: 403 });
   }
   const effectiveDepartmentId = params.departmentId || undefined;

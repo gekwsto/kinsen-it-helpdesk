@@ -1,6 +1,6 @@
 import { Prisma, Role } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { buildActivityListWhere } from "@/lib/services/department-scope-service";
+import { viewableActivityReadWhere } from "@/lib/services/pm-visibility-service";
 import { computeProjectFinancials, type ActivityFinancialInputs } from "@/lib/services/project-financials-service";
 
 /**
@@ -8,9 +8,10 @@ import { computeProjectFinancials, type ActivityFinancialInputs } from "@/lib/se
  * exports, list counts, Activity-based list filters, Gantt bars).
  *
  * Project visibility never grants Activity visibility. One rule, the
- * Activity LIST rule (buildActivityListWhere: the viewer's own activity.view
- * Departments/Workspaces, organization-wide Activity scope, or a view-all
- * role), decides which Activities a viewer may see on any Project surface:
+ * Activity READ list rule (buildActivityListWhere: the viewer's own
+ * activity.view Departments/Workspaces, organization-wide Activity scope, or
+ * a view-all role — plus read-only Project Management visibility grants,
+ * see pm-visibility-service), decides which Activities a viewer may see on any Project surface:
  *
  *  - per-Activity data (rows, counts, filters, Gantt bars) only ever
  *    includes Activities the viewer may see;
@@ -28,8 +29,7 @@ const NO_MATCH: Prisma.ProjectActivityWhereInput = { id: { in: [] } };
 
 /** Prisma where for the Activities `userId` may see on Project surfaces; `{}` means every Activity. */
 export async function getViewableActivityWhere(userId: string, role: Role): Promise<Prisma.ProjectActivityWhereInput> {
-  const scope = await buildActivityListWhere(userId, role);
-  return "denied" in scope ? NO_MATCH : (scope as Prisma.ProjectActivityWhereInput);
+  return viewableActivityReadWhere(userId, role);
 }
 
 export function isUnrestrictedActivityWhere(where: Prisma.ProjectActivityWhereInput): boolean {

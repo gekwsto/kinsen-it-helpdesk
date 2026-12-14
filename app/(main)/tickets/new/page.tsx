@@ -1,7 +1,7 @@
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { hasPermission } from "@/lib/permissions";
-import { getAccessibleDepartmentSummaries, getTicketDestinationDepartments, getNavVisibilityFlags, hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
+import { getAccessibleDepartmentSummaries, getTicketDestinationDepartments, getNavVisibilityFlags, hasEffectiveEntityPermission, hasEffectiveModulePermission } from "@/lib/services/department-scope-service";
 import { getActiveWorkspace } from "@/lib/services/workspace-service";
 import { getRestrictedOwnDepartmentIds } from "@/lib/services/own-department-ticket-rule";
 import { listActiveDepartmentPickerOptions } from "@/lib/services/department-service";
@@ -184,6 +184,14 @@ export default async function NewTicketPage() {
     ).then((ids) => ids.filter((id): id is string => id !== null)),
   ]);
 
+  // Project-linked Activity creation (owner-approved relaxation): Project
+  // access + activity.create in ANY authorized scope. Lets the inline dialog
+  // open (Project required) in a destination where activity.create isn't
+  // held; POST /api/activities (canCreateActivityInProject) re-checks.
+  const canCreateProjectActivityAnywhere =
+    canLinkProjectActivityAnywhere &&
+    (await hasEffectiveModulePermission(session.user.id, session.user.role, session.user.customRoleId, "activity.create"));
+
   return (
     <div className="space-y-6 max-w-6xl">
       {/* Breadcrumb */}
@@ -217,6 +225,7 @@ export default async function NewTicketPage() {
         linkPermissionDepartmentIds={linkPermissionDepartmentIds}
         projectCreateDepartmentIds={projectCreateDepartments.map((d) => d.id)}
         activityCreateDepartmentIds={activityCreateDepartments.map((d) => d.id)}
+        canCreateProjectActivityAnywhere={canCreateProjectActivityAnywhere}
         projectEditDepartmentIds={projectEditDepartmentIds}
         activityEditDepartmentIds={activityEditDepartmentIds}
       />

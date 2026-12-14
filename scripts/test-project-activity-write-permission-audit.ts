@@ -347,8 +347,15 @@ async function main() {
     // a standalone Activity's business Department resolves through
     // resolveDepartmentForCreate, a Project Activity's is the Project's.
     const authzSrcR = strip(await fs.readFile("lib/services/workspace-authorization-service.ts", "utf8"));
-    check("R1. Project CREATE is gated by project.create in the destination (Department Belongs to) — never in the implementing Departments; Activity CREATE by activity.create where the Activity belongs (never in its Workspaces); standalone Activity business Department via resolveDepartmentForCreate",
-      /canCreateProjectInDepartment\([^)]*belongsTo\.id\)/.test(projectsCreate) && !/canCreateProjectInWorkspaces/.test(projectsCreate) && /canCreateActivityInDepartment\([^)]*inheritedBusinessDepartmentId\)/.test(activitiesCreate) && !/canCreateActivityInWorkspaces/.test(activitiesCreate) &&
+    // Owner-approved relaxation (Project-linked Activity creation): Project
+    // access (hasProjectViewAccess) + activity.create in ANY authorized scope
+    // (hasEffectiveModulePermission); no longer activity.create in the
+    // Project's own Department. canCreateActivityInDepartment stays defined —
+    // it still gates moving an Activity into another Project (an edit).
+    const projectAccessSrcR = strip(await fs.readFile("lib/services/project-access-service.ts", "utf8"));
+    check("R1. Project CREATE is gated by project.create in the destination (Department Belongs to) — never in the implementing Departments; Project-linked Activity CREATE by canCreateActivityInProject (Project access + activity.create in any authorized scope; no Project-Department rule); standalone Activity business Department via resolveDepartmentForCreate",
+      /canCreateProjectInDepartment\([^)]*belongsTo\.id\)/.test(projectsCreate) && !/canCreateProjectInWorkspaces/.test(projectsCreate) && /canCreateActivityInProject\(/.test(activitiesCreate) && !/canCreateActivityInDepartment\(/.test(activitiesCreate) && !/forbidden_department/.test(activitiesCreate) && !/canCreateActivityInWorkspaces/.test(activitiesCreate) &&
+      /export async function canCreateActivityInProject\([\s\S]*?hasProjectViewAccess\([\s\S]*?hasEffectiveModulePermission\([^)]*"activity\.create"\)/.test(projectAccessSrcR) &&
       /resolveDepartmentForCreate\([^)]*"activity\.create"/.test(activitiesCreate) &&
       /canCreateProjectInDepartment = \(a: Actor, departmentId: string\) => permAt\(a, departmentId, "project\.create"\)/.test(authzSrcR) && /canCreateActivityInDepartment = \(a: Actor, departmentId: string \| null, db\?: Db\) => permAt\(a, departmentId, "activity\.create", db\)/.test(authzSrcR));
     // R2: the Project move target check now lives in the canonical

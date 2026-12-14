@@ -161,6 +161,11 @@ async function main() {
   const companyIds: string[] = [];
   const departmentIds: string[] = [];
   const mappingIds: string[] = [];
+  // The global (companyId null) Unassigned bucket is created on demand by
+  // the resolver for a user with no resolvable Company — only one created
+  // by THIS run is cleaned up below, never a pre-existing one.
+  const globalUnassignedWhere = { companyId: null, businessUnitId: null, normalizedName: normalizeDepartmentName(UNASSIGNED_NODE_NAME) };
+  const globalUnassignedBefore = new Set((await prisma.department.findMany({ where: globalUnassignedWhere, select: { id: true } })).map((d) => d.id));
 
   try {
     console.log("\n=== Setup: a pre-existing, unrelated legacy 'Systems Operations' department + a broad secondary mapping onto it ===\n");
@@ -623,6 +628,19 @@ async function main() {
       ["broad ticketStatuses sweep", () => prisma.ticketStatus.deleteMany({ where: { department: { normalizedName: { contains: RUN_ID.toString() } } } })],
       ["departments", () => prisma.department.deleteMany({ where: { normalizedName: { contains: RUN_ID.toString() } } })],
       ["companies", () => prisma.company.deleteMany({ where: { normalizedName: { contains: RUN_ID.toString() } } })],
+      ["global Unassigned created by this run", async () => {
+        const created = (await prisma.department.findMany({ where: globalUnassignedWhere, select: { id: true, _count: { select: { users: true, memberships: true, tickets: true, projects: true } } } })).filter((d) => !globalUnassignedBefore.has(d.id));
+        for (const d of created) {
+          if (Object.values(d._count).some((n) => n > 0)) {
+            console.warn("Global Unassigned created by this run is still referenced — left in place:", d.id, JSON.stringify(d._count));
+            continue;
+          }
+          await prisma.ticketCategory.deleteMany({ where: { departmentId: d.id } });
+          await prisma.ticketPriority.deleteMany({ where: { departmentId: d.id } });
+          await prisma.ticketStatus.deleteMany({ where: { departmentId: d.id } });
+          await prisma.department.delete({ where: { id: d.id } });
+        }
+      }],
     ];
     for (const [label, step] of cleanupSteps) {
       try {

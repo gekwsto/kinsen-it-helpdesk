@@ -56,7 +56,8 @@ export interface SerializedActivity {
   createdAt: string;
   /** Derived server-side via lib/overdue.ts — never a stored/stale flag. */
   overdue: boolean;
-  project: { id: string; title: string } | null;
+  /** `restricted`: visible only through a read-only grant, parent Project not readable — neutral label, no link. */
+  project: { id: string; title: string; restricted?: boolean } | null;
   department?: { id: string; name: string } | null;
   /** "Implemented by" — the Activity's implementation Workspaces (its own associations). */
   implementationWorkspaces?: WorkspaceBadgeItem[];
@@ -175,7 +176,9 @@ export function ActivityList({ activities: initialActivities, defaultView = "gri
                   <ActivityClassificationBadges isExtraRequirement={activity.isExtraRequirement} isDayToDayTask={activity.isDayToDayTask} className="mt-1" />
                 </TableCell>
                 <TableCell>
-                  {activity.project ? (
+                  {activity.project?.restricted ? (
+                    <span data-testid="activity-project-restricted" className="text-sm text-muted-foreground italic">{activity.project.title}</span>
+                  ) : activity.project ? (
                     <Link href={`/projects/${activity.project.id}`} className="text-sm text-primary hover:underline">
                       {activity.project.title}
                     </Link>

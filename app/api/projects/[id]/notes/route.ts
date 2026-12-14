@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/permissions";
 import { hasEffectiveProjectPermission } from "@/lib/services/department-scope-service";
-import { hasProjectViewAccess } from "@/lib/services/project-access-service";
+import { hasProjectReadAccess } from "@/lib/services/pm-visibility-service";
 import { createNoteSchema } from "@/lib/validations";
 import { resolveEligibleMentionUsers } from "@/lib/services/mention-service";
 import {
@@ -39,7 +39,8 @@ export async function GET(
     // access to Notes follows project.view (Department-scoped), OR —
     // request-origin only — an explicitly-selected Owner/Audience user.
     // No separate `project.note` permission is introduced.
-    const canView = await hasProjectViewAccess(session.user.id, session.user.role, session.user.customRoleId, project);
+    // READ: operational access OR a read-only Project Management visibility grant.
+    const canView = await hasProjectReadAccess(session.user.id, session.user.role, session.user.customRoleId, project);
     if (!canView) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
     const notes = await prisma.projectNote.findMany({

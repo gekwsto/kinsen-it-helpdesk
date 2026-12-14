@@ -29,8 +29,9 @@ import {
   resolveActivityTerminal,
 } from "@/lib/status-terminal";
 import { startOfTodayUtc } from "@/lib/overdue";
-import { buildProjectListWhere, resolveWorkspaceScopeDepartments } from "@/lib/services/department-scope-service";
+import { resolveWorkspaceScopeDepartments } from "@/lib/services/department-scope-service";
 import { getViewableActivityWhere } from "@/lib/services/project-activity-visibility-service";
+import { buildProjectReadListWhere, getEffectivePmVisibility, projectVisibilityDepartmentIds } from "@/lib/services/pm-visibility-service";
 import { resolveListSort, type SortKeyDef } from "@/lib/list-sort";
 import { ProjectStatus, type Prisma, type Role } from "@prisma/client";
 
@@ -289,7 +290,10 @@ export async function buildProjectListQuery(
   effectiveDepartmentId: string | null | undefined,
   params: ProjectListFilterParams
 ): Promise<ProjectListQueryResult> {
-  const scope = await buildProjectListWhere(userId, role, effectiveDepartmentId);
+  // READ scope: operational visibility ∪ read-only Project Management
+  // visibility grants (pm-visibility-service). Only list/export read surfaces
+  // call this builder.
+  const scope = await buildProjectReadListWhere(userId, role, effectiveDepartmentId);
   if ("denied" in scope) return { denied: true };
 
   const andConditions: Record<string, unknown>[] = [scope as Record<string, unknown>];
@@ -301,7 +305,8 @@ export async function buildProjectListQuery(
   }
   if (params.belongsToDepartmentId) {
     const allowed = await resolveWorkspaceScopeDepartments(userId, role, "project.view");
-    if (!("all" in allowed) && ("denied" in allowed || !allowed.ids.includes(params.belongsToDepartmentId))) return { denied: true };
+    const granted = projectVisibilityDepartmentIds(await getEffectivePmVisibility(userId, role));
+    if (!("all" in allowed) && !granted.includes(params.belongsToDepartmentId) && ("denied" in allowed || !allowed.ids.includes(params.belongsToDepartmentId))) return { denied: true };
     andConditions.push({ departmentId: params.belongsToDepartmentId });
   }
   if (params.search) andConditions.push(buildProjectSearchCondition(params.search));

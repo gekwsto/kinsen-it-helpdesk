@@ -1,4 +1,5 @@
 import { ActivityStatus, Prisma, Role } from "@prisma/client";
+import { activityGrantWhere, getEffectivePmVisibility, projectGrantWhere, projectVisibilityDepartmentIds } from "@/lib/services/pm-visibility-service";
 import { prisma } from "@/lib/prisma";
 import { buildActivityListWhere, buildImplementationScopeWhere, coversAllDepartments, resolveWorkspaceScopeDepartments, getAccessibleDepartmentSummaries } from "@/lib/services/department-scope-service";
 import { getActivityStatusDisplayConfigsForDepartments } from "@/lib/services/activity-status-config";
@@ -90,7 +91,12 @@ export async function resolveProjectGanttScope(
   const viewsAllDepartments = await coversAllDepartments(userId, role, "project.view");
   // Same department list the Department filter offers (project.view).
   const authorizedDepartments = viewsAllDepartments ? null : await getAccessibleDepartmentSummaries(userId, role, "project.view");
-  const canSelectAllDepartments = viewsAllDepartments || (authorizedDepartments?.length ?? 0) >= 2;
+  // Read-only Project Management visibility grants (pm-visibility-service):
+  // their Departments join the selectable set; "All" = the authorized union.
+  const pmVisibility = await getEffectivePmVisibility(userId, role);
+  const grantDepartmentIds = viewsAllDepartments ? [] : projectVisibilityDepartmentIds(pmVisibility);
+  const selectableCount = new Set([...(authorizedDepartments ?? []).map((d) => d.id), ...grantDepartmentIds]).size;
+  const canSelectAllDepartments = viewsAllDepartments || selectableCount >= 2;
   const wantsAll = requestedDepartmentId === GANTT_ALL_DEPARTMENTS && canSelectAllDepartments;
   const explicitId = requestedDepartmentId && requestedDepartmentId !== GANTT_ALL_DEPARTMENTS ? requestedDepartmentId : undefined;
 
@@ -99,8 +105,11 @@ export async function resolveProjectGanttScope(
   else if (wantsAll) effectiveDepartmentId = undefined;
   else effectiveDepartmentId = activeWorkspace.isAllSelected ? undefined : (activeWorkspace.departmentId ?? undefined);
 
-  // No workspace chosen yet and nothing explicit — the existing gate.
-  if (!explicitId && !wantsAll && !effectiveDepartmentId && !activeWorkspace.isAllSelected) return { kind: "gate" };
+  // No workspace chosen yet and nothing explicit — the existing gate. A user
+  // whose only Project access is a visibility grant (no workspace at all)
+  // sees the authorized union instead.
+  const grantOnly = (authorizedDepartments?.length ?? 1) === 0 && grantDepartmentIds.length > 0;
+  if (!explicitId && !wantsAll && !effectiveDepartmentId && !activeWorkspace.isAllSelected && !grantOnly) return { kind: "gate" };
 
   // Multi-Workspace: the Gantt is generated EXCLUSIVELY from implementation
   // Workspace associations — Projects by theirs, Activities by their own. One
@@ -108,9 +117,21 @@ export async function resolveProjectGanttScope(
   // record implemented by several Workspaces appears once; never a
   // per-Workspace query loop. Business Department, audience and ownership
   // never put a record into a Workspace Gantt.
-  const scope = await buildImplementationScopeWhere(userId, role, "project.view", effectiveDepartmentId);
+  const operationalScope = (authorizedDepartments?.length ?? 1) === 0 && !viewsAllDepartments
+    ? ({ denied: "no_department" } as const)
+    : await buildImplementationScopeWhere(userId, role, "project.view", effectiveDepartmentId);
+  // The grant half is narrowed only by an EXPLICIT Department filter, never
+  // by the header's workspace (which can't select a grant-only Department) —
+  // same rule as the Activity Gantt and the All Projects / All Activities lists.
+  const grantDepartmentFilter = explicitId;
+  const projectGrant = projectGrantWhere(pmVisibility, grantDepartmentFilter);
+  const scope: Record<string, unknown> | { denied: string } =
+    !projectGrant ? operationalScope
+    : "denied" in operationalScope ? (projectGrant as Record<string, unknown>)
+    : Object.keys(operationalScope).length === 0 ? operationalScope
+    : { OR: [operationalScope, projectGrant] };
   if ("denied" in scope) return { kind: "denied" };
-  if (wantsAll && !viewsAllDepartments && (authorizedDepartments?.length ?? 0) === 0) return { kind: "denied" };
+  if (wantsAll && !viewsAllDepartments && selectableCount === 0) return { kind: "denied" };
   const scopeDepartments = await resolveWorkspaceScopeDepartments(userId, role, "project.view", effectiveDepartmentId);
   const workspaceActivityWhere: Prisma.ProjectActivityWhereInput | undefined =
     "ids" in scopeDepartments ? { implementationWorkspaces: { some: { departmentId: { in: scopeDepartments.ids } } } } : undefined;
@@ -124,7 +145,12 @@ export async function resolveProjectGanttScope(
     const activityVisible: Prisma.ProjectActivityWhereInput | undefined =
       "denied" in ownActivityScope ? { id: { in: [] } } : Object.keys(ownActivityScope).length === 0 ? undefined : (ownActivityScope as Prisma.ProjectActivityWhereInput);
     const parts = [workspaceActivityWhere, activityVisible].filter((w): w is Prisma.ProjectActivityWhereInput => !!w);
-    activityScopeWhere = parts.length === 0 ? undefined : parts.length === 1 ? parts[0] : { AND: parts };
+    const operationalActivities: Prisma.ProjectActivityWhereInput | undefined =
+      "denied" in operationalScope ? { id: { in: [] } } : parts.length === 0 ? undefined : parts.length === 1 ? parts[0] : { AND: parts };
+    // Activity bars: each Activity independently — operational rule ∪ its
+    // OWN Activity visibility grant (a Project grant never shows Activities).
+    const activityGrant = activityGrantWhere(pmVisibility, grantDepartmentFilter);
+    activityScopeWhere = !activityGrant || !operationalActivities ? operationalActivities : { OR: [operationalActivities, activityGrant] };
   }
   return {
     kind: "ok",
@@ -241,9 +267,11 @@ export async function getProjectGanttFilterOptions(
   activityScopeWhere?: Prisma.ProjectActivityWhereInput
 ): Promise<ProjectGanttFilterOptions> {
   const accessible = await getAccessibleDepartmentSummaries(userId, role, "project.view");
-  const deptRows = accessible.length
+  // + Departments covered by read-only Project visibility grants.
+  const optionIds = [...new Set([...accessible.map((d) => d.id), ...projectVisibilityDepartmentIds(await getEffectivePmVisibility(userId, role))])];
+  const deptRows = optionIds.length
     ? await prisma.department.findMany({
-        where: { id: { in: accessible.map((d) => d.id) } },
+        where: { id: { in: optionIds } },
         select: { id: true, name: true, companyId: true, company: { select: { id: true, name: true } } },
       })
     : [];

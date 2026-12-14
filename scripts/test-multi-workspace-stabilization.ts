@@ -123,7 +123,7 @@ async function main() {
     const P = await project("Link", B.id, [X.id]);
     const A1 = await activity("Link A1", B.id, P.id, [X.id]);
     const ticket = async (dept: string, requesterId: string) => {
-      const status = await prisma.ticketStatus.findFirstOrThrow({ where: { departmentId: dept } });
+      const status = await prisma.ticketStatus.findFirstOrThrow({ where: { departmentId: dept, systemKey: null } });
       const t = await prisma.ticket.create({ data: { title: `MWSS Ticket ${RUN_ID}`, description: "x", source: TicketSource.WEB, requesterId, departmentId: dept, statusId: status.id } });
       ids.tickets.push(t.id);
       return t;

@@ -919,7 +919,14 @@ export const updateBusinessUnitSchema = z.object({
 export const createDepartmentSchema = z.object({
   name: z.string().min(2, "Name must be at least 2 characters"),
   description: z.string().trim().min(1).optional(),
-  businessUnitId: z.string().optional(),
+  // Manual Admin creation (POST /api/admin/departments — this schema's only
+  // caller) requires a Company; Business Unit stays optional. Internal
+  // creation (createDepartment() in lib/services/department-service.ts, used
+  // by Microsoft/SQLGeneral sync and imports) is unaffected — it never goes
+  // through this schema. Validated together by resolveDepartmentPlacement
+  // (lib/services/department-placement-service.ts).
+  companyId: z.string({ required_error: "Select a company" }).min(1, "Select a company"),
+  businessUnitId: z.string().min(1).optional(),
 });
 
 export const updateDepartmentSchema = z.object({
@@ -932,11 +939,13 @@ export const updateDepartmentSchema = z.object({
     .regex(/^[a-z0-9-]+$/, "Slug may only contain lowercase letters, numbers and hyphens")
     .optional(),
   description: z.string().trim().nullable().optional(),
-  // Deliberately not `.nullable()` — a department must always belong to
-  // exactly one Business Unit (Company -> BusinessUnit -> Department ->
-  // SubDepartment), so this edit path can narrow WHICH one but never clear
-  // it. `.min(1)` also rejects an empty-string payload outright.
-  businessUnitId: z.string().min(1, "Select a business unit").optional(),
+  // Placement (validated together by resolveDepartmentPlacement,
+  // lib/services/department-placement-service.ts). companyId can be changed
+  // but never cleared (deliberately not nullable). businessUnitId is
+  // optional: null = no Business Unit, i.e. placed directly under the
+  // Company. `.min(1)` rejects empty-string payloads outright.
+  companyId: z.string().min(1, "Select a company").optional(),
+  businessUnitId: z.string().min(1, "Select a business unit").nullable().optional(),
   isActive: z.boolean().optional(),
 });
 

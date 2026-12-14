@@ -74,6 +74,22 @@ function attachCapture(page: Page, consoleErrors: string[], failedRequests: stri
   });
 }
 
+// Deterministic readiness for the department tree: the page keeps a
+// persistent notification SSE connection open (hooks/use-notification-realtime.ts),
+// so Playwright's "networkidle" never fires here. Instead wait for the tree's
+// own API response and then for the rendered chart (or its empty state).
+async function waitForTreeReady(page: Page, action: () => Promise<unknown>) {
+  await Promise.all([
+    page.waitForResponse((r) => r.url().includes("/api/organization/department-tree") && r.request().method() === "GET", { timeout: 60000 }),
+    action(),
+  ]);
+  await page
+    .locator('[aria-label="Department organization chart"]')
+    .or(page.getByText(/No departments to show/i))
+    .first()
+    .waitFor({ timeout: 30000 });
+}
+
 async function main() {
   mkdirSync(SCREENSHOT_DIR, { recursive: true });
   const browser = await chromium.launch();
@@ -96,8 +112,7 @@ async function main() {
     check("Logged in successfully (left /login)", !page.url().includes("/login"));
 
     console.log("\n=== Navigate to Organization tab ===\n");
-    await page.goto(`${BASE_URL}/organization`);
-    await page.waitForLoadState("networkidle");
+    await waitForTreeReady(page, () => page.goto(`${BASE_URL}/organization`));
     check('Page heading "Organization Chart" is visible', await page.getByText("Organization Chart").first().isVisible().catch(() => false));
     await page.screenshot({ path: `${SCREENSHOT_DIR}/01-initial-load.png`, fullPage: true });
 
@@ -124,8 +139,7 @@ async function main() {
     }
 
     console.log("\n=== Phase 2: rendered tree for whatever data currently exists ===\n");
-    await page.reload();
-    await page.waitForLoadState("networkidle");
+    await waitForTreeReady(page, () => page.reload());
     await page.waitForTimeout(1000); // ReactFlow fitView settle
 
     const canvas = page.locator('[aria-label="Department organization chart"]');
@@ -148,9 +162,23 @@ async function main() {
       const collapseButtons = canvas.locator('button[aria-label^="Collapse "]');
       const collapseCount = await collapseButtons.count();
       check("At least one node currently has a visible Collapse control (has children)", collapseCount > 0);
+      // Large real trees: fitView is bounded by the chart's minimum zoom, so
+      // some controls can sit outside the visible canvas and cannot be
+      // clicked. Pick the first collapse control actually inside it.
+      const canvasBox = await canvas.boundingBox();
+      let target = collapseButtons.first();
+      for (let i = 0; i < collapseCount && canvasBox; i++) {
+        const b = await collapseButtons.nth(i).boundingBox();
+        if (b && b.x >= canvasBox.x && b.y >= canvasBox.y && b.x + b.width <= canvasBox.x + canvasBox.width && b.y + b.height <= canvasBox.y + canvasBox.height) {
+          target = collapseButtons.nth(i);
+          break;
+        }
+      }
       if (collapseCount > 0) {
-        const target = collapseButtons.first();
         const targetLabel = await target.getAttribute("aria-label");
+        // Node labels repeat (e.g. one "Unassigned" per company): remember the
+        // ReactFlow node id so the SAME node is expanded back below.
+        const targetNodeId = await target.evaluate((el) => el.closest(".react-flow__node")?.getAttribute("data-id") ?? null);
         await target.click();
         await page.waitForTimeout(1000); // fitView's own 50ms delay + 200ms animation, generous margin
         const nodeCountAfter = await page.locator(".react-flow__node").count();
@@ -158,9 +186,12 @@ async function main() {
         await page.screenshot({ path: `${SCREENSHOT_DIR}/04-after-collapse.png`, fullPage: true });
 
         // Expand it back — same control now reports the opposite state.
-        const expandButtons = canvas.locator('button[aria-label^="Expand "]');
-        if ((await expandButtons.count()) > 0) {
-          await expandButtons.first().click();
+        // The same node's control (by node id). The chart re-fits after a
+        // collapse and may leave that node outside the visible canvas, so the
+        // click is dispatched on that exact control (same React handler).
+        const expandButtons = canvas.locator(`.react-flow__node[data-id="${targetNodeId}"] button[aria-label^="Expand "]`);
+        if (targetNodeId && (await expandButtons.count()) === 1) {
+          await expandButtons.first().dispatchEvent("click");
           await page.waitForTimeout(1000);
           const nodeCountRestored = await page.locator(".react-flow__node").count();
           check("Expanding it back restores the original node count", nodeCountRestored === nodeCountBefore);
@@ -199,8 +230,7 @@ async function main() {
     await page.setViewportSize({ width: 1440, height: 900 });
 
     console.log("\n=== Refresh persistence ===\n");
-    await page.reload();
-    await page.waitForLoadState("networkidle");
+    await waitForTreeReady(page, () => page.reload());
     await page.waitForTimeout(1000);
     const canvasAfterReload = await page.locator('[aria-label="Department organization chart"]').isVisible().catch(() => false);
     check("Tree still renders correctly after a hard page refresh", canvasAfterReload || (await page.getByText(/No departments to show/i).isVisible().catch(() => false)));

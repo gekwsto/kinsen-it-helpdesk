@@ -3,6 +3,8 @@ import { prisma } from "@/lib/prisma";
 import { requireAdmin, requireAuth, hasPermission } from "@/lib/permissions";
 import { createDepartmentSchema } from "@/lib/validations";
 import { createDepartment } from "@/lib/services/department-service";
+import { DepartmentPlacementError, resolveDepartmentPlacement } from "@/lib/services/department-placement-service";
+import { invalidateOrganizationTreeCache } from "@/lib/services/organization-tree-service";
 
 export async function GET() {
   try {
@@ -30,16 +32,36 @@ export async function POST(req: NextRequest) {
     const data = createDepartmentSchema.parse(body);
     // Slug is auto-generated from name (collision-checked) — the request
     // shape is unchanged, this is purely an internal addition.
-    const department = await createDepartment(data);
+    // Optional Company / Business Unit — the same validation path as the
+    // Department Settings form (BU must belong to the Company, name unique
+    // directly under the Company).
+    const placement = await resolveDepartmentPlacement(
+      { companyId: data.companyId, businessUnitId: data.businessUnitId },
+      null,
+      data.name
+    );
+    const department = await createDepartment({
+      ...data,
+      businessUnitId: placement?.businessUnitId ?? undefined,
+      companyId: placement?.companyId ?? undefined,
+    });
+    if (placement?.effectiveCompanyId) invalidateOrganizationTreeCache();
     const withRelations = await prisma.department.findUnique({
       where: { id: department.id },
-      include: { businessUnit: { select: { id: true, name: true } } },
+      include: {
+        businessUnit: { select: { id: true, name: true, company: { select: { id: true, name: true } } } },
+        company: { select: { id: true, name: true } },
+      },
     });
     return NextResponse.json(withRelations, { status: 201 });
   } catch (error: any) {
+    if (error instanceof DepartmentPlacementError) {
+      return NextResponse.json({ error: error.message, code: error.code, field: error.field }, { status: error.status });
+    }
     if (error.name === "ZodError") {
       return NextResponse.json({ error: error.errors }, { status: 422 });
     }
+    if (error?.message === "Unauthorized") return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     return NextResponse.json({ error: "Internal error" }, { status: 500 });
   }
 }

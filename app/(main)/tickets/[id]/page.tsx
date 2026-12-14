@@ -10,6 +10,7 @@ import {
   buildCancelReasonWhere,
   getAccessibleDepartmentSummaries,
   hasEffectiveEntityPermission,
+  hasEffectiveModulePermission,
 } from "@/lib/services/department-scope-service";
 import { getDefaultLegacyDepartmentId } from "@/lib/services/department-service";
 import { ORDINARY_STATUS_WHERE } from "@/lib/services/ticket-merge-status";
@@ -165,6 +166,14 @@ export default async function TicketDetailPage({
       ? canActOnEntity(session.user.id, role, effectiveDeptId, "activity.create")
       : Promise.resolve(false),
   ]);
+  // Project-linked Activity creation (owner-approved relaxation): Project
+  // access + activity.create in ANY authorized scope — not necessarily in
+  // this ticket's department. Without activity.create HERE the inline dialog
+  // still opens, but only for a Project-linked Activity (requireProject);
+  // POST /api/activities (canCreateActivityInProject) re-checks regardless.
+  const canCreateProjectActivityInDept =
+    canLinkProjectActivity && !!effectiveDeptId && (canCreateActivityInDept ||
+      (await hasEffectiveModulePermission(session.user.id, role, customRoleId, "activity.create")));
   // project.create/activity.create never imply project.edit/activity.edit
   // (independently grantable — see app/(main)/projects/new/page.tsx's
   // identical comment). This gates whether the inline Project/Activity
@@ -293,6 +302,7 @@ export default async function TicketDetailPage({
     effectiveDepartmentId: effectiveDeptId ?? null,
     canCreateProjectInDept,
     canCreateActivityInDept,
+    canCreateProjectActivityInDept,
     canEditProjectInDept,
     canEditActivityInDept,
     initialStatus: {

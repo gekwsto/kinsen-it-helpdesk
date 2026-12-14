@@ -745,6 +745,14 @@ export const getNavVisibilityFlags = cache(async (
     hasPermission(role, "projectStatus.manage", customRoleId),
   ]);
 
+  // Read-only Project Management visibility grants (pm-visibility-service)
+  // open the Projects / Activities READ surfaces — never a create flag.
+  // Dynamic import: pm-visibility-service itself imports this module.
+  const { getEffectivePmVisibility, hasAnyProjectVisibility, hasAnyActivityVisibility } = await import("@/lib/services/pm-visibility-service");
+  const pmVisibility = await getEffectivePmVisibility(userId, role);
+  const canViewProjectsEffective = canViewProjects || hasAnyProjectVisibility(pmVisibility);
+  const canViewActivitiesEffective = canViewActivities || hasAnyActivityVisibility(pmVisibility);
+
   return {
     canViewAdminSubDepartments: accessibleSubDeptDepartments.length > 0,
     canViewMyDepartments: memberships.length > 0,
@@ -752,11 +760,11 @@ export const getNavVisibilityFlags = cache(async (
     canViewPendingTickets: pendingTicketDepartmentIds.length > 0 || globalPendingView,
     canViewOrganizationChart: canViewOrgChart,
     canViewTickets,
-    canViewProjects,
-    canViewActivities,
+    canViewProjects: canViewProjectsEffective,
+    canViewActivities: canViewActivitiesEffective,
     canViewGoals,
-    canViewProjectGantt: canViewGantt && canViewProjects,
-    canViewActivityGantt: canViewGantt && canViewActivities,
+    canViewProjectGantt: canViewGantt && canViewProjectsEffective,
+    canViewActivityGantt: canViewGantt && canViewActivitiesEffective,
     canCreateTickets,
     canCreateProjects,
     canCreateActivities,

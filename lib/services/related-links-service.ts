@@ -22,6 +22,7 @@
  * never be edited through a crafted route.
  */
 import { canEditActivity, canEditProjectFields, canViewActivity, canViewProjectByDepartment, getActivityWorkspaceIds, getProjectWorkspaceIds } from "@/lib/services/workspace-authorization-service";
+import { activityVisibleByGrant, projectVisibleByGrant } from "@/lib/services/pm-visibility-service";
 import { prisma } from "@/lib/prisma";
 import type { Role } from "@prisma/client";
 import { hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
@@ -75,8 +76,10 @@ async function authorize(actor: RelatedLinksActor, type: RelatedLinkEntityType, 
   // Multi-Workspace matrix: view = B or any own Workspace; modify = project.edit@B (shared field) for Projects, activity.edit in B or any own Workspace for Activities.
   const a = { userId: actor.id, role: actor.role, customRoleId: actor.customRoleId };
   const ref = { id: entity.id, departmentId: entity.departmentId, workspaceIds: type === "project" ? await getProjectWorkspaceIds(entity.id) : await getActivityWorkspaceIds(entity.id) };
-  if (type === "project") return level === "view" ? canViewProjectByDepartment(a, ref) : canEditProjectFields(a, ref);
-  return level === "view" ? canViewActivity(a, ref) : canEditActivity(a, ref);
+  // View also honours read-only Project Management visibility grants
+  // (pm-visibility-service); modify never does.
+  if (type === "project") return level === "view" ? (await canViewProjectByDepartment(a, ref)) || projectVisibleByGrant(actor.id, actor.role, entity, ref.workspaceIds) : canEditProjectFields(a, ref);
+  return level === "view" ? (await canViewActivity(a, ref)) || activityVisibleByGrant(actor.id, actor.role, entity, ref.workspaceIds) : canEditActivity(a, ref);
 }
 
 /** View + modify permission for the server-rendered Project page, which needs both without a client round trip. Null if the entity doesn't exist. */

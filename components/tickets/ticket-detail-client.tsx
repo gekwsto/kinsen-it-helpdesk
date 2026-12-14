@@ -119,6 +119,7 @@ export interface TicketDetailClientProps {
   effectiveDepartmentId: string | null;
   canCreateProjectInDept: boolean;
   canCreateActivityInDept: boolean;
+  canCreateProjectActivityInDept: boolean;
   canEditProjectInDept: boolean;
   canEditActivityInDept: boolean;
   initialStatus: TicketStatus;
@@ -179,6 +180,7 @@ export function TicketDetailClient({
   effectiveDepartmentId,
   canCreateProjectInDept,
   canCreateActivityInDept,
+  canCreateProjectActivityInDept,
   canEditProjectInDept,
   canEditActivityInDept,
   initialStatus,
@@ -618,6 +620,7 @@ export function TicketDetailClient({
             effectiveDepartmentId={effectiveDepartmentId}
             canCreateProjectInDept={canCreateProjectInDept}
             canCreateActivityInDept={canCreateActivityInDept}
+            canCreateProjectActivityInDept={canCreateProjectActivityInDept}
             canEditProjectInDept={canEditProjectInDept}
             canEditActivityInDept={canEditActivityInDept}
             resolutionTimeMinutes={resolutionTimeMinutes}

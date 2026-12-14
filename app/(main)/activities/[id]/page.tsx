@@ -2,6 +2,7 @@ import { auth } from "@/lib/auth";
 import { redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { activityAccess } from "@/lib/services/workspace-authorization-service";
+import { getNavVisibilityFlags } from "@/lib/services/department-scope-service";
 import { ActivityDetailClient } from "./activity-detail-client";
 
 export default async function ActivityDetailPage({
@@ -22,5 +23,6 @@ export default async function ActivityDetailPage({
   const canManageDependencies = activity
     ? await activityAccess({ userId: session.user.id, role: session.user.role, customRoleId: session.user.customRoleId }, activity, "activity.dependency.manage")
     : false;
-  return <ActivityDetailClient id={id} canManageDependencies={canManageDependencies} />;
+  const { canViewTickets } = await getNavVisibilityFlags(session.user.id, session.user.role, session.user.customRoleId);
+  return <ActivityDetailClient id={id} canManageDependencies={canManageDependencies} canViewTickets={canViewTickets} />;
 }

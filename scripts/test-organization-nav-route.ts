@@ -93,7 +93,7 @@ async function main() {
     const { default: OrganizationChartPage } = await import("@/app/(main)/organization/page");
     currentSession = null;
     try {
-      await OrganizationChartPage();
+      await OrganizationChartPage({});
       check("No session -> redirects to /login", false);
     } catch (err: any) {
       check("No session -> redirects to /login", String(err?.digest ?? "").split(";")[2] === "/login");
@@ -102,7 +102,7 @@ async function main() {
     const user = await prisma.user.create({ data: { email: `org-nav-user-${RUN_ID}@example.com`, role: Role.USER } });
     userIds.push(user.id);
     currentSession = { user: { id: user.id } };
-    const element = await OrganizationChartPage();
+    const element = await OrganizationChartPage({});
     check("With a session, the page renders (no redirect thrown) — same contract as before the move", element != null && typeof element === "object");
 
     console.log("\n3. RBAC gate (canViewFullOrganizationTree) is unchanged by the move...\n");

@@ -42,8 +42,8 @@ export default async function DepartmentDetailPage({
   const department = await prisma.department.findUnique({
     where: { id },
     include: {
-      businessUnit: { select: { id: true, name: true } },
-      _count: { select: { users: true, memberships: true, tickets: true, projects: true, categories: true, subDepartments: true } },
+      businessUnit: { select: { id: true, name: true, companyId: true } },
+      _count: { select: { users: true, memberships: true, tickets: true, projects: true, categories: true, subDepartments: true, sqlGeneralMappings: true } },
     },
   });
   if (!department) notFound();
@@ -63,6 +63,16 @@ export default async function DepartmentDetailPage({
         orderBy: { name: "asc" },
         include: { company: { select: { id: true, name: true } } },
       })
+    : [];
+  // Company options for the Company dropdown — same gate as the Business
+  // Units above (a Company change is the same structural ancestry change).
+  // SQLGeneral placement guidance (display only — the PATCH route's
+  // department-placement-service guard is authoritative). The mapping
+  // management link is only offered with the permission that approves
+  // mappings (organization.sqlgeneralSync).
+  const canManageSqlGeneralMappings = await hasPermission(session.user.role, "organization.sqlgeneralSync", session.user.customRoleId);
+  const companies = canChangeBusinessUnit
+    ? await prisma.company.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } })
     : [];
 
   return (
@@ -91,10 +101,17 @@ export default async function DepartmentDetailPage({
             description: department.description,
             isActive: department.isActive,
             businessUnitId: department.businessUnit?.id ?? null,
+            effectiveCompanyId: department.businessUnit?.companyId ?? department.companyId ?? null,
+            sqlGeneral: {
+              managed: department.importSource === "SQLGENERAL",
+              hasApprovedMapping: department._count.sqlGeneralMappings > 0,
+            },
           }}
+          canManageSqlGeneralMappings={canManageSqlGeneralMappings}
           canToggleActive={isAdmin(session.user.role)}
           canChangeBusinessUnit={canChangeBusinessUnit}
           businessUnits={businessUnits}
+          companies={companies}
         />
       )}
 

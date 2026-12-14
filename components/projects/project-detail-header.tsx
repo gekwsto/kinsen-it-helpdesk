@@ -30,6 +30,10 @@ interface ProjectDetailHeaderProps {
   /** "Link to Parent" — request-origin Projects with project.edit only (PUT /api/projects/[id]/parent re-checks both). */
   canLinkParent: boolean;
   currentParent: { id: string; name: string } | null;
+  /** canCreateActivityInProject — operational Project access + activity.create. Never true through a read-only visibility grant alone. */
+  canAddActivity: boolean;
+  /** The viewer's ONLY access to this Project is a read-only Project Management visibility grant. */
+  readOnlyViaGrant: boolean;
 }
 
 /**
@@ -63,6 +67,8 @@ export function ProjectDetailHeader({
   canDeleteProject,
   canLinkParent,
   currentParent,
+  canAddActivity,
+  readOnlyViaGrant,
 }: ProjectDetailHeaderProps) {
   const [parentDialogOpen, setParentDialogOpen] = useState(false);
   const [status, setStatus] = useState<ProjectStatusDisplay>(initialStatus);
@@ -76,6 +82,11 @@ export function ProjectDetailHeader({
         <div className="mb-2 flex flex-wrap items-center gap-3">
           <h1 className="text-2xl font-bold">{title}</h1>
           <ProjectStatusBadge status={status} className="px-2.5 py-1" />
+          {readOnlyViaGrant && (
+            <span data-testid="project-read-only-badge" className="text-xs font-medium px-2.5 py-1 rounded-full bg-muted text-muted-foreground" title="Read-only Project Management visibility">
+              Read-only
+            </span>
+          )}
           {isGoal && (
             <span className="text-xs font-medium px-2.5 py-1 rounded-full bg-purple-100 dark:bg-purple-900/30 text-purple-700 dark:text-purple-400">
               Goal
@@ -86,12 +97,14 @@ export function ProjectDetailHeader({
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <ExportProjectButton projectId={projectId} />
-        <Button asChild variant="outline">
-          <Link href={`/projects/${projectId}/edit`}>
-            <Pencil className="h-4 w-4 mr-2" />
-            Edit
-          </Link>
-        </Button>
+        {!readOnlyViaGrant && (
+          <Button asChild variant="outline">
+            <Link href={`/projects/${projectId}/edit`}>
+              <Pencil className="h-4 w-4 mr-2" />
+              Edit
+            </Link>
+          </Button>
+        )}
         <ProjectQuickStatus
           projectId={projectId}
           currentStatus={status.id}
@@ -101,6 +114,7 @@ export function ProjectDetailHeader({
           canEdit={canEditProject}
           onChanged={(newStatus) => setStatus(newStatus)}
         />
+        {canAddActivity && (
         <Button asChild>
           {/* Straight to the CREATE page with the Project pre-selected —
               previously linked to /activities?projectId=... (the filtered
@@ -112,6 +126,7 @@ export function ProjectDetailHeader({
             Add Activity
           </Link>
         </Button>
+        )}
         {canLinkParent && (
           <>
             <Button variant="outline" onClick={() => setParentDialogOpen(true)}>

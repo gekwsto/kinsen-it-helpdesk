@@ -150,6 +150,8 @@ export interface GanttItem {
    * present and never creates it (see buildSchedulingPatch).
    */
   expectedMilestoneStartDate?: string | null;
+  /** Visible only through a read-only Project Management visibility grant: never draggable, whatever `canEdit` says. */
+  readOnly?: boolean;
 }
 
 export interface GanttGroup {
@@ -186,6 +188,8 @@ export interface GanttGroup {
    */
   facilitiesStartLabel?: string | null;
   facilitiesEndLabel?: string | null;
+  /** See GanttItem.readOnly. */
+  readOnly?: boolean;
 }
 
 export interface GanttDependency {
@@ -954,6 +958,7 @@ export function GanttChart({ groups, canEdit = false, dependencies, priorityOpti
       extendsPastProject?: boolean;
       /** Facilities Services Quarter precision only — see GanttGroup's own doc comment. */
       facilitiesStartLabel?: string | null; facilitiesEndLabel?: string | null;
+      readOnly?: boolean;
     };
     barH: number;
     isGroup: boolean;
@@ -973,7 +978,7 @@ export function GanttChart({ groups, canEdit = false, dependencies, priorityOpti
     const top         = (ROW_H - barH) / 2;
     const personName  = item.assigneeName  ?? item.ownerName;
     const personImage = item.assigneeImage ?? item.ownerImage;
-    const isDraggable = canEdit && !!(item.startDate && item.endDate);
+    const isDraggable = canEdit && !item.readOnly && !!(item.startDate && item.endDate);
 
     const handlePointerDown = isDraggable
       ? (e: React.PointerEvent<HTMLDivElement>) =>
@@ -1123,7 +1128,7 @@ export function GanttChart({ groups, canEdit = false, dependencies, priorityOpti
     const barColorClass = hasCustomColor ? "" : (STATUS_BAR[item.status] ?? "bg-slate-400");
     const barInlineStyle = hasCustomColor ? { backgroundColor: item.statusColor } : undefined;
     const displayLabel = item.statusLabel ?? STATUS_LABEL[item.status] ?? item.status;
-    const isDraggable = canEdit && !!item.endDate;
+    const isDraggable = canEdit && !item.readOnly && !!item.endDate;
 
     const markerEl = (
       <div
@@ -1238,7 +1243,7 @@ export function GanttChart({ groups, canEdit = false, dependencies, priorityOpti
                                 pointer capture. As a call, the returned elements
                                 keep a stable identity across re-renders. */}
                             {Bar({
-                              item: { id: group.id, title: group.title, status: group.status, statusLabel: group.statusLabel, statusColor: group.statusColor, startDate: group.startDate, endDate: group.endDate, progress: group.progress, href: group.href, ownerName: group.ownerName, ownerImage: group.ownerImage, overdue: group.overdue, facilitiesStartLabel: group.facilitiesStartLabel, facilitiesEndLabel: group.facilitiesEndLabel },
+                              item: { id: group.id, title: group.title, status: group.status, statusLabel: group.statusLabel, statusColor: group.statusColor, startDate: group.startDate, endDate: group.endDate, progress: group.progress, href: group.href, ownerName: group.ownerName, ownerImage: group.ownerImage, overdue: group.overdue, facilitiesStartLabel: group.facilitiesStartLabel, facilitiesEndLabel: group.facilitiesEndLabel, readOnly: group.readOnly },
                               barH: 24,
                               isGroup: true,
                             })}

@@ -1,4 +1,6 @@
 import { formatDateOnly } from "@/lib/utils";
+import { getGrantResourcePlanningDepartmentIds } from "@/lib/services/resource-planning-service";
+import { viewableProjectReadWhere } from "@/lib/services/pm-visibility-service";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { getAccessibleDepartmentSummaries, hasEffectiveEntityPermission, hasEffectiveModulePermission } from "@/lib/services/department-scope-service";
@@ -66,7 +68,14 @@ export default async function ResourcePlanningPage({
 
   const params = await searchParams;
 
-  const accessibleDepartments = await getAccessibleDepartmentSummaries(session.user.id, session.user.role, "resourcePlanning.view");
+  const operationalDepartments = await getAccessibleDepartmentSummaries(session.user.id, session.user.role, "resourcePlanning.view");
+  // + boards reachable only through a read-only Activity visibility grant
+  // (resourcePlanning.view itself is still required — checked above).
+  const grantDepartmentIds = await getGrantResourcePlanningDepartmentIds(session.user.id, session.user.role, operationalDepartments.map((d) => d.id));
+  const grantDepartments = grantDepartmentIds.length
+    ? await prisma.department.findMany({ where: { id: { in: grantDepartmentIds }, isActive: true }, select: { id: true, name: true }, orderBy: { name: "asc" } })
+    : [];
+  const accessibleDepartments = [...operationalDepartments, ...grantDepartments].sort((a, b) => a.name.localeCompare(b.name));
 
   if (accessibleDepartments.length === 0) {
     return (
@@ -89,7 +98,7 @@ export default async function ResourcePlanningPage({
     departmentId =
       (activeWorkspace.departmentId && accessibleDepartments.some((d) => d.id === activeWorkspace.departmentId)
         ? activeWorkspace.departmentId
-        : undefined) ?? accessibleDepartments[0].id;
+        : undefined) ?? (operationalDepartments[0] ?? accessibleDepartments[0]).id;
   }
 
   const subDepartmentId = params.subDepartmentId || undefined;
@@ -161,6 +170,17 @@ export default async function ResourcePlanningPage({
   const enabledStatusOptions = activityStatusRows.filter((r) => r.isEnabled).map((r) => ({ value: r.status, label: r.label }));
 
   if (result.denied) redirect("/dashboard");
+  // Read-only grant board: never editable; Project filter offers only
+  // Projects the viewer can read that have an Activity on this board.
+  const readOnlyGrant = !!result.readOnlyGrant;
+  const effectiveCanEdit = canEdit && !readOnlyGrant;
+  let projectOptions = projects;
+  if (readOnlyGrant) {
+    const boardProjectIds = [...new Set([...result.events, ...result.unscheduled].map((e) => e.projectId).filter((id): id is string => !!id))];
+    projectOptions = boardProjectIds.length
+      ? await prisma.project.findMany({ where: { AND: [{ id: { in: boardProjectIds } }, await viewableProjectReadWhere(session.user.id, session.user.role)] }, select: { id: true, title: true }, orderBy: { title: "asc" } })
+      : [];
+  }
 
   const { resources, events, unscheduled, outOfOffice } = result;
   const resourceIds = resources.map((r) => r.id);
@@ -202,6 +222,11 @@ export default async function ResourcePlanningPage({
           <p className="text-muted-foreground mt-0.5">
             Plan department resources across projects and activities.
           </p>
+          {readOnlyGrant && (
+            <p data-testid="rp-read-only-grant" className="text-xs text-muted-foreground mt-1">
+              Read-only view: only Activities covered by your Project Management visibility grants are shown.
+            </p>
+          )}
         </div>
       </div>
 
@@ -216,7 +241,7 @@ export default async function ResourcePlanningPage({
         <ResourcePlanningFilters
           departments={accessibleDepartments}
           selectedDepartmentId={departmentId}
-          projects={projects}
+          projects={projectOptions}
           selectedProjectId={projectId}
           selectedStatus={status}
           selectedPriority={priority}
@@ -264,7 +289,7 @@ export default async function ResourcePlanningPage({
               view={view}
               // Same activity.edit check in both modes; a drag writes only the
               // selected mode's own date fields (buildSchedulingPatch).
-              canEdit={canEdit}
+              canEdit={effectiveCanEdit}
               timelineMode={timelineMode}
             />
           )}

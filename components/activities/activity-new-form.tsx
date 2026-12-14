@@ -119,6 +119,21 @@ interface ActivityNewFormProps {
    */
   canUploadAttachments?: boolean | null;
   /**
+   * Inline mode only — the user may create here ONLY a Project-linked
+   * Activity (Project access + activity.create in another scope; the
+   * approved Project-linked rule), not a standalone one (which still needs
+   * activity.create in this department). Hides "No project" and requires a
+   * Project. UX only — POST /api/activities re-checks regardless.
+   */
+  requireProject?: boolean;
+  /**
+   * Standalone mode, preselected Project only — server-computed: the user
+   * can't list Projects of the preselected Project's Department (they reach
+   * that Project through Audience/Owner access). Skip the list request and
+   * load just the preselected Project (GET /api/projects/[id] re-checks).
+   */
+  projectListUnavailable?: boolean;
+  /**
    * Inline mode only — called whenever it becomes unsafe (or safe again) to
    * silently dismiss the enclosing dialog via Escape/backdrop-click/close-
    * button: true from the moment the Activity has been created with
@@ -131,7 +146,8 @@ interface ActivityNewFormProps {
   onCancel?: () => void;
 }
 
-export function ActivityNewForm({ departmentId, mode = "standalone", preselectedProjectId, implementationOptions = [], belongsToOptions = [], defaultDepartmentId, editableDepartmentIds = [], projectCreateDepartmentIds = [], projectEditDepartmentIds = [], canUploadAttachments = null, onLockChange, onCreated, onCancel }: ActivityNewFormProps) {
+export function ActivityNewForm({ departmentId, mode = "standalone", preselectedProjectId, implementationOptions = [], belongsToOptions = [], defaultDepartmentId, editableDepartmentIds = [], projectCreateDepartmentIds = [], projectEditDepartmentIds = [], canUploadAttachments = null, requireProject = false, projectListUnavailable = false, onLockChange, onCreated, onCancel }: ActivityNewFormProps) {
+  const projectRequired = mode === "inline" && requireProject;
   // "Department Belongs to" — standalone, no Project selected. Independent of
   // "Implemented by" (neither is ever derived from the other), same as Projects.
   const [belongsToId, setBelongsToId] = useState<string>(defaultDepartmentId ?? "");
@@ -272,8 +288,8 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
       return;
     }
     let cancelled = false;
-    fetch(`/api/projects?departmentId=${projectScopeId}&limit=100`)
-      .then((r) => (r.ok ? r.json() : null))
+    const skipList = projectListUnavailable && !!preselectedProjectId && projectScopeId === departmentId;
+    (skipList ? Promise.resolve(null) : fetch(`/api/projects?departmentId=${projectScopeId}&limit=100`).then((r) => (r.ok ? r.json() : null)))
       .then((p) => {
         if (cancelled) return;
         const all: Project[] = Array.isArray(p?.projects) ? p.projects : [];
@@ -298,7 +314,7 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectScopeId, inline, preselectedProjectId]);
+  }, [projectScopeId, inline, preselectedProjectId, projectListUnavailable]);
 
   // Applies the preselected Project only once it's confirmed present in
   // `projects` — see the `projectId` state's own doc comment above for why
@@ -472,6 +488,9 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
     if (inline && !departmentId) {
       toast.error("No department resolved for this activity.");
       return;
+    }
+    if (projectRequired && !projectId) {
+      return toast.error("Select a project. You can create activities in this department only inside a Project.");
     }
     if (!effectiveDepartmentId) {
       if (!inline) setBelongsToError("Select the department this activity belongs to.");
@@ -752,14 +771,14 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
             </div>
 
             <div className="space-y-2">
-              <Label htmlFor="activity-project">Project (optional)</Label>
+              <Label htmlFor="activity-project">{projectRequired ? "Project" : "Project (optional)"}</Label>
               <div className="flex gap-1.5">
                 <Select value={projectId} onValueChange={setProjectId}>
                   <SelectTrigger id="activity-project">
-                    <SelectValue placeholder="No project (standalone)" />
+                    <SelectValue placeholder={projectRequired ? "Select a project" : "No project (standalone)"} />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="">No project</SelectItem>
+                    {!projectRequired && <SelectItem value="">No project</SelectItem>}
                     {projects.map((p) => (
                       <SelectItem key={p.id} value={p.id}>{p.title}</SelectItem>
                     ))}

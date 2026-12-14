@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
+import { buildActivityReadListWhere, canReadActivity } from "@/lib/services/pm-visibility-service";
 import { activityAccess } from "@/lib/services/workspace-authorization-service";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { hasPermission } from "@/lib/permissions";
-import { buildActivityListWhere, hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
+import { hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
 import { createDependencySchema } from "@/lib/validations";
 
 // GET /api/dependencies?activityId=xxx
@@ -24,14 +25,15 @@ export async function GET(req: NextRequest) {
     // activityAccess: this Activity's own Department/Workspaces, organization-wide
     // Activity scope, or participation. Department is the real row's, never the
     // workspace or the client.
-    const canView = await activityAccess({ userId: session.user.id, role: session.user.role, customRoleId: session.user.customRoleId }, activity, "activity.view");
+    // READ: operational access OR a read-only Project Management visibility grant.
+    const canView = await canReadActivity({ userId: session.user.id, role: session.user.role, customRoleId: session.user.customRoleId }, activity);
     if (!canView) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     where = { OR: [{ predecessorId: activityId }, { successorId: activityId }] };
   } else {
     // No activityId — this previously returned every dependency in the
     // system to any authenticated user. Scope to deps where at least one
     // endpoint is in an accessible department instead of trusting nothing.
-    const scope = await buildActivityListWhere(session.user.id, session.user.role);
+    const scope = await buildActivityReadListWhere(session.user.id, session.user.role);
     if ("denied" in scope) {
       // buildActivityListWhere only denies for an explicit (here, absent)
       // requestedDepartmentId — unreachable, but fail closed regardless.

@@ -43,6 +43,7 @@ import { prisma } from "@/lib/prisma";
 import { Role } from "@prisma/client";
 import { canViewProjectByDepartment, getProjectWorkspaceIds } from "@/lib/services/workspace-authorization-service";
 import { buildProjectAudienceWhere } from "@/lib/services/project-audience-service";
+import { hasEffectiveModulePermission } from "@/lib/services/department-scope-service";
 
 export async function hasProjectViewAccess(
   userId: string,
@@ -81,4 +82,35 @@ export async function hasProjectViewAccess(
     select: { id: true },
   });
   return !!ownerMatch;
+}
+
+export type ProjectActivityCreateDenial = "project_access" | "activity_create";
+
+/**
+ * Creating an Activity INSIDE a Project (approved relaxation, Project-linked
+ * creation only):
+ *   1. authorized access to the Project — hasProjectViewAccess above, the
+ *      same rule the Project detail page and GET /api/projects/[id] use
+ *      (department scope, Audience, request-origin Owners); and
+ *   2. activity.create held at all — an effective global grant OR a grant
+ *      through any of the user's ACTIVE memberships in ACTIVE Departments
+ *      (hasEffectiveModulePermission: the same union that shows the "New
+ *      Activity" entry point).
+ * NOT required: activity.create in the Project's own Department, membership
+ * in that Department or its Company, the matching active workspace,
+ * activity.scope.all, or project.edit. Everything is resolved server-side
+ * from the session and the Project row — never from client-sent ids or the
+ * selected workspace. Standalone Activity creation keeps its own rule
+ * (resolveDepartmentForCreate); this grants nothing beyond the creation
+ * itself (no Project edit, no Activity edit/delete, no wider visibility).
+ */
+export async function canCreateActivityInProject(
+  userId: string,
+  role: Role,
+  customRoleId: string | null | undefined,
+  project: { id: string; departmentId: string | null; projectRequestId: string | null }
+): Promise<{ ok: true } | { ok: false; denied: ProjectActivityCreateDenial }> {
+  if (!(await hasProjectViewAccess(userId, role, customRoleId, project))) return { ok: false, denied: "project_access" };
+  if (!(await hasEffectiveModulePermission(userId, role, customRoleId, "activity.create"))) return { ok: false, denied: "activity_create" };
+  return { ok: true };
 }

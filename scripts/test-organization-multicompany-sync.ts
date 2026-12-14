@@ -8,6 +8,16 @@
  * scripts/test-organization-graph-sync.ts — not duplicated here; this file
  * focuses specifically on the multi-company placement logic added on top.
  *
+ * UPDATED for commit 5b169cd ("Prevent duplicate Microsoft Companies/
+ * Departments"): sync NEVER auto-creates a Company, and an unmatched
+ * Department falls back to that Company's own "Unassigned" bucket instead
+ * of creating a named Department. The Companies and named Departments this
+ * suite places users into are therefore created up front, exactly as an
+ * admin now must (POST /api/admin/companies, Create Department) — every
+ * original placement/isolation/dedupe/repeat assertion is kept, and the
+ * approved no-auto-create behavior itself is asserted explicitly
+ * (unknown Company, unknown Department, Unassigned routing).
+ *
  * Usage: npx tsx scripts/test-organization-multicompany-sync.ts
  * Requires a reachable DATABASE_URL — skips (not fails) if unreachable.
  */
@@ -20,6 +30,7 @@ import { Role, GlobalRoleSource, AuthProvider } from "@prisma/client";
 import { runOrganizationDirectorySync, type GraphDirectoryUser } from "@/lib/services/organization-directory-sync-service";
 import { getDepartmentTree, invalidateOrganizationTreeCache } from "@/lib/services/organization-tree-service";
 import { normalizeCompanyName, normalizeDepartmentName } from "@/lib/services/organization-normalization";
+import { createDepartment } from "@/lib/services/department-service";
 
 let passed = 0;
 let failed = 0;
@@ -61,6 +72,8 @@ function restoreFetch() {
 const companyKinsen = `Kinsen ${RUN_ID}`;
 const companyKinsenAustria = `Kinsen Austria ${RUN_ID}`;
 const companySaracakis = `Saracakis ${RUN_ID}`;
+// Never created locally — exercises the approved "unknown Microsoft Company" path.
+const companyUnknown = `Unknown Entra Co ${RUN_ID}`;
 
 async function main() {
   try {
@@ -77,7 +90,28 @@ async function main() {
   const departmentIds: string[] = [];
   const customRoleIds: string[] = [];
 
+  // A global (companyId null) "Unassigned" bucket that already existed
+  // before this run is never this suite's fixture — never deleted below.
+  // Several may exist (a NULL companyId never collides in the unique index) — snapshot them all.
+  const globalUnassignedWhere = { companyId: null, businessUnitId: null, normalizedName: normalizeDepartmentName("Unassigned") };
+  const globalUnassignedBefore = new Set((await prisma.department.findMany({ where: globalUnassignedWhere, select: { id: true } })).map((d) => d.id));
+
   try {
+    // ── Fixture: admin-created Companies and named Departments (sync never auto-creates them since 5b169cd) ──
+    const mkCompany = async (name: string) => {
+      const c = await prisma.company.create({ data: { name, normalizedName: normalizeCompanyName(name) } });
+      companyIds.push(c.id);
+      return c;
+    };
+    const preKinsen = await mkCompany(companyKinsen);
+    const preAustria = await mkCompany(companyKinsenAustria);
+    const preSaracakis = await mkCompany(companySaracakis);
+    for (const [name, companyId] of [["IT", preKinsen.id], ["Sales", preKinsen.id], ["IT", preAustria.id], ["Sales", preSaracakis.id]] as const) {
+      const d = await createDepartment({ name, companyId });
+      departmentIds.push(d.id);
+    }
+    const companyCountAtStart = await prisma.company.count();
+
     // ── Fixture: a pre-existing manually-created user with a manually-elevated role ──
     const manualAdminOid = `mc-manual-admin-${RUN_ID}`;
     const manualAdminEmail = `mc-manual-admin-${RUN_ID}@kinsen.gr`;
@@ -129,6 +163,10 @@ async function main() {
       { id: moveDeptOid, userType: "Member", mail: moveDeptEmail, displayName: "Move Dept User Updated", companyName: companyKinsen, department: "Sales", jobTitle: "New Title", accountEnabled: true },
       // Existing user moves company entirely (Kinsen -> Saracakis).
       { id: moveCompanyOid, userType: "Member", mail: moveCompanyEmail, displayName: "Move Company User Updated", companyName: companySaracakis, department: "Sales", accountEnabled: true },
+      // Unknown Microsoft Company (no local Company with this name) — never auto-created.
+      { id: `mc-unknown-company-${RUN_ID}`, userType: "Member", mail: `mc-unknown-company-${RUN_ID}@kinsen.gr`, displayName: "Unknown Company User", companyName: companyUnknown, department: "IT", accountEnabled: true },
+      // Known company, Department name that doesn't exist under it — never auto-created, routed to that company's Unassigned.
+      { id: `mc-unknown-dept-${RUN_ID}`, userType: "Member", mail: `mc-unknown-dept-${RUN_ID}@kinsen.gr`, displayName: "Unknown Dept User", companyName: companyKinsen, department: "Marketing", accountEnabled: true },
       // Manually-promoted admin appears in this sync too — role must NEVER be touched.
       { id: manualAdminOid, userType: "Member", mail: manualAdminEmail, displayName: "Manually Promoted Admin Updated", companyName: companyKinsen, department: "IT", accountEnabled: true },
     ];
@@ -149,7 +187,8 @@ async function main() {
     const kinsenCompany = await prisma.company.findUnique({ where: { normalizedName: normalizeCompanyName(companyKinsen) } });
     const austriaCompany = await prisma.company.findUnique({ where: { normalizedName: normalizeCompanyName(companyKinsenAustria) } });
     const saracakisCompany = await prisma.company.findUnique({ where: { normalizedName: normalizeCompanyName(companySaracakis) } });
-    check("8. All three distinct companies were created", !!kinsenCompany && !!austriaCompany && !!saracakisCompany);
+    check("8. All three distinct companies were resolved (the admin-created rows — sync never creates them)", !!kinsenCompany && !!austriaCompany && !!saracakisCompany && kinsenCompany.id === preKinsen.id && austriaCompany.id === preAustria.id && saracakisCompany.id === preSaracakis.id);
+    check("8b. Sync created no Company row at all", (await prisma.company.count()) === companyCountAtStart);
     check("   Kinsen and Kinsen Austria are genuinely different Company rows", kinsenCompany?.id !== austriaCompany?.id);
     if (kinsenCompany) companyIds.push(kinsenCompany.id);
     if (austriaCompany) companyIds.push(austriaCompany.id);
@@ -178,12 +217,21 @@ async function main() {
     check("9. Null companyName does NOT create/attach a persisted 'Unassigned' Company", nullBothUser?.companyId === null && nullBothUser?.company === null);
     check("   Null department (with null company) resolves to a genuinely orphaned 'Unassigned' department (companyId + businessUnitId both null)", nullBothUser?.department?.name === "Unassigned" && nullBothUser?.department?.companyId === null && nullBothUser?.department?.businessUnitId === null);
     if (nullBothUser?.companyId) companyIds.push(nullBothUser.companyId);
-    if (nullBothUser?.departmentId) departmentIds.push(nullBothUser.departmentId);
+    if (nullBothUser?.departmentId && !globalUnassignedBefore.has(nullBothUser.departmentId)) departmentIds.push(nullBothUser.departmentId);
 
     const nullDeptUser = await prisma.user.findUnique({ where: { microsoftUserId: `mc-null-dept-${RUN_ID}` }, include: { company: true, department: true } });
     check("10. Null department with a KNOWN company resolves to THAT company's own Unassigned department", nullDeptUser?.companyId === kinsenCompany?.id && nullDeptUser?.department?.name === "Unassigned");
     check("    Kinsen's own Unassigned department is distinct from the global Unassigned company's Unassigned department", nullDeptUser?.departmentId !== nullBothUser?.departmentId);
     if (nullDeptUser?.departmentId) departmentIds.push(nullDeptUser.departmentId);
+
+    // ── Unknown Microsoft Company / unknown Department (approved 5b169cd behavior) ──
+    const unknownCompanyUser = await prisma.user.findUnique({ where: { microsoftUserId: `mc-unknown-company-${RUN_ID}` }, include: { department: true } });
+    check("U1. Unknown Microsoft Company: no Company row is created for it", (await prisma.company.count({ where: { normalizedName: normalizeCompanyName(companyUnknown) } })) === 0);
+    check("U1. ...the new user is created with companyId null", !!unknownCompanyUser && unknownCompanyUser.companyId === null);
+    check("U1. ...and placed in the orphaned global Unassigned bucket, never in another company's 'IT'", unknownCompanyUser?.department?.name === "Unassigned" && unknownCompanyUser?.department?.companyId === null && unknownCompanyUser?.departmentId !== kinsenIt?.id && unknownCompanyUser?.departmentId !== austriaIt?.id);
+    const unknownDeptUser = await prisma.user.findUnique({ where: { microsoftUserId: `mc-unknown-dept-${RUN_ID}` }, include: { department: true } });
+    check("U2. Unknown Department under a known company: no 'Marketing' Department is created", (await prisma.department.count({ where: { normalizedName: normalizeDepartmentName("Marketing"), companyId: { in: [preKinsen.id, preAustria.id, preSaracakis.id] } } })) === 0);
+    check("U2. ...the user is routed to THAT company's own Unassigned bucket", unknownDeptUser?.companyId === kinsenCompany?.id && unknownDeptUser?.department?.name === "Unassigned" && unknownDeptUser?.departmentId === nullDeptUser?.departmentId);
 
     // ── existing user, same email, no microsoftUserId -> LINKED ─────────
     const linkedRefetched = await prisma.user.findUnique({ where: { id: linkTarget.id } });
@@ -253,6 +301,8 @@ async function main() {
     check("    No duplicate users were created on the repeat run", (await prisma.user.count({ where: { email: { contains: RUN_ID.toString() } } })) === userCountBefore);
     const stillOneKinsenIt = await prisma.department.count({ where: { companyId: kinsenCompany?.id, normalizedName: normalizeDepartmentName("IT") } });
     check("    Still exactly one Kinsen IT department after the repeat run", stillOneKinsenIt === 1);
+    check("    Still exactly one Kinsen Unassigned bucket after the repeat run", (await prisma.department.count({ where: { companyId: kinsenCompany?.id, normalizedName: normalizeDepartmentName("Unassigned") } })) === 1);
+    check("    Still no Company for the unknown Microsoft Company after the repeat run", (await prisma.company.count({ where: { normalizedName: normalizeCompanyName(companyUnknown) } })) === 0);
 
     // ── 15. Database failure inside the run never produces fake success counters ──
     // Reuses the exact identity-conflict mechanism already regression-tested
@@ -297,6 +347,11 @@ async function main() {
       // company's own "Unassigned" department).
       const allTestDepartments = await prisma.department.findMany({ where: { companyId: { in: companyIds } }, select: { id: true } });
       const allDeptIds = Array.from(new Set([...departmentIds, ...allTestDepartments.map((d) => d.id)]));
+      // A global Unassigned bucket created by THIS run (companyId null, so
+      // not reachable via companyIds) — never one that pre-existed.
+      const globalUnassignedNow = await prisma.department.findMany({ where: globalUnassignedWhere, select: { id: true } });
+      for (const d of globalUnassignedNow) if (!globalUnassignedBefore.has(d.id) && !allDeptIds.includes(d.id)) allDeptIds.push(d.id);
+      await prisma.ticketCategory.deleteMany({ where: { departmentId: { in: allDeptIds } } });
       await prisma.ticketPriority.deleteMany({ where: { departmentId: { in: allDeptIds } } });
       await prisma.ticketStatus.deleteMany({ where: { departmentId: { in: allDeptIds } } });
       await prisma.department.deleteMany({ where: { id: { in: allDeptIds } } });

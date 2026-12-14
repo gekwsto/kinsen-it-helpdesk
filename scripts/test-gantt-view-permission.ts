@@ -70,7 +70,9 @@ async function main() {
   const projectGanttPath = path.join(process.cwd(), "app/(main)/projects/gantt/page.tsx");
   const projectGanttSrc = await fs.readFile(projectGanttPath, "utf8");
   check("A1. Project Gantt page checks hasEffectiveModulePermission(...,'gantt.view')", /hasEffectiveModulePermission\([^)]*"gantt\.view"/.test(projectGanttSrc));
-  check("A2. Project Gantt page checks hasEffectiveModulePermission(...,'project.view')", /hasEffectiveModulePermission\([^)]*"project\.view"/.test(projectGanttSrc));
+  // Project entity-view half = the nav flag union (effective project.view OR a
+  // read-only Project Management visibility grant) — same shape as A5 below.
+  check("A2. Project Gantt page checks canViewProjects (from getNavVisibilityFlags)", /getNavVisibilityFlags\([^)]*\)\.then\(\(f\) => f\.canViewProjects\)/.test(projectGanttSrc));
   check("A3. Project Gantt page redirects unless BOTH are true (AND, not OR)", /if\s*\(\s*!canViewGantt\s*\|\|\s*!canViewProjects\s*\)/.test(projectGanttSrc));
 
   const activityGanttPath = path.join(process.cwd(), "app/(main)/activities/gantt/page.tsx");

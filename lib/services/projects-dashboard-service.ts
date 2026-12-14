@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { Role, ProjectStatus, ActivityStatus } from "@prisma/client";
-import { buildProjectListWhere, buildActivityListWhere } from "@/lib/services/department-scope-service";
+import { buildActivityReadListWhere, buildProjectReadListWhere } from "@/lib/services/pm-visibility-service";
 import {
   getProjectTerminalConfigsForDepartments,
   getActivityTerminalConfigsForDepartments,
@@ -79,8 +79,11 @@ export async function getProjectsDashboardData(
   effectiveDepartmentId: string | undefined
 ): Promise<ProjectsDashboardData | { denied: true }> {
   const [projectScope, activityScope] = await Promise.all([
-    buildProjectListWhere(userId, role, effectiveDepartmentId),
-    buildActivityListWhere(userId, role, effectiveDepartmentId),
+    // READ scopes: operational ∪ read-only visibility grants (pm-visibility-service).
+    // Grants are never narrowed by the header's workspace (it can't select a
+    // grant-only Department): operational half = header scope, grant half = union.
+    buildProjectReadListWhere(userId, role, effectiveDepartmentId, { grantDepartmentFilter: undefined }),
+    buildActivityReadListWhere(userId, role, effectiveDepartmentId, { grantDepartmentFilter: undefined }),
   ]);
   if ("denied" in projectScope) return { denied: true };
 

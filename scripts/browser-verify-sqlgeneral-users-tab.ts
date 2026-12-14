@@ -13,6 +13,8 @@
  *  5. Existing Departments / Org. Chart tabs still work; mobile layout fits.
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-sqlgeneral-users-tab.ts
+ * Against `next start`: start the server with SQLGENERAL_SYNC_ENABLED=true and a
+ * test-only CRON_SECRET, and pass the same CRON_SECRET to this script.
  */
 import { chromium, type Page } from "playwright";
 import bcrypt from "bcryptjs";
@@ -108,7 +110,9 @@ async function main() {
     check("2a. one primary 'Synchronize Users' action", (await page.getByRole("button", { name: "Synchronize Users" }).count()) === 1);
     await page.getByRole("button", { name: "Synchronize Users" }).click();
     // Scoped to the panel: Next.js' own route announcer also has role="alert".
-    const panelAlert = page.getByTestId("sqlgeneral-users-panel").getByRole("alert");
+    // ...and excludes the SQLGeneral Department Mappings section's own
+    // notices (data-testid "mapping-*"), which share the panel.
+    const panelAlert = page.getByTestId("sqlgeneral-users-panel").locator('[role="alert"]:not([data-testid^="mapping-"])');
     await panelAlert.waitFor({ timeout: 90000 }).catch(() => undefined);
     const alertText = (await panelAlert.textContent().catch(() => "")) ?? "";
     check("2b. unavailable SQLGeneral (placeholder credentials here) reported clearly", /SQLGeneral could not be read|Microsoft Entra could not be read/.test(alertText), alertText);
@@ -163,7 +167,11 @@ async function main() {
     const second = await page.evaluate(async () => { const r = await fetch("/api/admin/sqlgeneral-user-sync/synchronize/apply", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ confirm: true }) }); return { status: r.status, body: await r.json() }; });
     check("6d. a second Apply while it runs -> 409 with the running runId", second.status === 409 && second.body.runId === applyBody.runId, second);
     // The existing worker route (cron / sidecar) picks it up.
-    const tick = await page.evaluate(async () => (await fetch("/api/internal/sqlgeneral-user-sync/process")).json());
+    // Under `next start` (NODE_ENV=production) the worker route requires the
+    // CRON_SECRET bearer token, exactly as in production; pass it when the
+    // test server was started with one (under `next dev` none is needed).
+    const workerAuth = process.env.CRON_SECRET ? `Bearer ${process.env.CRON_SECRET}` : null;
+    const tick = await page.evaluate(async (auth) => (await fetch("/api/internal/sqlgeneral-user-sync/process", auth ? { headers: { Authorization: auth } } : undefined)).json(), workerAuth);
     check("6e. existing worker route drives the job (planning fails here: SQLGeneral not configured locally)", tick?.job?.outcome === "failed", tick?.job);
     await page.getByRole("dialog").getByRole("button", { name: "Refresh status" }).click();
     await page.waitForTimeout(800);

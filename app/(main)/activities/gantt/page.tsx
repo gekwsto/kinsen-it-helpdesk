@@ -1,4 +1,5 @@
 import { auth } from "@/lib/auth";
+import { activityGrantWhere, getEffectivePmVisibility, hasAnyActivityVisibility, operationalActivityIds, restrictedProjectActivityIds, RESTRICTED_PROJECT_TITLE } from "@/lib/services/pm-visibility-service";
 import { prisma } from "@/lib/prisma";
 import { buildImplementationScopeWhere, getNavVisibilityFlags, hasEffectiveModulePermission } from "@/lib/services/department-scope-service";
 import { getModuleWorkspace } from "@/lib/services/workspace-service";
@@ -62,7 +63,9 @@ export default async function ActivityGanttPage({
   const effectiveDepartmentId =
     params.departmentId ?? (activeWorkspace.isAllSelected ? undefined : activeWorkspace.departmentId);
 
-  if (!effectiveDepartmentId && !activeWorkspace.isAllSelected) {
+  const pmVisibility = await getEffectivePmVisibility(session.user.id, session.user.role);
+  const hasActivityGrants = hasAnyActivityVisibility(pmVisibility);
+  if (!effectiveDepartmentId && !activeWorkspace.isAllSelected && !(hasActivityGrants && activeWorkspace.departments.length === 0)) {
     return activeWorkspace.departments.length === 0 ? (
       <NoWorkspaceState />
     ) : (
@@ -75,7 +78,17 @@ export default async function ActivityGanttPage({
   // below rather than leaking that department's activities.
   // Multi-Workspace: the Activity Gantt is implementation-based — Activities
   // whose OWN implementation Workspaces intersect the scope.
-  const scope = await buildImplementationScopeWhere(session.user.id, session.user.role, "activity.view", effectiveDepartmentId);
+  // ∪ read-only Activity visibility grants (narrowed only by an explicit
+  // ?departmentId=, never by the header's workspace).
+  const operationalScope = !effectiveDepartmentId && !activeWorkspace.isAllSelected
+    ? ({ denied: "no_workspace" } as const)
+    : await buildImplementationScopeWhere(session.user.id, session.user.role, "activity.view", effectiveDepartmentId);
+  const grantScope = activityGrantWhere(pmVisibility, params.departmentId);
+  const scope: Record<string, unknown> | { denied: string } =
+    !grantScope ? operationalScope
+    : "denied" in operationalScope ? grantScope
+    : Object.keys(operationalScope).length === 0 ? operationalScope
+    : { OR: [operationalScope, grantScope] };
   if ("denied" in scope) {
     return (
       <div className="flex flex-col items-center justify-center min-h-[60vh] text-center gap-4">
@@ -160,6 +173,23 @@ export default async function ActivityGanttPage({
   // same rule as app/(main)/projects/gantt/page.tsx's own identical check.
   const facilitiesServicesDepartmentId = await getFacilitiesServicesDepartmentId();
 
+  // Grant-only rows: never draggable; a parent Project the viewer cannot
+  // read is grouped under a neutral "Restricted project" row.
+  const operationalIds = hasActivityGrants ? await operationalActivityIds(session.user.id, session.user.role, activities.map((a) => a.id)) : null;
+  const restrictedIds = await restrictedProjectActivityIds(session.user.id, session.user.role, activities);
+  const restrictedGroup: GanttGroup = {
+    id: "restricted-project",
+    title: RESTRICTED_PROJECT_TITLE,
+    href: "/activities",
+    status: "IN_PROGRESS",
+    startDate: null,
+    endDate: null,
+    progress: 0,
+    type: "standalone",
+    readOnly: true,
+    children: [],
+  };
+
   for (const a of activities) {
     // Actual: milestone = dueDate point, activity = startDate→dueDate
     // (unchanged). Expected: the same shapes on expectedFinishDate /
@@ -184,9 +214,12 @@ export default async function ActivityGanttPage({
       type: (a.isMilestone ? "milestone" : "activity") as "milestone" | "activity",
       // Record version — lets the chart tell a stale refresh from a newer committed drag.
       updatedAt: a.updatedAt.toISOString(),
+      readOnly: operationalIds ? !operationalIds.has(a.id) : false,
     };
 
-    if (!a.project) {
+    if (a.project && restrictedIds.has(a.id)) {
+      restrictedGroup.children.push(child);
+    } else if (!a.project) {
       standaloneGroup.children.push(child);
     } else {
       if (!projectMap.has(a.project.id)) {
@@ -220,6 +253,7 @@ export default async function ActivityGanttPage({
   const groups: GanttGroup[] = [
     ...projectMap.values(),
     ...(standaloneGroup.children.length > 0 ? [standaloneGroup] : []),
+    ...(restrictedGroup.children.length > 0 ? [restrictedGroup] : []),
   ];
 
   const activityIds = activities.map((a) => a.id);

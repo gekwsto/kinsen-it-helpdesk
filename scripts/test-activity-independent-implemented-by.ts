@@ -13,8 +13,9 @@
  *     inactive associations preserved, new inactive ones refused;
  *     sub-department ownership still validated.
  *  3. Create Project-linked: Departments absent from the parent Project are
- *     allowed; the parent Project is never modified; activity.create in the
- *     Project's Department required (a Workspace-only member is refused).
+ *     allowed; the parent Project is never modified;
+ *     Project-linked rule (owner-approved): Project access + activity.create
+ *     in any authorized scope; no Project access → refused.
  *  4. Edit Project-linked: add/remove Departments absent from the Project;
  *     Project unchanged; unauthorized refused; moving into a Project of
  *     another Department needs activity.create there.
@@ -191,7 +192,10 @@ async function main() {
     check("3d. ...the parent Project is unchanged (not extended with X)", (await projectWs(projectId)) === projBefore, await projectWs(projectId));
     as(pmX);
     const p1x = await created(await activitiesPOST(req({ ...T, title: `AIB P1x ${RUN_ID}`, projectId, implementationWorkspaces: ws(X.id) })));
-    check("3e. activity.create only in the implementing X (not in the Project's B) → 403 forbidden_department", p1x.status === 403 && p1x.body.code === "forbidden_department", `${p1x.status} ${JSON.stringify(p1x.body)}`);
+    // Owner-approved relaxation: activity.create@B is no longer required, but
+    // Project access still is. pmX has no access to this Project (Belongs to B,
+    // not implemented by X, no audience) → denied for lack of Project access.
+    check("3e. activity.create only in X and NO access to the Project (B) → 403 forbidden_project", p1x.status === 403 && p1x.body.code === "forbidden_project", `${p1x.status} ${JSON.stringify(p1x.body)}`);
     as(viewerB);
     const p1v = await created(await activitiesPOST(req({ ...T, title: `AIB P1v ${RUN_ID}`, projectId, implementationWorkspaces: ws(B.id) })));
     check("3f. viewer in B → 403", p1v.status === 403, String(p1v.status));

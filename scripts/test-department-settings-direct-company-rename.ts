@@ -92,10 +92,14 @@ function computeFormState(params: { departmentBusinessUnitId: string | null; can
   const initialBusinessUnitId = params.departmentBusinessUnitId ?? "";
   const businessUnitId = params.selectedBusinessUnitId;
   const businessUnitChanged = businessUnitId !== initialBusinessUnitId;
-  const clearingExistingBusinessUnit = params.canChangeBusinessUnit && initialBusinessUnitId !== "" && businessUnitId === "";
-  const saveDisabledByBusinessUnit = clearingExistingBusinessUnit;
+  // OWNER REQUIREMENT CHANGE (Company reassignment round, 2026-12-14):
+  // Business Unit is now OPTIONAL — clearing it places the department
+  // directly under its Company, so it no longer blocks Save; the cleared
+  // value is sent as null (never "").
+  const saveDisabledByBusinessUnit = false;
   const includeBusinessUnitIdInPatch = params.canChangeBusinessUnit && businessUnitChanged;
-  return { businessUnitChanged, clearingExistingBusinessUnit, saveDisabledByBusinessUnit, includeBusinessUnitIdInPatch };
+  const patchBusinessUnitId = includeBusinessUnitIdInPatch ? businessUnitId || null : undefined;
+  return { businessUnitChanged, saveDisabledByBusinessUnit, includeBusinessUnitIdInPatch, patchBusinessUnitId };
 }
 
 async function main() {
@@ -107,8 +111,10 @@ async function main() {
   check("A2. businessUnitChanged is derived from the normalized value, not the raw department.businessUnitId", /const businessUnitChanged = businessUnitId !== initialBusinessUnitId/.test(formSrc));
   check("A3. The PATCH body only includes businessUnitId when businessUnitChanged is true", /if \(canChangeBusinessUnit && businessUnitChanged\)/.test(formSrc));
   check("A4. The Save-disable rule no longer uses the old blanket '!businessUnitId' condition", !/canChangeBusinessUnit && !businessUnitId\)/.test(formSrc));
-  check("A5. There is a dedicated 'clearing an existing Business Unit' condition, distinct from 'no Business Unit selected at all'", /const clearingExistingBusinessUnit = canChangeBusinessUnit && initialBusinessUnitId !== "" && businessUnitId === ""/.test(formSrc));
-  check("A6. The Save button's disabled prop uses clearingExistingBusinessUnit, not the old blanket rule", /disabled=\{saving \|\| !name\.trim\(\) \|\| !slug\.trim\(\) \|\| clearingExistingBusinessUnit\}/.test(formSrc));
+  // A5/A6 updated for the owner-approved "Business Unit optional" requirement (2026-12-14).
+  check("A5. Business Unit is optional: no 'clearing an existing Business Unit blocks Save' rule remains", !/clearingExistingBusinessUnit/.test(formSrc));
+  check("A6. The Save button is disabled only while saving or with an empty name/slug", /disabled=\{saving \|\| !name\.trim\(\) \|\| !slug\.trim\(\)\}/.test(formSrc));
+  check("A6b. A cleared Business Unit is sent as null, never \"\"", /body\.businessUnitId = businessUnitId \|\| null/.test(formSrc));
   check("A7. No raw comparison against department.businessUnitId (the un-normalized value) survives anywhere in the derived-state logic", !/businessUnitId !== department\.businessUnitId/.test(formSrc));
 
   // ══════════════════════ SECTION B — pure logic (no DB): every Save-disable/payload scenario from the task ══════════════════════
@@ -120,10 +126,12 @@ async function main() {
   check("B1. Direct-Company department, untouched -> Save is NOT disabled by the Business Unit rule", s1.saveDisabledByBusinessUnit === false);
   check("B1. Direct-Company department, untouched -> businessUnitId is NOT included in the PATCH body", s1.includeBusinessUnitIdInPatch === false);
 
-  // 2. Actual attempt to clear an existing Business Unit (some-id -> "") — SAVE NOT ALLOWED.
+  // 2. Clearing an existing Business Unit (some-id -> "") — now ALLOWED
+  //    (owner requirement change: Business Unit optional); sent as null.
   const s2 = computeFormState({ departmentBusinessUnitId: "bu-real-id", canChangeBusinessUnit: true, selectedBusinessUnitId: "" });
   check("B2. Existing Business Unit cleared to empty -> businessUnitChanged is true", s2.businessUnitChanged === true);
-  check("B2. Existing Business Unit cleared to empty -> Save IS disabled", s2.saveDisabledByBusinessUnit === true);
+  check("B2. Existing Business Unit cleared to empty -> Save is NOT disabled (Business Unit optional)", s2.saveDisabledByBusinessUnit === false);
+  check("B2. Existing Business Unit cleared to empty -> PATCH sends businessUnitId: null", s2.patchBusinessUnitId === null);
 
   // 3. Actual selection of another Business Unit — existing move flow, Save allowed, businessUnitId included.
   const s3 = computeFormState({ departmentBusinessUnitId: "bu-old-id", canChangeBusinessUnit: true, selectedBusinessUnitId: "bu-new-id" });

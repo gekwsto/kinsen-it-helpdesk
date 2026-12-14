@@ -157,6 +157,8 @@ interface CreateTicketFormProps {
   projectCreateDepartmentIds: string[];
   /** Same, for activity.create. */
   activityCreateDepartmentIds: string[];
+  /** Project access + activity.create in any authorized scope (Project-linked creation rule) — opens the inline dialog in Project-required mode where activity.create isn't held for the selected department. */
+  canCreateProjectActivityAnywhere?: boolean;
   /**
    * Departments (a subset of projectCreateDepartmentIds) where the user ALSO
    * holds effective project.edit (global grant OR that department's own
@@ -182,6 +184,7 @@ export function CreateTicketForm({
   linkPermissionDepartmentIds,
   projectCreateDepartmentIds,
   activityCreateDepartmentIds,
+  canCreateProjectActivityAnywhere = false,
   projectEditDepartmentIds,
   activityEditDepartmentIds,
 }: CreateTicketFormProps) {
@@ -349,7 +352,8 @@ export function CreateTicketForm({
   }, [selectedDepartmentId, canLinkProjectActivityHere]);
 
   const canCreateProjectHere = canLinkProjectActivityHere && !!selectedDepartmentId && projectCreateDepartmentIds.includes(selectedDepartmentId);
-  const canCreateActivityHere = canLinkProjectActivityHere && !!selectedDepartmentId && activityCreateDepartmentIds.includes(selectedDepartmentId);
+  const canCreateStandaloneActivityHere = canLinkProjectActivityHere && !!selectedDepartmentId && activityCreateDepartmentIds.includes(selectedDepartmentId);
+  const canCreateActivityHere = canCreateStandaloneActivityHere || (canLinkProjectActivityHere && !!selectedDepartmentId && canCreateProjectActivityAnywhere);
   // Purely a membership check against the server-computed set above — never
   // a fresh permission decision made here.
   const canEditProjectHere: boolean | null = selectedDepartmentId ? projectEditDepartmentIds.includes(selectedDepartmentId) : null;
@@ -829,7 +833,7 @@ export function CreateTicketForm({
                         size="sm"
                         className="shrink-0 gap-1"
                         disabled={!canCreateActivityHere}
-                        title={!selectedDepartmentId ? "Select a department first" : !canCreateActivityHere ? "You don't have permission to create an activity in this department" : undefined}
+                        title={!selectedDepartmentId ? "Select a department first" : !canCreateActivityHere ? "You don't have permission to create activities" : undefined}
                         onClick={() => setActivityDialogOpen(true)}
                       >
                         <Plus className="h-3.5 w-3.5" />
@@ -858,6 +862,7 @@ export function CreateTicketForm({
                 departmentId={selectedDepartmentId}
                 preselectedProjectId={selectedProjectId || null}
                 canUploadAttachments={!!canEditActivityHere}
+                requireProject={!canCreateStandaloneActivityHere}
                 onCreated={handleActivityCreated}
               />
             </>

@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { lockTaskSubTypeCostShared } from "@/lib/services/task-sub-type-cost-service";
 import { loadWorkingCalendar } from "@/lib/services/working-calendar-service";
-import { areActiveRelatedUsers, canCreateActivityInDepartment, isAssignableInAnyWorkspace } from "@/lib/services/workspace-authorization-service";
+import { areActiveRelatedUsers, isAssignableInAnyWorkspace } from "@/lib/services/workspace-authorization-service";
+import { canCreateActivityInProject } from "@/lib/services/project-access-service";
 import { initializeActivityWorkspaces, auditActorFor, WorkspaceRuleError } from "@/lib/services/workspace-assignment-service";
 import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/permissions";
@@ -81,14 +82,15 @@ export async function POST(req: NextRequest) {
     // Multi-Workspace: "Implemented by" is explicit and REQUIRED — any ACTIVE
     // Department of any Company, independent of a parent Project's own
     // Workspaces (inactive / unknown ones are rejected by
-    // initializeActivityWorkspaces). Authorization is activity.create in the
-    // Department the Activity BELONGS TO (checked below, once resolved);
-    // nothing is required in the implementing Departments.
+    // initializeActivityWorkspaces). Authorization (below): a standalone
+    // Activity needs activity.create in the Department it BELONGS TO; a
+    // Project Activity needs access to the Project + activity.create held at
+    // all (canCreateActivityInProject). Nothing is required in the
+    // implementing Departments.
     if (!data.implementationWorkspaces?.length) {
       return NextResponse.json({ error: "Select at least one implementing department.", code: "workspace_required", field: "implementationWorkspaces" }, { status: 400 });
     }
     const workspaceIds = data.implementationWorkspaces.map((w) => w.departmentId);
-    const actorRef = { userId: session.user.id, role: session.user.role, customRoleId: session.user.customRoleId };
 
     // An activity under a project must live in that project's department —
     // inherit it if the caller didn't specify one, reject a mismatch if
@@ -108,6 +110,17 @@ export async function POST(req: NextRequest) {
       });
       if (!project) {
         return NextResponse.json({ error: "Project not found" }, { status: 404 });
+      }
+      // Project-linked creation (approved relaxation): access to THIS Project
+      // + activity.create held globally or through any active membership —
+      // NOT required in the Project's own Department, nor membership in its
+      // Department/Company, nor the matching active workspace. Resolved from
+      // the session and the Project row only (canCreateActivityInProject).
+      const projectCreate = await canCreateActivityInProject(session.user.id, session.user.role, session.user.customRoleId, { id: data.projectId, departmentId: project.departmentId, projectRequestId: project.projectRequestId });
+      if (!projectCreate.ok) {
+        return projectCreate.denied === "project_access"
+          ? NextResponse.json({ error: "You don't have access to this project.", code: "forbidden_project", field: "projectId" }, { status: 403 })
+          : NextResponse.json({ error: "You don't have permission to create activities.", code: "forbidden_activity_create" }, { status: 403 });
       }
       // A Project with no "Department Belongs to" (historical import only)
       // gets no Activities until one is assigned — an Activity must never
@@ -158,9 +171,9 @@ export async function POST(req: NextRequest) {
       effectiveRequestedDepartmentId = activeWorkspace.departmentId ?? undefined;
     }
 
-    // Business Department: inherited for Project Activities (authorization is
-    // per implementation Workspace, above); a standalone Activity keeps the
-    // existing rule (activity.create in its own business Department).
+    // Business Department: inherited for Project Activities (authorized above
+    // by canCreateActivityInProject); a standalone Activity keeps the existing
+    // rule (activity.create in its own business Department).
     const deptResolution = inheritedBusinessDepartmentId
       ? { departmentId: inheritedBusinessDepartmentId }
       : await resolveDepartmentForCreate(session.user.id, session.user.role, effectiveRequestedDepartmentId, "activity.create");
@@ -178,12 +191,6 @@ export async function POST(req: NextRequest) {
         { error: departmentDenialMessage(deptResolution.denied) },
         { status: departmentDenialStatus(deptResolution.denied) }
       );
-    }
-    // A Project Activity belongs to its Project's Department: the creator
-    // needs activity.create there (a standalone Activity's Department was
-    // already authorized by resolveDepartmentForCreate above).
-    if (inheritedBusinessDepartmentId && !(await canCreateActivityInDepartment(actorRef, inheritedBusinessDepartmentId))) {
-      return NextResponse.json({ error: "You can't create activities in the department this project belongs to.", code: "forbidden_department", field: "projectId" }, { status: 403 });
     }
 
     const {

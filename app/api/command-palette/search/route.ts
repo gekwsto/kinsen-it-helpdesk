@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/permissions";
-import { buildTicketListWhere, buildProjectListWhere } from "@/lib/services/department-scope-service";
+import { buildTicketListWhere } from "@/lib/services/department-scope-service";
+import { buildProjectReadListWhere } from "@/lib/services/pm-visibility-service";
 
 const RESULT_LIMIT = 5;
 
@@ -31,7 +32,8 @@ export async function GET(req: NextRequest) {
 
     const [ticketScope, projectScope] = await Promise.all([
       buildTicketListWhere(session.user.id, session.user.role),
-      buildProjectListWhere(session.user.id, session.user.role),
+      // READ scope: operational ∪ read-only Project visibility grants.
+      buildProjectReadListWhere(session.user.id, session.user.role),
     ]);
 
     const numSearch = parseInt(q, 10);

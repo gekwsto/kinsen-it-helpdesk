@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/permissions";
 import { hasEffectiveProjectPermission } from "@/lib/services/department-scope-service";
-import { hasProjectViewAccess } from "@/lib/services/project-access-service";
+import { hasProjectReadAccess } from "@/lib/services/pm-visibility-service";
 import path from "path";
 import fs from "fs/promises";
 import { MAX_ATTACHMENT_SIZE_BYTES, validateAttachmentUpload, generateStoredFilename, entityAttachmentDir } from "@/lib/attachment-policy";
@@ -36,7 +36,8 @@ export async function GET(
 
     // Department-scoped, OR (request-origin only) an explicitly-selected
     // Owner/Audience user — see hasProjectViewAccess's own doc comment.
-    const canView = await hasProjectViewAccess(session.user.id, session.user.role, session.user.customRoleId, project);
+    // READ: operational access OR a read-only Project Management visibility grant.
+    const canView = await hasProjectReadAccess(session.user.id, session.user.role, session.user.customRoleId, project);
     if (!canView) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
     const attachments = await prisma.projectAttachment.findMany({
