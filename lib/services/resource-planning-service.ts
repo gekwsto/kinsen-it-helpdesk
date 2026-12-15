@@ -11,7 +11,7 @@ import { prisma } from "@/lib/prisma";
 import { Role, ActivityStatus, ActivityPriority, type Prisma } from "@prisma/client";
 import { resolveParticipants } from "@/lib/services/participation-service";
 import { buildResourcePlanningWhere, hasEffectiveModulePermission } from "@/lib/services/department-scope-service";
-import { activityGrantWhere, activityVisibilityDepartmentIds, getEffectivePmVisibility, restrictedProjectActivityIds, RESTRICTED_PROJECT_TITLE } from "@/lib/services/pm-visibility-service";
+import { activityExtraReadWhere, activityVisibilityDepartmentIds, getEffectivePmVisibility, restrictedProjectActivityIds, RESTRICTED_PROJECT_TITLE } from "@/lib/services/pm-visibility-service";
 import {
   getAssignableUsersForActivity,
   getAssignableUsersForProject,
@@ -455,7 +455,9 @@ async function getGrantResourcePlanningData(
   if (!(await hasEffectiveModulePermission(viewer.userId, viewer.role, viewer.customRoleId ?? null, "resourcePlanning.view"))) return { denied: true };
   const v = await getEffectivePmVisibility(viewer.userId, viewer.role);
   if (!activityVisibilityDepartmentIds(v).includes(filters.departmentId)) return { denied: true };
-  const visibilityWhere = activityGrantWhere(v);
+  // Grant ∪ Creator read relationships (the Department itself is still only
+  // reachable here through a grant; the board's Department filter applies).
+  const visibilityWhere = await activityExtraReadWhere(viewer.userId, viewer.role);
   if (!visibilityWhere) return { denied: true };
 
   const scope = {

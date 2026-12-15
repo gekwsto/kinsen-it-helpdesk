@@ -41,6 +41,7 @@
  *   npx tsx scripts/test-backfill-department-ticket-statuses.ts --cleanup (always last)
  */
 import { prisma } from "@/lib/prisma";
+import { assertDisposableDatabase } from "./test-support-disposable-db";
 import { STARTER_STATUSES } from "@/lib/services/config-starter-data";
 import { AuthProvider, Role } from "@prisma/client";
 import { readFileSync } from "node:fs";
@@ -174,6 +175,9 @@ async function cleanup() {
 }
 
 async function main() {
+  // DESTRUCTIVE to authorization/configuration records — isolated disposable
+  // database only (scripts/run-in-disposable-db.ts). Never the shared DB.
+  await assertDisposableDatabase(prisma);
   const mode = process.argv[2];
   try {
     if (mode === "--setup") {

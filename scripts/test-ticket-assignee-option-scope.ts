@@ -71,6 +71,10 @@ async function main() {
     return;
   }
 
+  // No real outbound notification delivery from the creation check below.
+  const realNextServer = await import("next/server");
+  mock.module("next/server", { namedExports: { ...realNextServer, after: (_cb: () => unknown) => {} } });
+  mock.module("@/lib/web-push", { namedExports: { sendPushNotificationsToUser: async () => ({ subscriptionCount: 0, sentCount: 0 }) } });
   const { default: AllTicketsPage } = await import("@/app/(main)/tickets/page");
   const { default: ClosedTicketsPage } = await import("@/app/(main)/tickets/closed/page");
   const { default: CreatedByMePage } = await import("@/app/(main)/tickets/created-by-me/page");
@@ -78,6 +82,10 @@ async function main() {
   const { TicketTable } = await import("@/components/tickets/ticket-table");
   const { TicketFilters } = await import("@/components/tickets/ticket-filters");
   const { getVisibleTicketAssignees } = await import("@/lib/services/ticket-filter-options-service");
+  const { default: NewTicketPage } = await import("@/app/(main)/tickets/new/page");
+  const { CreateTicketForm } = await import("@/components/tickets/ticket-form");
+  const { POST: createTicketPOST } = await import("@/app/api/tickets/route");
+  const { NextRequest } = await import("next/server");
 
   const deptIds: string[] = [];
   const userIds: string[] = [];
@@ -155,6 +163,21 @@ async function main() {
       data: { userId: deptAOnlyViewer.id, departmentId: deptA.id, role: DepartmentRole.REQUESTER, customRoleId: deptAFullRole.id, source: MembershipSource.MANUAL, isPrimary: true, isActive: true },
     });
     membershipIds.push(deptAMembership.id);
+    // creator: one active membership (deptA) holding ticket.create — the
+    // workspace resolves to deptA without a cookie; Dept B is a valid destination.
+    const creatorRole = await prisma.customRole.create({ data: { key: `AOS_CREATOR_${RUN_ID}`, name: `Creator ${RUN_ID}`, isBuiltIn: false, scope: RoleScope.DEPARTMENT, isActive: true } });
+    customRoleIds.push(creatorRole.id);
+    customRoleKeys.push(creatorRole.key);
+    for (const key of ["ticket.create", "ticket.view"]) {
+      const perm = await prisma.permission.findUniqueOrThrow({ where: { key } });
+      await prisma.rolePermission.create({ data: { roleKey: creatorRole.key, permissionId: perm.id } });
+    }
+    const creator = await prisma.user.create({ data: { email: `assignee-scope-creator-${RUN_ID}@kinsen.gr`, name: "Scope Creator", role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true } });
+    userIds.push(creator.id);
+    const creatorMembership = await membershipFixture.create({
+      data: { userId: creator.id, departmentId: deptA.id, role: DepartmentRole.REQUESTER, customRoleId: creatorRole.id, source: MembershipSource.MANUAL, isPrimary: true, isActive: true },
+    });
+    membershipIds.push(creatorMembership.id);
 
     const mk = async (requesterId: string, dept: { id: string }, status: { id: string }, assignedAgentId: string | null, title: string) => {
       const t = await prisma.ticket.create({ data: { title, description: "d", source: "WEB", requesterId, departmentId: dept.id, statusId: status.id, assignedAgentId } });
@@ -248,13 +271,35 @@ async function main() {
     check("getScopedTicketAgents is no longer DECLARED anywhere (dead code removed, not left as an unused duplicate — the doc comment's historical mention of the old name doesn't count)", !/export async function getScopedTicketAgents/.test(await fs.readFile("lib/services/ticket-filter-options-service.ts", "utf8")));
     const assignRouteSrc = await fs.readFile("app/api/tickets/[id]/assign/route.ts", "utf8");
     check("PATCH .../assign still uses userHasAssignablePermissionForEntity — the real eligibility check, untouched", /userHasAssignablePermissionForEntity\(assignedAgentId, "ticket", ticket\.departmentId\)/.test(assignRouteSrc));
-    const newTicketSrc = await fs.readFile("app/(main)/tickets/new/page.tsx", "utf8");
-    check("The ticket CREATION form's own assignee query is untouched (its own independent inline query, not getVisibleTicketAssignees)", /role: \{ in: \[Role\.IT_AGENT, Role\.ADMIN\] \}, isActive: true/.test(newTicketSrc) && !/getVisibleTicketAssignees/.test(newTicketSrc));
+    // Behavioural (replaces an obsolete source-pattern check): the current
+    // Ticket creation flow offers NO assignee picker at all (removed by the
+    // owner in 1c2488e) — a new Ticket is always created unassigned and
+    // assignment stays the separately-authorized PATCH .../assign step.
+    // 1) The real New Ticket page passes no assignee option list to the form.
+    currentSession = { user: { id: creator.id, role: Role.USER, customRoleId: null } };
+    const newTicketEl = await NewTicketPage();
+    const [formEl] = findElementsByType(newTicketEl, CreateTicketForm);
+    const formProps = (formEl?.props ?? {}) as Record<string, unknown>;
+    check("Ticket CREATION page renders the real CreateTicketForm for a creator", !!formEl, `rendered=${String((newTicketEl as any)?.type?.name ?? (newTicketEl as any)?.type)}`);
+    const assigneeLikeProps = Object.keys(formProps).filter((k) => /agent|assignee|assign/i.test(k));
+    check("...and passes it NO assignee/agent option list (no global IT_AGENT/ADMIN list, no getVisibleTicketAssignees list)", !!formEl && assigneeLikeProps.length === 0, `props=${assigneeLikeProps.join(",")}`);
+    check("...its destination list is the creator's allowed destinations (Dept B), never an assignee scope", Array.isArray(formProps.departments) && (formProps.departments as any[]).some((d) => d.id === deptB.id));
+    // 2) A forged assignee on creation is never honoured — the Ticket is created unassigned.
+    const createRes = await createTicketPOST(
+      new NextRequest("http://localhost/api/tickets", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ title: `Forged assignee ${RUN_ID}`, description: "forged assignee on create", departmentId: deptB.id, assignedAgentId: agentX.id }) })
+    );
+    const createBody = await createRes.json().catch(() => ({}));
+    if (createBody?.id) ticketIds.push(createBody.id);
+    const createdRow = createBody?.id ? await prisma.ticket.findUnique({ where: { id: createBody.id }, select: { assignedAgentId: true, departmentId: true } }) : null;
+    check("POST /api/tickets with a forged assignedAgentId -> 201", createRes.status === 201, `status=${createRes.status} ${JSON.stringify(createBody).slice(0, 200)}`);
+    check("...the created Ticket is UNASSIGNED (forged assignee ignored; assignment is the separate gated step)", !!createdRow && createdRow.assignedAgentId === null && createdRow.departmentId === deptB.id);
+    currentSession = { user: { id: admin.id, role: Role.ADMIN, customRoleId: null } };
     const detailPageSrc = await fs.readFile("app/(main)/tickets/[id]/page.tsx", "utf8");
     check("The ticket DETAIL page's assign dropdown still uses getAssignableUsersForTicket — untouched, independent of this fix", /getAssignableUsersForTicket/.test(detailPageSrc));
   } finally {
     console.log("\nCleaning up test data...\n");
     try {
+      await prisma.ticketHistory.deleteMany({ where: { ticketId: { in: ticketIds } } }).catch(() => {});
       await prisma.ticket.deleteMany({ where: { id: { in: ticketIds } } });
       await prisma.departmentMembership.deleteMany({ where: { id: { in: membershipIds } } });
       await prisma.user.deleteMany({ where: { id: { in: userIds } } });

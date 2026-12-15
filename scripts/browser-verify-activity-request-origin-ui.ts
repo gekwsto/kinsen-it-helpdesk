@@ -54,6 +54,12 @@ async function login(page: Page) {
   ]);
 }
 
+// Phase D: a Project option's accessible name is "<title> <Department · Company>" —
+// match the title as the option's first line, inside the Project picker only.
+const escapeRe = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const projectOption = (page: Page, title: string) =>
+  page.getByTestId("activity-project-picker").getByRole("option", { name: new RegExp(`^${escapeRe(title)}( |$)`) });
+
 async function main() {
   await prisma.$connect().catch((err) => {
     console.log("No reachable DATABASE_URL — skipping.");
@@ -194,7 +200,7 @@ async function main() {
 
     const projectSelect = page.getByRole("combobox").filter({ hasText: /no project/i });
     await projectSelect.click();
-    await page.getByRole("option", { name: `${TAG} request`, exact: true }).click();
+    await projectOption(page, `${TAG} request`).click();
     await page.waitForTimeout(400);
 
     check("Expected Start field appears for a request-origin Project", (await page.locator("#expected-start").count()) === 1);
@@ -296,7 +302,7 @@ async function main() {
     await page.waitForTimeout(500);
     const projectSelect2 = page.getByRole("combobox").filter({ hasText: /no project/i });
     await projectSelect2.click();
-    await page.getByRole("option", { name: manualProject.title, exact: true }).click();
+    await projectOption(page, manualProject.title).click();
     await page.waitForTimeout(400);
     check("A manual Project shows NONE of the request-origin-only fields (Task Sub Type, Owner); Expected dates are shown as OPTIONAL", (await page.locator("#task-sub-type").count()) === 0 && (await page.locator("#owner").count()) === 0 && (await page.locator("#expected-start").count()) === 1 && !(await page.locator('label[for="expected-start"]').innerText()).includes("*"));
     check("...but Task Type (NEW, universal) is STILL shown — it's required for every Activity, manual or not", (await page.locator("#task-type").count()) === 1);

@@ -39,7 +39,7 @@
  * Must run with --experimental-test-module-mocks.
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-project-activity-notes.ts
  */
-import { withImplementedBy } from "./workspace-test-fixture";
+import { fixtureCreateActivity, withImplementedBy } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import { NextRequest } from "next/server";
@@ -112,12 +112,19 @@ async function main() {
   const membershipIds: string[] = [];
   const projectIds: string[] = [];
   const activityIds: string[] = [];
+  // Task Type is REQUIRED for every Activity (createActivitySchema) — the
+  // fixture previously omitted it, so creation failed and the suite crashed.
+  const taskTypeIds: string[] = [];
+  const roleKeys: string[] = [];
+  const roleIds: string[] = [];
 
   try {
     console.log("\n=== Fixtures: Department A + Department B, a Project + an Activity, and users at various standings ===\n");
     const deptA = await createDepartment({ name: `${TAG}-A`, slug: `${TAG}-a` });
     const deptB = await createDepartment({ name: `${TAG}-B`, slug: `${TAG}-b` });
     departmentIds.push(deptA.id, deptB.id);
+    const taskType = await prisma.taskType.create({ data: { name: `${TAG} task type` } });
+    taskTypeIds.push(taskType.id);
 
     const admin = await prisma.user.create({
       data: { email: `${TAG}-admin@example.com`, role: Role.ADMIN, authProvider: AuthProvider.CREDENTIALS, passwordHash: "x" },
@@ -165,7 +172,8 @@ async function main() {
     const projectRes = await createProjectPOST(jsonReq("http://localhost/api/projects", { title: `${TAG} Project`, departmentId: deptA.id }));
     const project = await projectRes.json();
     projectIds.push(project.id);
-    const activityRes = await createActivityPOST(jsonReq("http://localhost/api/activities", { title: `${TAG} Activity`, departmentId: deptA.id, projectId: project.id }));
+    const activityRes = await createActivityPOST(jsonReq("http://localhost/api/activities", { title: `${TAG} Activity`, departmentId: deptA.id, projectId: project.id, taskTypeId: taskType.id }));
+    check("Fixture: the Activity is created through POST /api/activities -> 201", activityRes.status === 201, `got ${activityRes.status}`);
     const activity = await activityRes.json();
     activityIds.push(activity.id);
 
@@ -301,6 +309,43 @@ async function main() {
       allTestActivityNotes.every((n) => !("isInternal" in n) && !("direction" in n))
     );
 
+    // ── Phase D: read-only relationships never authorize note writes ──
+    console.log("\nREAD-ONLY RELATIONSHIPS (Creator, Department Visibility Grant) ===\n");
+    // Creator: the outsider (activity.view only in Department B) is the
+    // recorded Creator of a Department A Activity.
+    const createdByOutsider = await fixtureCreateActivity(prisma, { data: { title: `${TAG} Created by outsider`, departmentId: deptA.id, projectId: project.id, createdById: outsiderUser.id, taskTypeId: taskType.id }, select: { id: true } }, { workspaces: [deptA.id] });
+    activityIds.push(createdByOutsider.id);
+    currentSession = { user: { id: outsiderUser.id, role: Role.USER, customRoleId: null } };
+    const creatorGet = await getActivityNotes(new NextRequest(`http://localhost/api/activities/${createdByOutsider.id}/notes`), { params: Promise.resolve({ id: createdByOutsider.id }) });
+    check("RO1. Creator with activity.view elsewhere can READ that Activity's notes -> 200", creatorGet.status === 200, `got ${creatorGet.status}`);
+    const creatorPost = await postActivityNote(jsonReq(`http://localhost/api/activities/${createdByOutsider.id}/notes`, { body: "creator write attempt" }), { params: Promise.resolve({ id: createdByOutsider.id }) });
+    check("RO2. …but the Creator relationship does NOT authorize creating a note -> 403", creatorPost.status === 403, `got ${creatorPost.status}`);
+    const otherActivityGet = await getActivityNotes(new NextRequest(`http://localhost/api/activities/${activity.id}/notes`), { params: Promise.resolve({ id: activity.id }) });
+    check("RO3. Creator relationship grants nothing on an unrelated Activity (notes -> 403)", otherActivityGet.status === 403, `got ${otherActivityGet.status}`);
+
+    // Department Visibility Grant: global role with the four visibility keys
+    // + an explicit grant on Department A; no membership there.
+    const visRole = await prisma.customRole.create({ data: { key: `NOTESVIS_${TAG}`.replace(/[^A-Za-z0-9_]/g, "_"), name: `${TAG} vis`, isBuiltIn: false, scope: "GLOBAL" as any, isActive: true } });
+    roleKeys.push(visRole.key); roleIds.push(visRole.id);
+    for (const key of ["project.view.belongsTo", "project.view.implementedBy", "activity.view.belongsTo", "activity.view.implementedBy"]) {
+      const perm = await prisma.permission.findUniqueOrThrow({ where: { key } });
+      await prisma.rolePermission.create({ data: { roleKey: visRole.key, permissionId: perm.id } });
+    }
+    const grantUser = await prisma.user.create({ data: { email: `${TAG}-grant@example.com`, role: Role.USER, customRoleId: visRole.id, authProvider: AuthProvider.CREDENTIALS, passwordHash: "x" }, select: { id: true } });
+    userIds.push(grantUser.id);
+    await prisma.projectManagementDepartmentGrant.create({ data: { userId: grantUser.id, departmentId: deptA.id, viewProjectsBelongsTo: true, viewProjectsImplementedBy: true, viewActivitiesBelongsTo: true, viewActivitiesImplementedBy: true } });
+    currentSession = { user: { id: grantUser.id, role: Role.USER, customRoleId: visRole.id } };
+    const gProjGet = await getProjectNotes(new NextRequest(`http://localhost/api/projects/${project.id}/notes`), { params: Promise.resolve({ id: project.id }) });
+    check("RO4. Visibility-grant user can READ Project notes -> 200", gProjGet.status === 200, `got ${gProjGet.status}`);
+    const gProjPost = await postProjectNote(jsonReq(`http://localhost/api/projects/${project.id}/notes`, { body: "grant write attempt" }), { params: Promise.resolve({ id: project.id }) });
+    check("RO5. …but cannot create a Project note -> 403", gProjPost.status === 403, `got ${gProjPost.status}`);
+    const gActGet = await getActivityNotes(new NextRequest(`http://localhost/api/activities/${activity.id}/notes`), { params: Promise.resolve({ id: activity.id }) });
+    check("RO6. Visibility-grant user can READ Activity notes -> 200", gActGet.status === 200, `got ${gActGet.status}`);
+    const gActPost = await postActivityNote(jsonReq(`http://localhost/api/activities/${activity.id}/notes`, { body: "grant write attempt" }), { params: Promise.resolve({ id: activity.id }) });
+    check("RO7. …but cannot create an Activity note -> 403", gActPost.status === 403, `got ${gActPost.status}`);
+    check("RO8. No note row was written by the refused attempts", (await prisma.activityNote.count({ where: { activityId: { in: [activity.id, createdByOutsider.id] }, authorId: { in: [outsiderUser.id, grantUser.id] } } })) === 0 && (await prisma.projectNote.count({ where: { projectId: project.id, authorId: grantUser.id } })) === 0);
+    currentSession = { user: { id: admin.id, role: Role.ADMIN, customRoleId: null } };
+
     // ── 41. Deleting a Project cascades only its own ProjectNotes ──
     console.log("\n41/42. Deleting a Project/Activity cascades ONLY its own Notes ===\n");
     const cascadeProjectRes = await createProjectPOST(jsonReq("http://localhost/api/projects", { title: `${TAG} Cascade Project`, departmentId: deptA.id }));
@@ -316,8 +361,10 @@ async function main() {
     check("...but the OTHER project's notes are completely unaffected", unrelatedProjectNotesStillExist === 3);
 
     // ── 42. Deleting an Activity cascades only its own ActivityNotes ──
-    const cascadeActivityRes = await createActivityPOST(jsonReq("http://localhost/api/activities", { title: `${TAG} Cascade Activity`, departmentId: deptA.id }));
+    const cascadeActivityRes = await createActivityPOST(jsonReq("http://localhost/api/activities", { title: `${TAG} Cascade Activity`, departmentId: deptA.id, taskTypeId: taskType.id }));
+    check("Fixture: the cascade Activity is created -> 201", cascadeActivityRes.status === 201, `got ${cascadeActivityRes.status}`);
     const cascadeActivity = await cascadeActivityRes.json();
+    activityIds.push(cascadeActivity.id);
     await postActivityNote(jsonReq(`http://localhost/api/activities/${cascadeActivity.id}/notes`, { body: "will be cascaded" }), { params: Promise.resolve({ id: cascadeActivity.id }) });
     const cascadeActNoteCountBefore = await prisma.activityNote.count({ where: { activityId: cascadeActivity.id } });
     check("Note exists before the Activity is deleted", cascadeActNoteCountBefore === 1);
@@ -340,6 +387,9 @@ async function main() {
       await prisma.ticketPriority.deleteMany({ where: { departmentId: { in: departmentIds } } });
       await prisma.ticketStatus.deleteMany({ where: { departmentId: { in: departmentIds } } });
       await prisma.department.deleteMany({ where: { id: { in: departmentIds } } });
+      await prisma.rolePermission.deleteMany({ where: { roleKey: { in: roleKeys } } });
+      await prisma.customRole.deleteMany({ where: { id: { in: roleIds } } });
+      await prisma.taskType.deleteMany({ where: { id: { in: taskTypeIds } } });
     } catch (err) {
       console.warn("Cleanup failed (non-fatal):", err instanceof Error ? err.message : err);
     }

@@ -1,6 +1,6 @@
 import { getNavVisibilityFlags } from "@/lib/services/department-scope-service";
 import { auth } from "@/lib/auth";
-import { getEffectivePmVisibility, hasAnyActivityVisibility, hasAnyProjectVisibility, operationalActivityIds, operationalProjectIds } from "@/lib/services/pm-visibility-service";
+import { getEffectivePmVisibility, hasAnyActivityExtraRead, hasAnyProjectVisibility, operationalActivityIds, operationalProjectIds } from "@/lib/services/pm-visibility-service";
 import { prisma } from "@/lib/prisma";
 import { hasEffectiveModulePermission } from "@/lib/services/department-scope-service";
 import { getModuleWorkspace } from "@/lib/services/workspace-service";
@@ -175,7 +175,9 @@ export default async function ProjectGanttPage({
   const activityIds = projects.flatMap((p) => p.activities.map((a) => a.id));
   const rawDeps = activityIds.length > 0
     ? await prisma.activityDependency.findMany({
-        where: { OR: [{ predecessorId: { in: activityIds } }, { successorId: { in: activityIds } }] },
+        // Both ends must be rows this viewer is shown — an edge to a hidden
+        // Activity can't be drawn and must not leak that Activity's id.
+        where: { predecessorId: { in: activityIds }, successorId: { in: activityIds } },
         select: { id: true, predecessorId: true, successorId: true, type: true },
       })
     : [];
@@ -242,10 +244,10 @@ export default async function ProjectGanttPage({
   // longer matches.
   const facilitiesServicesDepartmentId = await getFacilitiesServicesDepartmentId();
 
-  // Records visible only through read-only Project Management visibility
-  // grants are never draggable (the PATCH routes re-check regardless).
+  // Records visible only through read-only relationships (visibility grants,
+  // Activity Creator) are never draggable (the PATCH routes re-check regardless).
   const pmVisibility = await getEffectivePmVisibility(session.user.id, session.user.role);
-  const hasGrants = hasAnyProjectVisibility(pmVisibility) || hasAnyActivityVisibility(pmVisibility);
+  const hasGrants = hasAnyProjectVisibility(pmVisibility) || (await hasAnyActivityExtraRead(session.user.id, session.user.role));
   const [operationalProjects, operationalActivities] = hasGrants
     ? await Promise.all([
         operationalProjectIds(session.user.id, session.user.role, projects.map((p) => p.id)),

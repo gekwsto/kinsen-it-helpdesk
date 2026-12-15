@@ -196,8 +196,26 @@ async function main() {
     {
       const perms = await prisma.permission.findMany({ where: { key: { in: VIS } }, select: { key: true } });
       check("0a all four permission keys are registered", perms.length === 4);
-      const nonAdmin = await prisma.rolePermission.count({ where: { permission: { key: { in: VIS } }, roleKey: { notIn: ["ADMIN", ...ids.roleKeys] } } });
-      check("0b no non-ADMIN role holds the new keys by default", nonAdmin === 0, `count=${nonAdmin}`);
+      // Installation defaults are verified on a FRESH installation (isolated
+      // disposable database: every migration + the installation seed) — never
+      // on the shared database, where the owner may legitimately have granted
+      // these keys to roles (e.g. Department Manager). Same assertion.
+      {
+        const { createDisposableDatabase, dropDisposableDatabase } = await import("./test-support-disposable-db");
+        const { PrismaClient } = await import("@prisma/client");
+        const fresh = await createDisposableDatabase("pmv-install-defaults");
+        const freshDb = new PrismaClient({ datasources: { db: { url: fresh.url } } });
+        try {
+          const freshPerms = await freshDb.permission.count({ where: { key: { in: VIS } } });
+          const holders = await freshDb.rolePermission.findMany({ where: { permission: { key: { in: VIS } }, roleKey: { not: "ADMIN" } }, select: { roleKey: true, permission: { select: { key: true } } } });
+          check("0b fresh installation: the four keys exist and NO non-ADMIN role holds any of them by default", freshPerms === 4 && holders.length === 0, JSON.stringify(holders));
+          const adminHolds = await freshDb.rolePermission.count({ where: { permission: { key: { in: VIS } }, roleKey: "ADMIN" } });
+          check("0b' fresh installation: ADMIN holds all four", adminHolds === 4, `count=${adminHolds}`);
+        } finally {
+          await freshDb.$disconnect();
+          await dropDisposableDatabase(fresh.name);
+        }
+      }
       check("0c a user with the permissions but no grants sees nothing extra", (await visibleProjects(permNoGrant)).length === 0 && (await visibleActivities(permNoGrant)).length === 0);
     }
 

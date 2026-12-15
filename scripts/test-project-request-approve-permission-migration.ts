@@ -21,6 +21,7 @@
 import fs from "fs";
 import path from "path";
 import { prisma } from "@/lib/prisma";
+import { assertDisposableDatabase } from "./test-support-disposable-db";
 import { RoleScope } from "@prisma/client";
 
 let passed = 0;
@@ -93,6 +94,9 @@ const OTHER_BUILT_IN_ROLE_KEYS = ["IT_AGENT", "DEPARTMENT_MANAGER", "USER", "DIR
 const RUN_ID = Date.now();
 
 async function main() {
+  // DESTRUCTIVE to authorization/configuration records — isolated disposable
+  // database only (scripts/run-in-disposable-db.ts). Never the shared DB.
+  await assertDisposableDatabase(prisma);
   try {
     await prisma.$connect();
   } catch (err) {

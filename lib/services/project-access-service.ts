@@ -43,7 +43,7 @@ import { prisma } from "@/lib/prisma";
 import { Role } from "@prisma/client";
 import { canViewProjectByDepartment, getProjectWorkspaceIds } from "@/lib/services/workspace-authorization-service";
 import { buildProjectAudienceWhere } from "@/lib/services/project-audience-service";
-import { hasEffectiveModulePermission } from "@/lib/services/department-scope-service";
+import { buildProjectListWhere, hasEffectiveModulePermission } from "@/lib/services/department-scope-service";
 
 export async function hasProjectViewAccess(
   userId: string,
@@ -113,4 +113,91 @@ export async function canCreateActivityInProject(
   if (!(await hasProjectViewAccess(userId, role, customRoleId, project))) return { ok: false, denied: "project_access" };
   if (!(await hasEffectiveModulePermission(userId, role, customRoleId, "activity.create"))) return { ok: false, denied: "activity_create" };
   return { ok: true };
+}
+
+// ─── Project discovery for Activity creation (owner-approved, Phase D) ─────
+
+export type CreatableActivityProject = {
+  id: string;
+  title: string;
+  status: string;
+  projectRequestId: string | null;
+  endDate: Date | null;
+  departmentId: string | null;
+  department: { id: string; name: string; isActive: boolean } | null;
+  companyName: string | null;
+  implementationWorkspaces: { departmentId: string; department: { id: string; name: string; isActive: boolean; company: { name: string } | null } }[];
+};
+
+export const CREATABLE_PROJECTS_MAX_TAKE = 200;
+
+/**
+ * Projects in which the user may create an Activity — the SAME semantics as
+ * canCreateActivityInProject, evaluated as ONE set-based query instead of
+ * per Project:
+ *   - effective activity.create (global/custom role or any active
+ *     membership) — without it, nothing is creatable;
+ *   - OPERATIONAL Project access: the unscoped buildProjectListWhere (owning /
+ *     implementing Department permissions, global scope, view-all roles,
+ *     Audience, request-origin Owners) — exactly the relationships
+ *     hasProjectViewAccess accepts at record level.
+ * Read-only Project Management visibility grants are deliberately NOT part of
+ * this predicate, so a Project visible only through a grant is never
+ * offered. Never narrowed by the header's workspace. Projects without a
+ * "Department Belongs to" are excluded (POST /api/activities rejects them).
+ * The final POST revalidates everything regardless.
+ */
+export async function listCreatableActivityProjects(
+  userId: string,
+  role: Role,
+  customRoleId: string | null | undefined,
+  opts: { q?: string | null; take?: number; cursor?: string | null; projectId?: string | null } = {}
+): Promise<{ canCreate: boolean; projects: CreatableActivityProject[]; nextCursor: string | null }> {
+  if (!(await hasEffectiveModulePermission(userId, role, customRoleId, "activity.create"))) {
+    return { canCreate: false, projects: [], nextCursor: null };
+  }
+  const scope = await buildProjectListWhere(userId, role);
+  if ("denied" in scope) return { canCreate: true, projects: [], nextCursor: null };
+  const take = Math.min(Math.max(opts.take ?? 50, 1), CREATABLE_PROJECTS_MAX_TAKE);
+  const q = opts.q?.trim();
+  const where = {
+    AND: [
+      scope as Record<string, unknown>,
+      { departmentId: { not: null } },
+      ...(opts.projectId ? [{ id: opts.projectId }] : []),
+      ...(q ? [{ title: { contains: q, mode: "insensitive" as const } }] : []),
+    ],
+  };
+  const rows = await prisma.project.findMany({
+    where: where as any,
+    orderBy: [{ title: "asc" }, { id: "asc" }],
+    take: take + 1,
+    ...(opts.cursor ? { cursor: { id: opts.cursor }, skip: 1 } : {}),
+    select: {
+      id: true,
+      title: true,
+      status: true,
+      projectRequestId: true,
+      endDate: true,
+      departmentId: true,
+      department: { select: { id: true, name: true, isActive: true, company: { select: { name: true } }, businessUnit: { select: { company: { select: { name: true } } } } } },
+      implementationWorkspaces: { select: { departmentId: true, department: { select: { id: true, name: true, isActive: true, company: { select: { name: true } } } } } },
+    },
+  });
+  const page = rows.slice(0, take);
+  return {
+    canCreate: true,
+    nextCursor: rows.length > take ? page[page.length - 1].id : null,
+    projects: page.map((p) => ({
+      id: p.id,
+      title: p.title,
+      status: p.status,
+      projectRequestId: p.projectRequestId,
+      endDate: p.endDate,
+      departmentId: p.departmentId,
+      department: p.department ? { id: p.department.id, name: p.department.name, isActive: p.department.isActive } : null,
+      companyName: p.department?.company?.name ?? p.department?.businessUnit?.company?.name ?? null,
+      implementationWorkspaces: p.implementationWorkspaces,
+    })),
+  };
 }

@@ -43,6 +43,8 @@ interface Project {
   /** The Project's "Department Belongs to" — a Project Activity INHERITS it (POST /api/activities enforces). */
   departmentId?: string | null;
   department?: { id: string; name: string } | null;
+  /** Company of the Project's Department (label only). */
+  companyName?: string | null;
   /** "Implemented by" of the Project — informational only; an Activity's Workspaces are independent of it. */
   implementationWorkspaces?: { departmentId: string; department: { id: string; name: string; isActive: boolean; company?: { name: string } | null } }[];
 }
@@ -62,6 +64,10 @@ export interface CreatedActivity {
   title: string;
   projectId: string | null;
   project: { id: string; title: string } | null;
+  /** Server-computed: may the creator open the new Activity? (false → nextHref points elsewhere). */
+  viewerCanView?: boolean;
+  /** Server-computed accessible destination after creation. */
+  nextHref?: string;
 }
 
 interface ActivityNewFormProps {
@@ -134,6 +140,13 @@ interface ActivityNewFormProps {
    */
   projectListUnavailable?: boolean;
   /**
+   * Standalone mode only — server-computed: Departments where the user may
+   * create a STANDALONE Activity (activity.create there). Outside them only
+   * a Project-linked Activity is possible, so "No project" is hidden and a
+   * Project is required. Omitted → no restriction (unchanged behaviour).
+   */
+  standaloneDepartmentIds?: string[];
+  /**
    * Inline mode only — called whenever it becomes unsafe (or safe again) to
    * silently dismiss the enclosing dialog via Escape/backdrop-click/close-
    * button: true from the moment the Activity has been created with
@@ -146,8 +159,7 @@ interface ActivityNewFormProps {
   onCancel?: () => void;
 }
 
-export function ActivityNewForm({ departmentId, mode = "standalone", preselectedProjectId, implementationOptions = [], belongsToOptions = [], defaultDepartmentId, editableDepartmentIds = [], projectCreateDepartmentIds = [], projectEditDepartmentIds = [], canUploadAttachments = null, requireProject = false, projectListUnavailable = false, onLockChange, onCreated, onCancel }: ActivityNewFormProps) {
-  const projectRequired = mode === "inline" && requireProject;
+export function ActivityNewForm({ departmentId, mode = "standalone", preselectedProjectId, implementationOptions = [], belongsToOptions = [], defaultDepartmentId, editableDepartmentIds = [], projectCreateDepartmentIds = [], projectEditDepartmentIds = [], canUploadAttachments = null, requireProject = false, projectListUnavailable: _projectListUnavailable = false, standaloneDepartmentIds, onLockChange, onCreated, onCancel }: ActivityNewFormProps) {
   // "Department Belongs to" — standalone, no Project selected. Independent of
   // "Implemented by" (neither is ever derived from the other), same as Projects.
   const [belongsToId, setBelongsToId] = useState<string>(defaultDepartmentId ?? "");
@@ -252,7 +264,18 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
   //    ?projectId= Project's own department). The Project list below only
   //    offers Projects that belong to it, so a selected Project's department
   //    always equals it — the inheritance rule POST /api/activities enforces.
-  const effectiveDepartmentId: string | null = inline ? departmentId : belongsToId || null;
+  //  - a SELECTED Project overrides both: a Project Activity always belongs
+  //    to the Project's own Department (POST /api/activities enforces), so
+  //    the Project selector is no longer scoped by Department — it offers
+  //    every Project the user may create Activities in (any Department /
+  //    Company, incl. Audience / request-origin Owner access).
+  const selectedProjectForDepartment = projectId ? projects.find((p) => p.id === projectId) ?? null : null;
+  const effectiveDepartmentId: string | null =
+    selectedProjectForDepartment?.departmentId ?? (inline ? departmentId : belongsToId || null);
+  // "No project" is offered only where a STANDALONE Activity is allowed.
+  const projectRequired = inline
+    ? requireProject
+    : !!standaloneDepartmentIds && (standaloneDepartmentIds.length === 0 || (!!belongsToId && !standaloneDepartmentIds.includes(belongsToId)));
 
   // Reference data (department-independent).
   useEffect(() => {
@@ -267,54 +290,88 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
       .catch(() => {});
   }, []);
 
-  // Project options — scoped to the department the Activity will be created
-  // in (a cross-department Project would just be rejected by POST
-  // /api/activities). Inline: the Ticket's department, unchanged. Standalone:
-  // only Projects whose "Department Belongs to" IS the selected department
-  // (the ?departmentId= list also returns Projects merely implemented by
-  // it); nothing until a department is selected. Scoping also GUARANTEES a
-  // preselected Project is present (an unscoped `limit=100` list has no
-  // ordering guarantee). A department change drops a Project that no longer
-  // matches — never sent with a mismatching department.
-  const projectsRef = useRef<Project[]>([]);
-  projectsRef.current = projects;
-  const projectScopeId = inline ? departmentId : effectiveDepartmentId;
+  // Project options — every Project the user may create an Activity in
+  // (GET /api/activities/creatable-projects: operational Project access +
+  // effective activity.create, the canCreateActivityInProject rule; read-only
+  // visibility grants never qualify). Not scoped by Department or by the
+  // header's workspace. A preselected Project outside the first page is
+  // loaded by id through the same endpoint (so it is only ever shown if
+  // eligible). POST /api/activities revalidates on submit.
+  const [projectsState, setProjectsState] = useState<"loading" | "ready" | "error">("loading");
+  const toProject = (p: any): Project => ({
+    id: p.id,
+    title: p.title,
+    projectRequestId: p.projectRequestId ?? null,
+    endDate: p.endDate ?? null,
+    departmentId: p.departmentId ?? null,
+    department: p.department ? { id: p.department.id, name: p.department.name } : null,
+    companyName: p.companyName ?? null,
+    implementationWorkspaces: p.implementationWorkspaces ?? [],
+  });
   useEffect(() => {
-    if (!inline) {
-      setProjectId((prev) => (prev && projectsRef.current.find((p) => p.id === prev)?.departmentId === projectScopeId ? prev : ""));
-    }
-    if (!projectScopeId) {
-      setProjects([]);
-      return;
-    }
     let cancelled = false;
-    const skipList = projectListUnavailable && !!preselectedProjectId && projectScopeId === departmentId;
-    (skipList ? Promise.resolve(null) : fetch(`/api/projects?departmentId=${projectScopeId}&limit=100`).then((r) => (r.ok ? r.json() : null)))
-      .then((p) => {
+    (async () => {
+      setProjectsState("loading");
+      const res = await fetch("/api/activities/creatable-projects?take=200").catch(() => null);
+      const body = res && res.ok ? await res.json().catch(() => null) : null;
+      if (cancelled) return;
+      if (!body) {
+        setProjectsState("error");
+        return;
+      }
+      let list: Project[] = Array.isArray(body.projects) ? body.projects.map(toProject) : [];
+      if (preselectedProjectId && !list.some((x) => x.id === preselectedProjectId)) {
+        const one = await fetch(`/api/activities/creatable-projects?projectId=${encodeURIComponent(preselectedProjectId)}`)
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null);
         if (cancelled) return;
-        const all: Project[] = Array.isArray(p?.projects) ? p.projects : [];
-        const list = inline ? all : all.filter((x) => x.departmentId === projectScopeId);
-        setProjects(list);
-        // Multi-Workspace: an explicit ?departmentId= list means "implemented
-        // by" that Department, so a preselected Project whose business
-        // Department differs from its Workspaces may be absent — load it
-        // directly (server re-checks view access) so its Workspaces are offered.
-        if (preselectedProjectId && !list.some((x) => x.id === preselectedProjectId)) {
-          fetch(`/api/projects/${preselectedProjectId}`)
-            .then((r) => (r.ok ? r.json() : null))
-            .then((pp) => {
-              if (cancelled || !pp?.id || (!inline && pp.departmentId !== projectScopeId)) return;
-              setProjects((prev) => (prev.some((x) => x.id === pp.id) ? prev : [...prev, { id: pp.id, title: pp.title, projectRequestId: pp.projectRequestId ?? null, departmentId: pp.departmentId ?? null, department: pp.department ?? null, implementationWorkspaces: pp.implementationWorkspaces ?? [] }]));
-            })
-            .catch(() => {});
-        }
-      })
-      .catch(() => {});
+        if (Array.isArray(one?.projects) && one.projects[0]) list = [...list, toProject(one.projects[0])];
+      }
+      setProjects((prev) => {
+        // Keep anything added meanwhile (a just-created Project, remote search hits).
+        const byId = new Map(list.map((x) => [x.id, x]));
+        for (const x of prev) if (!byId.has(x.id)) byId.set(x.id, x);
+        return Array.from(byId.values());
+      });
+      setProjectsState("ready");
+    })();
     return () => {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectScopeId, inline, preselectedProjectId, projectListUnavailable]);
+  }, [preselectedProjectId]);
+  // Server-side search beyond the first page; hits are merged into `projects`
+  // so a selected result is a known Project (Department inheritance, Expected
+  // date rules).
+  const searchCreatableProjects = async (q: string) => {
+    const r = await fetch(`/api/activities/creatable-projects?take=50&q=${encodeURIComponent(q)}`);
+    const body = r.ok ? await r.json() : null;
+    const found: Project[] = Array.isArray(body?.projects) ? body.projects.map(toProject) : [];
+    if (found.length) setProjects((prev) => [...prev, ...found.filter((f) => !prev.some((x) => x.id === f.id))]);
+    return found.map(projectOption);
+  };
+  const projectOption = (p: Project) => ({
+    id: p.id,
+    name: p.title,
+    companyName: p.companyName ?? null,
+    detail: [p.department?.name, p.companyName].filter(Boolean).join(" · ") || null,
+  });
+  // Standalone: a selected Project's Department becomes "Department Belongs
+  // to" (inherited, locked while the Project is selected).
+  useEffect(() => {
+    if (!inline && selectedProjectForDepartment?.departmentId && selectedProjectForDepartment.departmentId !== belongsToId) {
+      setBelongsToId(selectedProjectForDepartment.departmentId);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inline, selectedProjectForDepartment?.departmentId]);
+  const belongsToChoices = (() => {
+    const base = belongsToOptions.map((d) => ({ id: d.id, name: d.name, companyName: d.companyName ?? null }));
+    const sp = selectedProjectForDepartment;
+    if (sp?.departmentId && !base.some((d) => d.id === sp.departmentId)) {
+      base.push({ id: sp.departmentId, name: sp.department?.name ?? "Project department", companyName: sp.companyName ?? null });
+    }
+    return base;
+  })();
 
   // Applies the preselected Project only once it's confirmed present in
   // `projects` — see the `projectId` state's own doc comment above for why
@@ -578,7 +635,11 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
         }
         return res.json();
       });
-      toast.success("Activity created");
+      toast.success(
+        activity.viewerCanView === false
+          ? "Activity created. You don't have permission to view it, so you weren't taken to it."
+          : "Activity created"
+      );
       if (allUploaded) {
         // No attachments selected, or every upload succeeded. Inline: call
         // onCreated (the Ticket-linking callback) exactly once, now — never
@@ -590,7 +651,7 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
         if (inline) {
           onCreated?.({ id: activity.id, title: activity.title, projectId: activity.projectId ?? null, project: activity.project ?? null });
         } else {
-          router.push(`/activities/${activity.id}`);
+          router.push(activity.nextHref ?? `/activities/${activity.id}`);
         }
       }
     } catch (error: any) {
@@ -612,7 +673,7 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
         // from the panel (Continue, or a fully-successful Retry below).
         onCreated?.(attachments.createdEntity!);
       } else {
-        router.push(`/activities/${attachments.createdEntity!.id}`);
+        router.push(attachments.createdEntity!.nextHref ?? `/activities/${attachments.createdEntity!.id}`);
       }
     };
     return (
@@ -731,8 +792,9 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
                 </Label>
                 <WorkspaceCombobox
                   id="activity-belongs-to"
-                  workspaces={belongsToOptions.map((d) => ({ id: d.id, name: d.name, companyName: d.companyName ?? null }))}
+                  workspaces={belongsToChoices}
                   value={belongsToId}
+                  disabled={!!selectedProjectForDepartment}
                   onChange={(id) => {
                     setBelongsToId(id);
                     if (id) setBelongsToError(null);
@@ -743,7 +805,10 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
                   noMatchText="No departments match your search."
                 />
                 <p className={belongsToError ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
-                  {belongsToError ?? "The department to which this activity belongs."}
+                  {belongsToError ??
+                    (selectedProjectForDepartment
+                      ? "Inherited from the selected project. Clear the project to choose another department."
+                      : "The department to which this activity belongs.")}
                 </p>
               </div>
             )}
@@ -773,17 +838,19 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
             <div className="space-y-2">
               <Label htmlFor="activity-project">{projectRequired ? "Project" : "Project (optional)"}</Label>
               <div className="flex gap-1.5">
-                <Select value={projectId} onValueChange={setProjectId}>
-                  <SelectTrigger id="activity-project">
-                    <SelectValue placeholder={projectRequired ? "Select a project" : "No project (standalone)"} />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {!projectRequired && <SelectItem value="">No project</SelectItem>}
-                    {projects.map((p) => (
-                      <SelectItem key={p.id} value={p.id}>{p.title}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                <div className="flex-1 min-w-0" data-testid="activity-project-picker">
+                  <WorkspaceCombobox
+                    id="activity-project"
+                    workspaces={[...(projectRequired ? [] : [{ id: "", name: "No project (standalone)" }]), ...projects.map(projectOption)]}
+                    value={projectId}
+                    onChange={setProjectId}
+                    remoteSearch={searchCreatableProjects}
+                    placeholder={projectRequired ? "Select a project" : "No project (standalone)"}
+                    searchPlaceholder="Search projects…"
+                    emptyText={projectsState === "loading" ? "Loading projects…" : projectsState === "error" ? "Couldn't load projects. Reload the page to try again." : "No projects available."}
+                    noMatchText="No projects match your search."
+                  />
+                </div>
                 {/*
                   Only offered in standalone mode. The inline mode
                   (ActivityCreateDialog, used from the Ticket create/link
@@ -817,9 +884,9 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
               </div>
               {!inline && (
                 <p className="text-xs text-muted-foreground" data-testid="activity-project-help">
-                  {effectiveDepartmentId
-                    ? "Only projects that belong to the selected department are listed. The activity inherits the project's department."
-                    : "Select the department this activity belongs to first."}
+                  {projectRequired && !projectId
+                    ? "You can't create a standalone activity in this department — select a project. The activity inherits the project's department."
+                    : "Projects you can add activities to, from any department or company. The activity inherits the project's department."}
                 </p>
               )}
             </div>

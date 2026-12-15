@@ -116,15 +116,17 @@ interface RelatedTicket {
 }
 
 interface DepActivity {
-  id: string;
+  id: string | null;
   title: string;
-  status: string;
+  status: string | null;
+  restricted?: boolean;
 }
 
 interface Dependency {
   id: string;
-  predecessorId: string;
-  successorId: string;
+  // null when that endpoint is an Activity the viewer cannot read (masked server-side).
+  predecessorId: string | null;
+  successorId: string | null;
   type: string;
   predecessor: DepActivity;
   successor: DepActivity;
@@ -796,9 +798,15 @@ export function ActivityDetailClient({ id, canManageDependencies, canViewTickets
                           <span className={`shrink-0 text-[10px] font-medium px-1.5 py-0.5 rounded ${isPred ? "bg-indigo-50 text-indigo-700" : "bg-amber-50 text-amber-700"}`}>
                             {isPred ? "blocks" : "blocked by"}
                           </span>
-                          <Link href={`/activities/${other.id}`} className="truncate font-medium hover:text-primary transition-colors">
-                            {other.title}
-                          </Link>
+                          {other.restricted || !other.id ? (
+                            <span data-testid="dependency-restricted" className="truncate text-muted-foreground italic" title="You don't have access to this Activity">
+                              {other.title}
+                            </span>
+                          ) : (
+                            <Link href={`/activities/${other.id}`} className="truncate font-medium hover:text-primary transition-colors">
+                              {other.title}
+                            </Link>
+                          )}
                           <span className="shrink-0 text-[10px] text-muted-foreground">{label}</span>
                         </div>
                         {canManageDependencies && (

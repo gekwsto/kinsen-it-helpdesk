@@ -3,9 +3,10 @@ import { lockTaskSubTypeCostShared } from "@/lib/services/task-sub-type-cost-ser
 import { loadWorkingCalendar } from "@/lib/services/working-calendar-service";
 import { areActiveRelatedUsers, isAssignableInAnyWorkspace } from "@/lib/services/workspace-authorization-service";
 import { canCreateActivityInProject } from "@/lib/services/project-access-service";
+import { canReadActivity, hasProjectReadAccess } from "@/lib/services/pm-visibility-service";
 import { initializeActivityWorkspaces, auditActorFor, WorkspaceRuleError } from "@/lib/services/workspace-assignment-service";
 import { prisma } from "@/lib/prisma";
-import { requireAuth } from "@/lib/permissions";
+import { requireAuth, SessionExpiredError } from "@/lib/permissions";
 import {
   buildActivityListWhere,
   resolveDepartmentForCreate,
@@ -440,9 +441,30 @@ export async function POST(req: NextRequest) {
       publishProjectListInvalidation();
     }
 
+    // Post-create navigation: never send the creator to a page they cannot
+    // open. READ access (operational ∪ grants ∪ Creator with an effective
+    // activity.view) → the Activity; otherwise its Project when readable;
+    // otherwise the dashboard. Nothing is assigned to manufacture access.
+    const viewerActor = { userId: session.user.id, role: session.user.role, customRoleId: session.user.customRoleId };
+    const viewerCanView = await canReadActivity(viewerActor, { id: activity.id, departmentId: activity.departmentId, createdById: session.user.id });
+    let nextHref = `/activities/${activity.id}`;
+    if (!viewerCanView) {
+      const parent = activity.projectId ? await prisma.project.findUnique({ where: { id: activity.projectId }, select: { id: true, departmentId: true, projectRequestId: true } }) : null;
+      nextHref = parent && (await hasProjectReadAccess(session.user.id, session.user.role, session.user.customRoleId, parent)) ? `/projects/${parent.id}` : "/dashboard";
+    }
+
     const { estimatedCost, actualCost } = computeActivityFinancials(activity);
-    return NextResponse.json({ ...activity, estimatedCost: estimatedCost.toString(), actualCost: actualCost.toString() }, { status: 201 });
+    return NextResponse.json({ ...activity, estimatedCost: estimatedCost.toString(), actualCost: actualCost.toString(), viewerCanView, nextHref }, { status: 201 });
   } catch (error: any) {
+    // Authentication failures (requireAuth): 401, never 500. Same convention
+    // as the other admin/API routes — only these two exact error kinds, so a
+    // real database/application failure is still a 500.
+    if (error instanceof SessionExpiredError) {
+      return NextResponse.json({ error: "Your session has expired. Please sign in again.", code: "SESSION_EXPIRED" }, { status: 401 });
+    }
+    if (error instanceof Error && error.message === "Unauthorized") {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
     if (error instanceof WorkspaceRuleError) {
       return NextResponse.json({ error: error.message, code: error.code, field: "implementationWorkspaces", details: error.details }, { status: 400 });
     }

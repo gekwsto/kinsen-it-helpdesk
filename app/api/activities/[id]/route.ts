@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { activityVisibleByGrant, hasProjectReadAccess } from "@/lib/services/pm-visibility-service";
+import { activityVisibleByReadRelationship, hasProjectReadAccess } from "@/lib/services/pm-visibility-service";
 import { isCostSnapshotFrozen, lockTaskSubTypeCostShared, reopenedActivityCost } from "@/lib/services/task-sub-type-cost-service";
 import { loadWorkingCalendar } from "@/lib/services/working-calendar-service";
 import { canEditActivity, canEditActivityCostDrivers, canAssignActivityUser, canAddActivityRelatedUser, canAddActivityWorkspace, canRemoveActivityWorkspace, canEditActivityWorkspaceSubDepartment, canViewActivity, canDeleteActivity, getActivityWorkspaceIds, canCreateActivityInDepartment } from "@/lib/services/workspace-authorization-service";
@@ -101,9 +101,10 @@ export async function GET(
     const viewerRef = { userId: session.user.id, role: session.user.role, customRoleId: session.user.customRoleId };
     const activityAuthRef = { id: activity.id, departmentId: activity.departmentId, workspaceIds: await getActivityWorkspaceIds(activity.id) };
     const operationalView = await canViewActivity(viewerRef, activityAuthRef);
-    // Read-only Project Management visibility grant (evaluated on the
-    // Activity's OWN Departments). Never feeds any mutation flag below.
-    const grantView = !operationalView && (await activityVisibleByGrant(session.user.id, session.user.role, activity, activityAuthRef.workspaceIds));
+    // Additional READ relationships — a Project Management visibility grant
+    // (evaluated on the Activity's OWN Departments) or the recorded Creator
+    // with an effective activity.view. Never feeds any mutation flag below.
+    const grantView = !operationalView && (await activityVisibleByReadRelationship(session.user.id, session.user.role, { id: activity.id, departmentId: activity.departmentId }, activityAuthRef.workspaceIds));
     if (!operationalView && !grantView) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }

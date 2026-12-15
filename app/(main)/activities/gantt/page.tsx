@@ -1,5 +1,5 @@
 import { auth } from "@/lib/auth";
-import { activityGrantWhere, getEffectivePmVisibility, hasAnyActivityVisibility, operationalActivityIds, restrictedProjectActivityIds, RESTRICTED_PROJECT_TITLE } from "@/lib/services/pm-visibility-service";
+import { activityExtraReadWhere, activityGrantWhere, getEffectivePmVisibility, hasAnyActivityExtraRead, operationalActivityIds, restrictedProjectActivityIds, RESTRICTED_PROJECT_TITLE } from "@/lib/services/pm-visibility-service";
 import { prisma } from "@/lib/prisma";
 import { buildImplementationScopeWhere, getNavVisibilityFlags, hasEffectiveModulePermission } from "@/lib/services/department-scope-service";
 import { getModuleWorkspace } from "@/lib/services/workspace-service";
@@ -63,8 +63,8 @@ export default async function ActivityGanttPage({
   const effectiveDepartmentId =
     params.departmentId ?? (activeWorkspace.isAllSelected ? undefined : activeWorkspace.departmentId);
 
-  const pmVisibility = await getEffectivePmVisibility(session.user.id, session.user.role);
-  const hasActivityGrants = hasAnyActivityVisibility(pmVisibility);
+  // Additional read relationships: visibility grants and the Creator.
+  const hasActivityGrants = await hasAnyActivityExtraRead(session.user.id, session.user.role);
   if (!effectiveDepartmentId && !activeWorkspace.isAllSelected && !(hasActivityGrants && activeWorkspace.departments.length === 0)) {
     return activeWorkspace.departments.length === 0 ? (
       <NoWorkspaceState />
@@ -78,12 +78,18 @@ export default async function ActivityGanttPage({
   // below rather than leaking that department's activities.
   // Multi-Workspace: the Activity Gantt is implementation-based — Activities
   // whose OWN implementation Workspaces intersect the scope.
-  // ∪ read-only Activity visibility grants (narrowed only by an explicit
-  // ?departmentId=, never by the header's workspace).
+  // ∪ read-only Activity visibility grants and Creator visibility (narrowed
+  // only by an explicit ?departmentId=, never by the header's workspace).
   const operationalScope = !effectiveDepartmentId && !activeWorkspace.isAllSelected
     ? ({ denied: "no_workspace" } as const)
     : await buildImplementationScopeWhere(session.user.id, session.user.role, "activity.view", effectiveDepartmentId);
-  const grantScope = activityGrantWhere(pmVisibility, params.departmentId);
+  // An explicit ?departmentId= the user cannot access operationally stays
+  // denied unless a visibility GRANT covers it — the Creator relationship
+  // never opens a Department view.
+  const explicitDenied = !!params.departmentId && "denied" in operationalScope;
+  const grantScope = (explicitDenied
+    ? activityGrantWhere(await getEffectivePmVisibility(session.user.id, session.user.role), params.departmentId)
+    : await activityExtraReadWhere(session.user.id, session.user.role, params.departmentId, effectiveDepartmentId)) as Record<string, unknown> | null;
   const scope: Record<string, unknown> | { denied: string } =
     !grantScope ? operationalScope
     : "denied" in operationalScope ? grantScope
@@ -259,7 +265,9 @@ export default async function ActivityGanttPage({
   const activityIds = activities.map((a) => a.id);
   const rawDeps = activityIds.length > 0
     ? await prisma.activityDependency.findMany({
-        where: { OR: [{ predecessorId: { in: activityIds } }, { successorId: { in: activityIds } }] },
+        // Both ends must be rows this viewer is shown — an edge to a hidden
+        // Activity can't be drawn and must not leak that Activity's id.
+        where: { predecessorId: { in: activityIds }, successorId: { in: activityIds } },
         select: { id: true, predecessorId: true, successorId: true, type: true },
       })
     : [];

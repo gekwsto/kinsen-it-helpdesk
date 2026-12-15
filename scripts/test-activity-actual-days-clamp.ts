@@ -28,6 +28,7 @@ import { withImplementedBy } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import { prisma } from "@/lib/prisma";
+import { assertDisposableDatabase } from "./test-support-disposable-db";
 import { Role, AuthProvider, DepartmentRole, MembershipSource } from "@prisma/client";
 import { createDepartment } from "@/lib/services/department-service";
 import { actualDaysFromCompletion, workingDaysBetween, NO_HOLIDAYS } from "@/lib/date-only";
@@ -74,6 +75,9 @@ const RUN_ID = Date.now();
 const TAG = `aadc-${RUN_ID}`;
 
 async function main() {
+  // DESTRUCTIVE to authorization/configuration records — isolated disposable
+  // database only (scripts/run-in-disposable-db.ts). Never the shared DB.
+  await assertDisposableDatabase(prisma);
   // ══════════════════════ SECTION A — pure helper (no DB) ══════════════════════
   console.log("\n=== SECTION A — actualDaysFromCompletion: the clamp itself ===\n");
   const future = new Date("2026-10-10T00:00:00.000Z");

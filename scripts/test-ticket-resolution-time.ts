@@ -29,6 +29,7 @@ import * as React from "react";
 (globalThis as any).React = React;
 import { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { assertDisposableDatabase } from "./test-support-disposable-db";
 import { Role, AuthProvider, DepartmentRole, MembershipSource, RoleScope } from "@prisma/client";
 import { createDepartment } from "@/lib/services/department-service";
 import {
@@ -67,6 +68,9 @@ function findElementsByType(node: any, type: any, results: any[] = []): any[] {
 }
 
 async function main() {
+  // DESTRUCTIVE to authorization/configuration records — isolated disposable
+  // database only (scripts/run-in-disposable-db.ts). Never the shared DB.
+  await assertDisposableDatabase(prisma);
   const realNextServer = await import("next/server");
   mock.module("next/server", { namedExports: { ...realNextServer, after: (_cb: () => unknown) => {} } });
   mock.module("@/lib/web-push", { namedExports: { sendPushNotificationsToUser: async () => ({ subscriptionCount: 0, sentCount: 0 }) } });

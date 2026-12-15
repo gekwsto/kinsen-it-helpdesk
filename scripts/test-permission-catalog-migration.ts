@@ -23,6 +23,7 @@
 import fs from "fs";
 import path from "path";
 import { prisma } from "@/lib/prisma";
+import { assertDisposableDatabase } from "./test-support-disposable-db";
 
 let passed = 0;
 let failed = 0;
@@ -135,6 +136,9 @@ for (const { key, module } of SEED_CATALOGUE) (CANONICAL_KEYS_BY_MODULE[module] 
 for (const keys of Object.values(CANONICAL_KEYS_BY_MODULE)) keys.sort();
 
 async function main() {
+  // DESTRUCTIVE to authorization/configuration records — isolated disposable
+  // database only (scripts/run-in-disposable-db.ts). Never the shared DB.
+  await assertDisposableDatabase(prisma);
   await prisma.$connect();
 
   // Exact prior state of everything this test deliberately mutates, so
@@ -254,6 +258,21 @@ async function main() {
     check("Re-running the migration inserts zero additional RolePermission rows", rolePermCountAfterRerun === rolePermCountBeforeRerun);
     check("The manually-removed grant is STILL not restored after a second run", (await prisma.rolePermission.findUnique({ where: { roleKey_permissionId: { roleKey: "DEPARTMENT_MANAGER", permissionId: survivingPermission.id } } })) === null);
   } finally {
+    // Data protection: deleting a Permission cascades to EVERY RolePermission
+    // grant of it — including owner-configured grants on custom or built-in
+    // roles that the migration's canonical defaults cannot know about.
+    // Re-create every grant captured before the deletion (idempotent upsert),
+    // so a run never loses owner configuration. Assertions above are unchanged.
+    for (const [key, grants] of [["ticket.pending.reject", deletedPermissionAGrants], ["organization.tree.view", deletedPermissionBGrants]] as const) {
+      const perm = await prisma.permission.findUnique({ where: { key } }).catch(() => null);
+      if (!perm) continue;
+      for (const g of grants) {
+        if (!(await prisma.customRole.findUnique({ where: { key: g.roleKey }, select: { key: true } }).catch(() => null))) continue;
+        await prisma.rolePermission
+          .upsert({ where: { roleKey_permissionId: { roleKey: g.roleKey, permissionId: perm.id } }, update: {}, create: { roleKey: g.roleKey, permissionId: perm.id } })
+          .catch((err) => console.error(`Failed to restore ${g.roleKey}'s ${key} grant:`, err));
+      }
+    }
     // Restore the ONE genuine customization this test simulated removing —
     // everything else (the 2 deleted permissions, the stale description)
     // is already back to its correct canonical state via the migration

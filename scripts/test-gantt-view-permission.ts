@@ -38,6 +38,7 @@
 import fs from "fs/promises";
 import path from "path";
 import { prisma } from "@/lib/prisma";
+import { assertDisposableDatabase } from "./test-support-disposable-db";
 import { AuthProvider, DepartmentRole, Role, RoleScope } from "@prisma/client";
 import {
   getNavVisibilityFlags,
@@ -64,6 +65,9 @@ function printSummaryAndExit() {
 }
 
 async function main() {
+  // DESTRUCTIVE to authorization/configuration records — isolated disposable
+  // database only (scripts/run-in-disposable-db.ts). Never the shared DB.
+  await assertDisposableDatabase(prisma);
   // ══════════════════════ SECTION A — structural guard (no DB) ══════════════════════
   console.log("\n=== SECTION A — Gantt pages/sidebar gate on gantt.view AND the underlying entity-view permission ===\n");
 

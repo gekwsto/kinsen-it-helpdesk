@@ -47,6 +47,41 @@ async function visit(page: Page, path: string): Promise<string> {
   return page.locator("body").innerText();
 }
 
+/**
+ * The Gantt mounts only the rows in (and near) the viewport once a chart has
+ * more than ROW_WINDOW_THRESHOLD (150) rows (components/gantt/gantt-chart.tsx).
+ * On a populated database the fixture rows can sit far below the first
+ * window, so — like a real user — scroll the chart until each title is
+ * mounted (or the bottom is reached). Returns which titles were reached and
+ * the total row count rendered for the authorized dataset.
+ */
+async function ganttReach(page: Page, titles: string[]): Promise<{ found: Record<string, boolean>; texts: string }> {
+  const found: Record<string, boolean> = Object.fromEntries(titles.map((t) => [t, false]));
+  let seen = "";
+  const scroller = page.getByTestId("gantt-scroll");
+  if ((await scroller.count()) === 0) return { found, texts: await page.locator("body").innerText() };
+  await scroller.evaluate((el) => { el.scrollTop = 0; });
+  for (let i = 0; i < 2000; i++) {
+    const t = await scroller.innerText();
+    seen += "\n" + t;
+    for (const title of titles) if (t.includes(title)) found[title] = true;
+    if (titles.every((x) => found[x])) break;
+    const atBottom = await scroller.evaluate((el) => {
+      const before = el.scrollTop;
+      el.scrollTop = before + Math.max(200, el.clientHeight - 80);
+      return el.scrollTop === before;
+    });
+    await page.waitForTimeout(60);
+    if (atBottom) {
+      const last = await scroller.innerText();
+      seen += "\n" + last;
+      for (const title of titles) if (last.includes(title)) found[title] = true;
+      break;
+    }
+  }
+  return { found, texts: seen };
+}
+
 async function main() {
   const ids = { depts: [] as string[], users: [] as string[], projects: [] as string[], requests: [] as string[], tickets: [] as string[], subTypes: [] as string[], roleKeys: [] as string[], roleIds: [] as string[] };
   const browser = await chromium.launch();
@@ -105,7 +140,11 @@ async function main() {
     text = await visit(page, `/projects/${pB.id}`);
     check("A4. Project detail in a non-member Department renders, with its Activity", text.includes(`${T} Project B`) && text.includes(`${T} Activity B`) && !CRASH.test(text));
     text = await visit(page, "/projects/gantt?departmentId=all");
-    check("A5. Project Gantt (All Departments) renders both Projects", text.includes(`${T} Project A`) && text.includes(`${T} Project B`) && !CRASH.test(text), text.slice(0, 200));
+    {
+      // Rows beyond the 150-row render window are reached by scrolling.
+      const reach = await ganttReach(page, [`${T} Project A`, `${T} Project B`]);
+      check("A5. Project Gantt (All Departments) renders both Projects (reached by scrolling the windowed chart)", reach.found[`${T} Project A`] && reach.found[`${T} Project B`] && !CRASH.test(text), JSON.stringify(reach.found));
+    }
     text = await visit(page, "/activities/gantt");
     check("A6. Activity Gantt renders without the empty workspace state", !text.includes("No department access yet") && !CRASH.test(text));
     text = await visit(page, `/projects/resource-planning?departmentId=${B.id}`);
@@ -142,7 +181,10 @@ async function main() {
     text = await visit(pageB, `/projects/${pB.id}`);
     check("B3. Project detail renders without listing its Activity", text.includes(`${T} Project B`) && !text.includes(`${T} Activity B`));
     text = await visit(pageB, "/projects/gantt?departmentId=all");
-    check("B4. Project Gantt shows Projects but no Activity bars", text.includes(`${T} Project B`) && !text.includes(`${T} Activity B`), text.slice(0, 200));
+    {
+      const reach = await ganttReach(pageB, [`${T} Project B`]);
+      check("B4. Project Gantt shows Projects but no Activity bars", reach.found[`${T} Project B`] && !reach.texts.includes(`${T} Activity B`), JSON.stringify(reach.found));
+    }
     text = await visit(pageB, `/project-requests/${reqB.id}`);
     check("B5. Project Request detail is not exposed", !text.includes(`${T} Request B`));
     const poActivityApi = await pageB.request.get(`${BASE_URL}/api/activities?limit=200`);

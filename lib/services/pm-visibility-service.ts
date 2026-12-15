@@ -90,6 +90,61 @@ export const getEffectivePmVisibility = cache(async (userId: string, role: Role)
   return out;
 });
 
+// ─── Activity Creator visibility (owner-approved, Phase D) ─────────────────
+/**
+ * The recorded Creator (ProjectActivity.createdById, set server-side at
+ * creation) may READ that specific Activity when they hold an effective
+ * `activity.view` anywhere: a global/custom role, or an active membership in
+ * an active Department (hasEffectiveModulePermission — inactive memberships
+ * and Departments never count). Not required in the Activity's own
+ * Department. Read-only, like the visibility grants: never consulted by any
+ * operational helper (edit/delete/assign/status/notes/attachments/Ticket
+ * linking/creation). Empty for view-all roles and inactive users. Historical
+ * Activities with a null createdById simply never match.
+ */
+export const getCreatorViewEffective = cache(async (userId: string, role: Role): Promise<boolean> => {
+  if (canViewAllDepartments(role)) return false;
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { isActive: true, customRoleId: true } });
+  if (!user?.isActive) return false;
+  return hasEffectiveModulePermission(userId, role, user.customRoleId, "activity.view");
+});
+
+/** Creator predicate, narrowed by an explicit Department filter (owning or implementing Department). */
+function creatorWhere(userId: string, departmentId?: string | null): Prisma.ProjectActivityWhereInput {
+  const mine: Prisma.ProjectActivityWhereInput = { createdById: userId };
+  if (!departmentId) return mine;
+  return { AND: [mine, { OR: [{ departmentId }, { implementationWorkspaces: { some: { departmentId } } }] }] };
+}
+
+/**
+ * Every ADDITIONAL (non-operational) Activity READ relationship as one Prisma
+ * predicate: effective Activity visibility grants ∪ the Creator relationship.
+ * null when the user has neither. Used wherever Activity read scope is built.
+ */
+/**
+ * Extra READ relationships for Activity lists: visibility grants ∪ the
+ * Creator relationship. The two halves are narrowed independently:
+ *  - `departmentId` narrows the GRANT half (callers pass only an EXPLICIT
+ *    Department filter — the header can never select a grant-only Department);
+ *  - `creatorDepartmentId` narrows the CREATOR half and SHOULD be the
+ *    effective scope including the header workspace: a user's own Activities
+ *    follow the header like their operational ones (workspace scoping stays
+ *    intact); under "All Workspaces" / no workspace it is unnarrowed.
+ *    Defaults to `departmentId` when omitted.
+ */
+export async function activityExtraReadWhere(userId: string, role: Role, departmentId?: string | null, creatorDepartmentId: string | null | undefined = departmentId): Promise<Prisma.ProjectActivityWhereInput | null> {
+  const [v, creator] = await Promise.all([getEffectivePmVisibility(userId, role), getCreatorViewEffective(userId, role)]);
+  const parts = [activityGrantWhere(v, departmentId), creator ? creatorWhere(userId, creatorDepartmentId) : null].filter((w): w is Prisma.ProjectActivityWhereInput => !!w);
+  if (parts.length === 0) return null;
+  return parts.length === 1 ? parts[0] : { OR: parts };
+}
+
+/** True when the user has any additional Activity read relationship (grants or effective Creator visibility). */
+export async function hasAnyActivityExtraRead(userId: string, role: Role): Promise<boolean> {
+  const [v, creator] = await Promise.all([getEffectivePmVisibility(userId, role), getCreatorViewEffective(userId, role)]);
+  return hasAnyActivityVisibility(v) || creator;
+}
+
 export function hasAnyProjectVisibility(v: PmVisibility): boolean {
   return v.projectBelongsTo.length > 0 || v.projectImplementedBy.length > 0;
 }
@@ -159,10 +214,18 @@ export async function buildProjectReadListWhere(userId: string, role: Role, requ
   return unionScope(base as ScopeResult, projectGrantWhere(await getEffectivePmVisibility(userId, role), opts ? opts.grantDepartmentFilter : requestedDepartmentId));
 }
 
-/** READ list scope for Activities — same composition as buildProjectReadListWhere, with Activity grants. */
+/** READ list scope for Activities — same composition as buildProjectReadListWhere, with Activity grants and the Creator relationship. */
 export async function buildActivityReadListWhere(userId: string, role: Role, requestedDepartmentId?: string | null, opts?: GrantFilterOpts): Promise<ScopeResult> {
   const base = await buildActivityListWhere(userId, role, requestedDepartmentId);
-  return unionScope(base as ScopeResult, activityGrantWhere(await getEffectivePmVisibility(userId, role), opts ? opts.grantDepartmentFilter : requestedDepartmentId));
+  const grantFilter = opts ? opts.grantDepartmentFilter : requestedDepartmentId;
+  // A Department the user cannot access operationally stays DENIED unless a
+  // visibility grant covers it: the Creator relationship never opens a
+  // Department view (its Activities show under the user's own workspaces /
+  // "All Workspaces", and on their detail pages).
+  if ("denied" in (base as ScopeResult)) {
+    return unionScope(base as ScopeResult, activityGrantWhere(await getEffectivePmVisibility(userId, role), grantFilter) as Record<string, unknown> | null);
+  }
+  return unionScope(base as ScopeResult, (await activityExtraReadWhere(userId, role, grantFilter, requestedDepartmentId)) as Record<string, unknown> | null);
 }
 
 /** As a Prisma where (denied → no match). */
@@ -195,6 +258,25 @@ export async function activityVisibleByGrant(userId: string, role: Role, activit
 }
 
 /**
+ * Does an additional READ relationship (visibility grant or Creator) cover
+ * this Activity? Never consulted by mutation paths. `createdById` is read
+ * from the database when not supplied (never from the client).
+ */
+export async function activityVisibleByReadRelationship(
+  userId: string,
+  role: Role,
+  activity: { id: string; departmentId: string | null; createdById?: string | null },
+  workspaceIds?: string[]
+): Promise<boolean> {
+  if (await activityVisibleByGrant(userId, role, activity, workspaceIds)) return true;
+  if (!(await getCreatorViewEffective(userId, role))) return false;
+  const createdById = activity.createdById !== undefined
+    ? activity.createdById
+    : (await prisma.projectActivity.findUnique({ where: { id: activity.id }, select: { createdById: true } }))?.createdById ?? null;
+  return createdById === userId;
+}
+
+/**
  * READ access to one Project: the existing hasProjectViewAccess (operational
  * relationships) OR a Project visibility grant. For pages/GET endpoints only —
  * never as a gate for a mutation or for Activity creation.
@@ -204,11 +286,11 @@ export async function hasProjectReadAccess(userId: string, role: Role, customRol
   return projectVisibleByGrant(userId, role, project);
 }
 
-/** READ access to one Activity: the existing canViewActivity OR an Activity visibility grant. Read paths only. */
-export async function canReadActivity(a: Actor, activity: { id: string; departmentId: string | null }): Promise<boolean> {
+/** READ access to one Activity: the existing canViewActivity OR a visibility grant OR the Creator relationship. Read paths only. */
+export async function canReadActivity(a: Actor, activity: { id: string; departmentId: string | null; createdById?: string | null }): Promise<boolean> {
   const workspaceIds = await getActivityWorkspaceIds(activity.id);
   if (await canViewActivity(a, { id: activity.id, departmentId: activity.departmentId, workspaceIds })) return true;
-  return activityVisibleByGrant(a.userId, a.role, activity, workspaceIds);
+  return activityVisibleByReadRelationship(a.userId, a.role, activity, workspaceIds);
 }
 
 /** True when the user's ONLY access to this Project is a visibility grant (UI: hide/disable mutation controls). */
@@ -268,13 +350,30 @@ export async function operationalProjectIds(userId: string, role: Role, ids: str
   return new Set(rows.map((r) => r.id));
 }
 
+/**
+ * Of `ids`, the Activities the user may READ (operational rules ∪ grants ∪
+ * Creator). One query. Used to mask related-record metadata (dependency
+ * endpoints) so an unreadable Activity's title/status/link never leaves the
+ * server.
+ */
+export async function readableActivityIds(userId: string, role: Role, ids: string[]): Promise<Set<string>> {
+  const unique = [...new Set(ids)];
+  if (unique.length === 0) return new Set();
+  const scope = await viewableActivityReadWhere(userId, role);
+  const rows = await prisma.projectActivity.findMany({ where: { AND: [{ id: { in: unique } }, scope] }, select: { id: true } });
+  return new Set(rows.map((r) => r.id));
+}
+
+/** Neutral label for a related Activity the viewer cannot read (no id, no link, no status). */
+export const RESTRICTED_ACTIVITY_TITLE = "Restricted activity";
+
 /** Neutral parent-Project label for an Activity seen only through a grant whose Project the viewer cannot read. */
 export const RESTRICTED_PROJECT_TITLE = "Restricted project";
 
 /**
  * Of `rows` (Activities already authorized for READ), the ids whose parent
  * Project must be shown as restricted: the Activity is visible ONLY through a
- * read-only grant, and the viewer cannot read its Project. Operationally
+ * read-only relationship (grant or Creator), and the viewer cannot read its Project. Operationally
  * visible Activities keep the existing behaviour unchanged. Two bulk queries,
  * never per row; nothing for users without Activity grants.
  */
@@ -284,8 +383,7 @@ export async function restrictedProjectActivityIds(
   rows: { id: string; projectId: string | null }[]
 ): Promise<Set<string>> {
   const out = new Set<string>();
-  const v = await getEffectivePmVisibility(userId, role);
-  if (!hasAnyActivityVisibility(v)) return out;
+  if (!(await hasAnyActivityExtraRead(userId, role))) return out;
   const withProject = rows.filter((r) => r.projectId);
   if (withProject.length === 0) return out;
   const opIds = await operationalActivityIds(userId, role, withProject.map((r) => r.id));

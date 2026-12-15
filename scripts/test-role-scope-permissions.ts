@@ -139,23 +139,39 @@ async function main() {
   if (!testPerm) {
     check("activity.assignable permission is seeded", false);
   } else {
-    const projectManagerRole = roleByKey.get("PROJECT_MANAGER")!;
-    // PROJECT_MANAGER already has activity.assignable seeded (see prisma/seed.ts) — remove then re-add to prove both directions persist.
-    await prisma.rolePermission.deleteMany({ where: { roleKey: projectManagerRole.key, permissionId: testPerm.id } });
-    const afterRemove = await prisma.rolePermission.findUnique({
-      where: { roleKey_permissionId: { roleKey: projectManagerRole.key, permissionId: testPerm.id } },
+    // Non-destructive: exercise add/remove persistence on a fixture
+    // DEPARTMENT-scope role created for this run only, never on a built-in or
+    // owner-configured role (owner authorization data must not be touched).
+    const fixtureKey = `TEST_ROLE_SCOPE_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const fixtureRole = await prisma.customRole.create({
+      data: { key: fixtureKey, name: `Test role scope ${fixtureKey}`, isBuiltIn: false, scope: "DEPARTMENT" as any, isActive: true },
     });
-    check("Removing a permission persists (no longer found)", afterRemove === null);
+    try {
+      await prisma.rolePermission.create({ data: { roleKey: fixtureRole.key, permissionId: testPerm.id } });
+      const afterAdd = await prisma.rolePermission.findUnique({
+        where: { roleKey_permissionId: { roleKey: fixtureRole.key, permissionId: testPerm.id } },
+      });
+      check("Adding a permission to a department-scope role persists", afterAdd !== null);
 
-    await prisma.rolePermission.upsert({
-      where: { roleKey_permissionId: { roleKey: projectManagerRole.key, permissionId: testPerm.id } },
-      update: {},
-      create: { roleKey: projectManagerRole.key, permissionId: testPerm.id },
-    });
-    const afterAdd = await prisma.rolePermission.findUnique({
-      where: { roleKey_permissionId: { roleKey: projectManagerRole.key, permissionId: testPerm.id } },
-    });
-    check("Re-adding the permission persists (restored to its seeded default)", afterAdd !== null);
+      await prisma.rolePermission.deleteMany({ where: { roleKey: fixtureRole.key, permissionId: testPerm.id } });
+      const afterRemove = await prisma.rolePermission.findUnique({
+        where: { roleKey_permissionId: { roleKey: fixtureRole.key, permissionId: testPerm.id } },
+      });
+      check("Removing a permission persists (no longer found)", afterRemove === null);
+
+      await prisma.rolePermission.upsert({
+        where: { roleKey_permissionId: { roleKey: fixtureRole.key, permissionId: testPerm.id } },
+        update: {},
+        create: { roleKey: fixtureRole.key, permissionId: testPerm.id },
+      });
+      const afterReAdd = await prisma.rolePermission.findUnique({
+        where: { roleKey_permissionId: { roleKey: fixtureRole.key, permissionId: testPerm.id } },
+      });
+      check("Re-adding the permission persists", afterReAdd !== null);
+    } finally {
+      await prisma.rolePermission.deleteMany({ where: { roleKey: fixtureRole.key } });
+      await prisma.customRole.delete({ where: { id: fixtureRole.id } });
+    }
   }
 
   console.log("\nTesting built-in role delete protection (direct DB check, same rule the route enforces)...\n");

@@ -1,5 +1,5 @@
 import { auth } from "@/lib/auth";
-import { buildActivityReadListWhere, buildProjectReadListWhere, getEffectivePmVisibility, hasAnyActivityVisibility, restrictedProjectActivityIds, RESTRICTED_PROJECT_TITLE, withGrantedDepartmentOptions } from "@/lib/services/pm-visibility-service";
+import { hasAnyActivityExtraRead, buildActivityReadListWhere, buildProjectReadListWhere, getEffectivePmVisibility, hasAnyActivityVisibility, restrictedProjectActivityIds, RESTRICTED_PROJECT_TITLE, withGrantedDepartmentOptions } from "@/lib/services/pm-visibility-service";
 import { prisma } from "@/lib/prisma";
 import { getAccessibleDepartmentSummaries, getNavVisibilityFlags } from "@/lib/services/department-scope-service";
 import { getModuleWorkspace } from "@/lib/services/workspace-service";
@@ -138,7 +138,7 @@ export default async function ActivitiesPage({
   // Read-only Project Management visibility grants: never require the
   // header's operational workspace (grant Departments are not workspaces).
   const pmVisibility = await getEffectivePmVisibility(session.user.id, session.user.role);
-  const hasActivityGrants = hasAnyActivityVisibility(pmVisibility);
+  const hasActivityGrants = hasAnyActivityVisibility(pmVisibility) || (await hasAnyActivityExtraRead(session.user.id, session.user.role));
   if (!activeWorkspace.departmentId && !activeWorkspace.isAllSelected && !(hasActivityGrants && activeWorkspace.departments.length === 0)) {
     return activeWorkspace.departments.length === 0 ? (
       <NoWorkspaceState />
@@ -152,8 +152,8 @@ export default async function ActivitiesPage({
   // permission by buildActivityListWhere below (never trusted as-is).
   const effectiveDepartmentId = params.departmentId ?? (activeWorkspace.isAllSelected ? undefined : activeWorkspace.departmentId);
 
-  // Operational half follows the header (as before); the grant half is
-  // narrowed only by an explicit ?departmentId=.
+  // Operational half and the Creator half follow the header (as before); the
+  // grant half is narrowed only by an explicit ?departmentId=.
   const scope = await buildActivityReadListWhere(session.user.id, session.user.role, effectiveDepartmentId, { grantDepartmentFilter: params.departmentId });
   if ("denied" in scope) {
     return (

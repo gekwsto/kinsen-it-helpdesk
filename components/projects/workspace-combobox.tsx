@@ -10,6 +10,8 @@ export interface WorkspaceComboboxOption {
   name: string;
   /** Searchable; shown after the name only when another option has the same name (same-named Departments in different Companies). */
   companyName?: string | null;
+  /** Optional secondary line (e.g. a Project's "Department · Company"); rendered under the name, searchable. Omitted by existing Department usages. */
+  detail?: string | null;
 }
 
 const REMOTE_SEARCH_DEBOUNCE_MS = 300;
@@ -161,7 +163,7 @@ export function WorkspaceCombobox({
 
   const trimmedQuery = query.trim();
   const localFiltered = trimmedQuery
-    ? workspaces.filter((w) => matchesSearch(trimmedQuery, [w.name, w.companyName]))
+    ? workspaces.filter((w) => matchesSearch(trimmedQuery, [w.name, w.companyName, w.detail ?? null]))
     : workspaces;
   // Local (already-loaded) matches merged with whatever the remote search
   // has found so far for this exact query — never a replacement, since the
@@ -249,7 +251,14 @@ export function WorkspaceCombobox({
                     w.id === value && "bg-accent/50"
                   )}
                 >
-                  <span className="truncate">{displayName(w)}</span>
+                  {w.detail ? (
+                    <span className="min-w-0">
+                      <span className="block truncate">{displayName(w)}</span>
+                      <span className="block truncate text-xs text-muted-foreground">{w.detail}</span>
+                    </span>
+                  ) : (
+                    <span className="truncate">{displayName(w)}</span>
+                  )}
                   {w.id === value && <Check className="h-3.5 w-3.5 flex-shrink-0 ml-2" />}
                 </button>
               ))

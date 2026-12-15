@@ -82,7 +82,12 @@ async function main() {
   // create route again.
   const finishBlockOf = (src: string) => src.slice(src.indexOf("const finish = () => {"), src.indexOf("};", src.indexOf("const finish = () => {")));
   check("A8. Continuing after partial failure only ever calls router.push (via the shared `finish` helper, standalone's own branch) — it never re-invokes attachments.submit or POSTs to the create route again", /router\.push\(`\/projects\/\$\{attachments\.createdEntity!\.id\}`\)/.test(finishBlockOf(projectFormSrc)) && /onContinue=\{finish\}/.test(projectFormSrc));
-  check("A8b. ...same for Activities", /router\.push\(`\/activities\/\$\{attachments\.createdEntity!\.id\}`\)/.test(finishBlockOf(activityFormSrc)) && /onContinue=\{finish\}/.test(activityFormSrc));
+  // Phase D: the Activity form navigates to the server-computed accessible
+  // destination (nextHref — the Activity, or its Project / the dashboard when
+  // the creator cannot read it), falling back to the Activity. Still ONLY a
+  // router.push — never a resubmit / second create POST.
+  const activityFinish = finishBlockOf(activityFormSrc);
+  check("A8b. ...same for Activities", /router\.push\(attachments\.createdEntity!\.nextHref \?\? `\/activities\/\$\{attachments\.createdEntity!\.id\}`\)/.test(activityFinish) && !/attachments\.submit|fetch\(/.test(activityFinish) && /onContinue=\{finish\}/.test(activityFormSrc));
   check("A9. Once the entity is created, the ORIGINAL form is replaced (not merely disabled) — nothing left in the tree that could resubmit it", /if \(attachments\.createdEntity && attachments\.entries\.length > 0\)/.test(projectFormSrc) && /if \(attachments\.createdEntity && attachments\.entries\.length > 0\)/.test(activityFormSrc));
 
   const projectRouteSrc = await fs.readFile("app/api/projects/route.ts", "utf8");
@@ -94,7 +99,9 @@ async function main() {
   const newProjectPageSrc = await fs.readFile("app/(main)/projects/new/page.tsx", "utf8");
   const newActivityPageSrc = await fs.readFile("app/(main)/activities/new/page.tsx", "utf8");
   check("A12. Project create-only-vs-edit capability is computed server-side via hasEffectiveEntityPermission (the canonical union), never assumed from create", /hasEffectiveEntityPermission\(session\.user\.id, session\.user\.role, session\.user\.customRoleId, d\.id, "project\.edit"\)/.test(newProjectPageSrc));
-  check("A13. Activity create-only-vs-edit capability likewise computed via hasEffectiveEntityPermission against activity.edit", /hasEffectiveEntityPermission\(session\.user\.id, session\.user\.role, session\.user\.customRoleId, departmentId, "activity\.edit"\)/.test(newActivityPageSrc));
+  // The page now computes it per candidate Department (idsWhere(...)) —
+  // the same canonical union, just over each Department id.
+  check("A13. Activity create-only-vs-edit capability likewise computed via hasEffectiveEntityPermission against activity.edit", /hasEffectiveEntityPermission\(session\.user\.id, session\.user\.role, session\.user\.customRoleId, (departmentId|id), "activity\.edit"\)/.test(newActivityPageSrc) && /editableDepartmentIds=\{editableDepartmentIds\}/.test(newActivityPageSrc));
   check("A14. Neither page ever uses active workspace AS the authorization decision for attachments (getActiveWorkspace is only consulted for the pre-existing department resolution, never re-purposed as a permission check)", !/getActiveWorkspace\([^)]*\)[\s\S]{0,80}"(project|activity)\.edit"/.test(newProjectPageSrc + newActivityPageSrc));
   check("A15. The client only checks SET MEMBERSHIP, never decides the permission itself", /editableDepartmentIds\.includes\(departmentId\)/.test(projectFormSrc));
 
@@ -321,7 +328,11 @@ async function main() {
     check("Exactly the two existing Project/Activity attachment models remain — no third such model was added", (schemaSrc.match(/^model (Project|Activity)Attachment /gm) ?? []).length === 2);
     const migrationDirs = await fs.readdir("prisma/migrations");
     const attachmentMigrations = migrationDirs.filter((d) => /attachment/i.test(d));
-    check("No NEW attachment-related migration beyond the two already-established ones (Activity, Project)", attachmentMigrations.length === 2);
+    // Exact allow-list (stricter than a count): the two create-with-attachments
+    // models + the approved Ticket attachment retry-identity migration
+    // (durable attachment storage, b35df3a — Ticket tables only).
+    const allowedAttachmentMigrations = ["20260915101800_add_activity_attachments", "20260925090000_add_project_attachments", "20261118202949_add_attachment_and_history_retry_identity"];
+    check("No NEW attachment-related migration beyond the established ones (Activity, Project, Ticket retry identity)", attachmentMigrations.length === allowedAttachmentMigrations.length && attachmentMigrations.every((d) => allowedAttachmentMigrations.includes(d)), attachmentMigrations.join(", "));
   } finally {
     console.log("\nCleaning up test data...\n");
     const cleanupSteps: Array<[string, () => Promise<unknown>]> = [

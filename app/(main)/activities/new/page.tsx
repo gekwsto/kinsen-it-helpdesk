@@ -134,6 +134,9 @@ export default async function NewActivityPage({
       editableDepartmentIds={editableDepartmentIds}
       projectCreateDepartmentIds={projectCreateDepartmentIds}
       projectEditDepartmentIds={projectEditDepartmentIds}
+      // Standalone Activities need activity.create in their own Department
+      // (unchanged rule); elsewhere the form requires a Project.
+      standaloneDepartmentIds={creatableDepartments.map((d) => d.id)}
     />
   );
 }

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { buildActivityReadListWhere, canReadActivity } from "@/lib/services/pm-visibility-service";
+import { buildActivityReadListWhere, canReadActivity, readableActivityIds, RESTRICTED_ACTIVITY_TITLE } from "@/lib/services/pm-visibility-service";
 import { activityAccess } from "@/lib/services/workspace-authorization-service";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
@@ -52,7 +52,28 @@ export async function GET(req: NextRequest) {
     orderBy: { createdAt: "asc" },
   });
 
-  return NextResponse.json(deps);
+  // Privacy: each endpoint is authorized independently. An endpoint the
+  // viewer cannot READ is replaced by a neutral placeholder — no id, title,
+  // status or link — and its id is removed from the edge too. The stored
+  // dependency itself is never altered.
+  const readable = await readableActivityIds(session.user.id, session.user.role, deps.flatMap((d) => [d.predecessorId, d.successorId]));
+  const restricted = { id: null, title: RESTRICTED_ACTIVITY_TITLE, status: null, restricted: true };
+  const masked = deps.map((d) => {
+    const predOk = readable.has(d.predecessorId);
+    const succOk = readable.has(d.successorId);
+    return {
+      ...d,
+      predecessorId: predOk ? d.predecessorId : null,
+      successorId: succOk ? d.successorId : null,
+      predecessor: predOk ? d.predecessor : restricted,
+      successor: succOk ? d.successor : restricted,
+    };
+  })
+    // Without an activityId, an edge where NEITHER end is readable is never returned
+    // (the where-clause already guarantees one readable end; kept fail-closed).
+    .filter((d) => d.predecessorId !== null || d.successorId !== null);
+
+  return NextResponse.json(masked);
 }
 
 // POST /api/dependencies

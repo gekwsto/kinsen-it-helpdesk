@@ -1,5 +1,5 @@
 import { ActivityStatus, Prisma, Role } from "@prisma/client";
-import { activityGrantWhere, getEffectivePmVisibility, projectGrantWhere, projectVisibilityDepartmentIds } from "@/lib/services/pm-visibility-service";
+import { activityExtraReadWhere, getEffectivePmVisibility, projectGrantWhere, projectVisibilityDepartmentIds } from "@/lib/services/pm-visibility-service";
 import { prisma } from "@/lib/prisma";
 import { buildActivityListWhere, buildImplementationScopeWhere, coversAllDepartments, resolveWorkspaceScopeDepartments, getAccessibleDepartmentSummaries } from "@/lib/services/department-scope-service";
 import { getActivityStatusDisplayConfigsForDepartments } from "@/lib/services/activity-status-config";
@@ -149,7 +149,8 @@ export async function resolveProjectGanttScope(
       "denied" in operationalScope ? { id: { in: [] } } : parts.length === 0 ? undefined : parts.length === 1 ? parts[0] : { AND: parts };
     // Activity bars: each Activity independently — operational rule ∪ its
     // OWN Activity visibility grant (a Project grant never shows Activities).
-    const activityGrant = activityGrantWhere(pmVisibility, grantDepartmentFilter);
+    // Grant half: explicit filter only; Creator half follows the effective scope (header included).
+    const activityGrant = await activityExtraReadWhere(userId, role, grantDepartmentFilter, effectiveDepartmentId);
     activityScopeWhere = !activityGrant || !operationalActivities ? operationalActivities : { OR: [operationalActivities, activityGrant] };
   }
   return {

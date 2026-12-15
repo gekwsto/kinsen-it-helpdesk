@@ -184,8 +184,14 @@ async function main() {
     await waitForHydrated(tp, "#title", 60000);
     check("B2. Project field is required (label 'Project', not '(optional)')", (await actDialog.locator('label[for="activity-project"]').innerText()).trim() === "Project");
     await actDialog.locator("#activity-project").click();
+    // Phase D: each Project option is "<title>\n<Department · Company>" — compare the title line.
     const opts = (await tp.getByRole("option").allInnerTexts()).map((x) => x.trim());
-    check("B3. no 'No project' option; the Project is offered", !opts.includes("No project") && opts.includes(`${T} Project`), JSON.stringify(opts));
+    const optTitles = opts.map((x) => x.split("\n")[0].trim());
+    check(
+      "B3. no 'No project' option; the Project is offered (with its Department · Company label)",
+      !optTitles.some((x) => x.startsWith("No project")) && optTitles.includes(`${T} Project`) && opts.some((x) => x.startsWith(`${T} Project\n`) && x.includes(" · ")),
+      JSON.stringify(opts)
+    );
     await tp.getByRole("option", { name: `${T} Project` }).click();
     await tp.fill("#title", `${T} From Ticket`);
     await pickImplementedBy(tp, lbl.D2);

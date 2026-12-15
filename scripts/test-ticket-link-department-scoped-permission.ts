@@ -201,7 +201,10 @@ async function main() {
     // the linked Project/Activity (department match never bypasses record
     // visibility) — so the role also holds project.view/activity.view. The
     // link-only case is asserted separately (4z) below.
-    const grantKeys = ["ticket.view", "ticket.changeStatus", "ticket.linkProjectActivity", "project.view", "activity.view"];
+    // Approved Ticket model: detail access is LIST-BASED — department-wide
+    // Ticket visibility needs ticket.view.all on the membership's effective
+    // role (ticket.view alone = own/assigned/shared only; asserted at 3z).
+    const grantKeys = ["ticket.view", "ticket.view.all", "ticket.changeStatus", "ticket.linkProjectActivity", "project.view", "activity.view"];
     for (const key of grantKeys) {
       const perm = await prisma.permission.findUniqueOrThrow({ where: { key } });
       await prisma.rolePermission.create({ data: { roleKey: deptAdminRole.key, permissionId: perm.id } });
@@ -253,7 +256,7 @@ async function main() {
     // ── 2/3. The UI permission resolves to true for a Department A ticket ──
     console.log("\n2/3. UI: canLinkProjectActivity resolves TRUE on the Department A ticket detail page for this user ===\n");
     const detailA = await renderTicketDetail(ticketA.id);
-    check("3a. Ticket detail page renders (canViewTicket now passes via ticket.view)", !("redirectTo" in detailA));
+    check("3a. Ticket detail page renders (canViewTicket passes via ticket.view + ticket.view.all — list-based)", !("redirectTo" in detailA));
     if (!("redirectTo" in detailA)) {
       check("3b. canLinkProjectActivity resolves TRUE for this Department A ticket", detailA.canLinkProjectActivity === true);
     }
@@ -274,6 +277,37 @@ async function main() {
       const denied = await ticketPATCH(jsonReq(`http://localhost/api/tickets/${ticketA.id}`, { projectId: projectA.id }, "PATCH"), { params: Promise.resolve({ id: ticketA.id }) });
       currentSession = prevSession;
       check("4z. Link permission but NO project.view on the target → 403 forbidden_link_target (Decision 1)", denied.status === 403 && (await denied.json()).code === "forbidden_link_target");
+      // 3z. List-based read: ticket.view WITHOUT ticket.view.all never opens
+      // another requester's department Ticket detail.
+      currentSession = { user: { id: linkOnlyUser.id, role: Role.USER, customRoleId: null } } as any;
+      const listBased = await renderTicketDetail(ticketA.id);
+      currentSession = prevSession;
+      check("3z. ticket.view alone (no ticket.view.all) -> the other requester's Department A Ticket detail redirects (list-based model)", "redirectTo" in listBased);
+
+      // 4y. Activity Creator visibility (read-only) never authorizes linking:
+      // the linkOnlyUser holds activity.view in Department B (so Creator
+      // visibility is effective) and created a Department A Activity it has
+      // no operational view of.
+      const viewOnlyRole = await prisma.customRole.create({ data: { key: `${TAG}-activity-view-only`, name: "Activity view only", isBuiltIn: false, scope: RoleScope.DEPARTMENT, isActive: true } });
+      customRoleKeys.push(viewOnlyRole.key);
+      await prisma.rolePermission.create({ data: { roleKey: viewOnlyRole.key, permissionId: (await prisma.permission.findUniqueOrThrow({ where: { key: "activity.view" } })).id } });
+      await membershipFixture.create({ data: { userId: linkOnlyUser.id, departmentId: deptB.id, role: DepartmentRole.VIEWER, customRoleId: viewOnlyRole.id, source: MembershipSource.MANUAL, isActive: true } });
+      const creatorActivity = await fixtureCreateActivity(prisma, {
+        data: { title: `${TAG} Creator Activity A`, status: ActivityStatus.TODO, priority: ActivityPriority.MEDIUM, departmentId: deptA.id, createdById: linkOnlyUser.id },
+      });
+      activityIds.push(creatorActivity.id);
+      const { canReadActivity } = await import("@/lib/services/pm-visibility-service");
+      const { canViewActivity, getActivityWorkspaceIds } = await import("@/lib/services/workspace-authorization-service");
+      const creatorActor = { userId: linkOnlyUser.id, role: Role.USER, customRoleId: null };
+      const creatorReads = await canReadActivity(creatorActor, { id: creatorActivity.id, departmentId: creatorActivity.departmentId, createdById: linkOnlyUser.id });
+      const creatorOperational = await canViewActivity(creatorActor, { id: creatorActivity.id, departmentId: creatorActivity.departmentId, workspaceIds: await getActivityWorkspaceIds(creatorActivity.id) });
+      check("4y. (precondition) the Creator CAN read its Activity read-only, but has no operational view", creatorReads === true && creatorOperational === false, `read=${creatorReads} op=${creatorOperational}`);
+      currentSession = { user: { id: linkOnlyUser.id, role: Role.USER, customRoleId: null } } as any;
+      const creatorLink = await ticketPATCH(jsonReq(`http://localhost/api/tickets/${ticketA.id}`, { activityId: creatorActivity.id }, "PATCH"), { params: Promise.resolve({ id: ticketA.id }) });
+      currentSession = prevSession;
+      const creatorLinkBody = await creatorLink.json().catch(() => ({}));
+      check("4y. Creator-only visibility does NOT authorize linking that Activity to a Ticket -> 403 forbidden_link_target", creatorLink.status === 403 && creatorLinkBody.code === "forbidden_link_target", `got ${creatorLink.status} ${JSON.stringify(creatorLinkBody)}`);
+      check("4y. ...and the Ticket was not modified", (await prisma.ticket.findUnique({ where: { id: ticketA.id }, select: { activityId: true } }))?.activityId == null);
     }
 
     // ── 4. Direct backend linking succeeds ──
@@ -489,8 +523,18 @@ async function main() {
     const createLinkedRes = await createTicketPOST(
       jsonReq("http://localhost/api/tickets", { title: `${TAG} created-linked`, description: "fixture description long enough", projectId: projectA.id })
     );
-    check("Bonus a. Creating a ticket pre-linked to a Department A project (inherits A as destination) -> 201", createLinkedRes.status === 201, `got ${createLinkedRes.status}: ${JSON.stringify(await createLinkedRes.clone().json().catch(() => ({})))}`);
-    const createdLinked = await createLinkedRes.json().catch(() => null);
+    // Approved Ticket model: Department A is this user's OWN department, so
+    // creation there is refused unless ticket.createOwnDepartment covers it
+    // (independent of the link permission).
+    const ownDeptBody = await createLinkedRes.json().catch(() => ({}));
+    check("Bonus a0. Without ticket.createOwnDepartment, a ticket pre-linked to an OWN-department (A) project -> 403 own_department_ticket_creation_not_allowed", createLinkedRes.status === 403 && ownDeptBody.code === "own_department_ticket_creation_not_allowed", `got ${createLinkedRes.status}`);
+    check("Bonus a0. ...and no ticket was created", (await prisma.ticket.count({ where: { title: `${TAG} created-linked` } })) === 0);
+    await prisma.rolePermission.create({ data: { roleKey: deptAdminRole.key, permissionId: (await prisma.permission.findUniqueOrThrow({ where: { key: "ticket.createOwnDepartment" } })).id } });
+    const createLinkedRes2 = await createTicketPOST(
+      jsonReq("http://localhost/api/tickets", { title: `${TAG} created-linked`, description: "fixture description long enough", projectId: projectA.id })
+    );
+    check("Bonus a. With ticket.createOwnDepartment on the Department A role, creating a ticket pre-linked to a Department A project (inherits A as destination) -> 201", createLinkedRes2.status === 201, `got ${createLinkedRes2.status}: ${JSON.stringify(await createLinkedRes2.clone().json().catch(() => ({})))}`);
+    const createdLinked = await createLinkedRes2.json().catch(() => null);
     if (createdLinked?.id) ticketIds.push(createdLinked.id);
     check("Bonus b. ...and is genuinely linked to that project", createdLinked?.projectId === projectA.id);
 

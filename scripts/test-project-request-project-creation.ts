@@ -41,6 +41,23 @@ import * as React from "react";
 (globalThis as any).React = React;
 import fs from "fs/promises";
 
+// Fixture holidays (deterministic; two fall inside ranges checked below:
+// Tue 2026-03-10 and Tue 2026-11-17).
+const FIXTURE_HOLIDAYS = ["2026-01-06", "2026-03-10", "2026-04-13", "2026-05-01", "2026-11-17"];
+/** Independent oracle: Mon–Fri in [start, finish] inclusive minus FIXTURE_HOLIDAYS; null when finish < start. */
+function wd(start: string, finish: string): number | null {
+  const a = Date.parse(`${start}T00:00:00Z`);
+  const b = Date.parse(`${finish}T00:00:00Z`);
+  if (b < a) return null;
+  let n = 0;
+  for (let t = a; t <= b; t += 86400000) {
+    const d = new Date(t);
+    const dow = d.getUTCDay();
+    if (dow !== 0 && dow !== 6 && !FIXTURE_HOLIDAYS.includes(d.toISOString().slice(0, 10))) n++;
+  }
+  return n;
+}
+
 let passed = 0;
 let failed = 0;
 function check(label: string, condition: boolean, detail?: string) {
@@ -88,6 +105,20 @@ async function main() {
   // ══════════════════════ SECTION A — schema/source checks (no DOM, no DB) ══════════════════════
   console.log("\n=== SECTION A — schema shape, isolation from manual creation, client-side gates ===\n");
   const { createProjectFromRequestSchema, createProjectSchema, projectRequestApprovalDecisionSchema } = await import("@/lib/validations");
+
+  // Approved working-day rule (pure, against the deterministic fixture calendar).
+  {
+    const { calculateProjectDurationDays } = await import("@/lib/project-duration");
+    const { buildWorkingCalendar } = await import("@/lib/date-only");
+    const cal = buildWorkingCalendar(FIXTURE_HOLIDAYS);
+    check("WD1. Same working day (Thu 2026-10-01) = 1", calculateProjectDurationDays("2026-10-01", "2026-10-01", cal) === 1);
+    check("WD2. Same weekend day (Sat 2026-10-03) = 0", calculateProjectDurationDays("2026-10-03", "2026-10-03", cal) === 0);
+    check("WD3. Same holiday (Tue 2026-11-17, fixture holiday) = 0", calculateProjectDurationDays("2026-11-17", "2026-11-17", cal) === 0);
+    check("WD4. Both dates counted: Thu 2026-10-01 -> Mon 2026-10-05 = 3", calculateProjectDurationDays("2026-10-01", "2026-10-05", cal) === 3);
+    check("WD5. Holiday inside the range is excluded: Mon 2026-03-09 -> Wed 2026-03-11 = 2", calculateProjectDurationDays("2026-03-09", "2026-03-11", cal) === 2);
+    check("WD6. Finish before start keeps the existing invalid result (null)", calculateProjectDurationDays("2026-10-05", "2026-10-01", cal) === null);
+    check("WD7. The test oracle agrees with production on every checked range", [["2026-01-01", "2026-06-01"], ["2026-11-01", "2026-12-01"], ["2026-03-01", "2026-03-11"], ["2026-03-02", "2026-03-17"]].every(([a, b]) => wd(a, b) === calculateProjectDurationDays(a, b, cal)));
+  }
 
   check(
     "1. projectRequestApprovalDecisionSchema no longer accepts/requires projectOwnerId at all — Project setup moved to its own separate step",
@@ -232,6 +263,22 @@ async function main() {
         if (rows.length > 1) return { outcome: "ambiguous" as const, count: rows.length };
         return { outcome: "unique" as const, user: rows[0] };
       },
+    },
+  });
+
+  // Deterministic Working Days Calendar fixture: the routes compute durations
+  // against THIS holiday set, never whatever holidays the local DB holds.
+  // Approved rule (v2): Mon–Fri, start AND finish both counted, holidays
+  // excluded; finish before start -> no value (lib/date-only.ts).
+  const realCalendarService = await import("@/lib/services/working-calendar-service");
+  const { buildWorkingCalendar } = await import("@/lib/date-only");
+  const fixtureCalendar = () => buildWorkingCalendar(FIXTURE_HOLIDAYS);
+  mock.module("@/lib/services/working-calendar-service", {
+    namedExports: {
+      ...realCalendarService,
+      listActiveHolidayDates: async () => [...FIXTURE_HOLIDAYS],
+      loadWorkingCalendar: async () => fixtureCalendar(),
+      getWorkingCalendarForRequest: async () => fixtureCalendar(),
     },
   });
 
@@ -577,7 +624,7 @@ async function main() {
 
     // ══════════════════════ 25/26. Expected Total Initial Days — server-computed, immutable baseline ══════════════════════
     console.log("\n=== 25/26. Expected Total Initial Days is computed server-side; a forged client value is ignored ===\n");
-    check("25. Thu 2026-10-01 -> Mon 2026-10-05 = 2 working days (weekend excluded)", mappingProject.expectedTotalInitialDays === 2);
+    check(`25. Thu 2026-10-01 -> Mon 2026-10-05 = ${wd("2026-10-01", "2026-10-05")} working days (both dates counted, weekend excluded)`, wd("2026-10-01", "2026-10-05") === 3 && mappingProject.expectedTotalInitialDays === 3);
 
     const zeroDaysRequest = await submitThrough(`PR Creation ZeroDays ${RUN_ID}`, "approve", finalApprover);
     currentSession = { user: { id: finalApprover.id, role: Role.USER, customRoleId: null } };
@@ -589,7 +636,7 @@ async function main() {
     const zeroDaysBody = await zeroDaysRes.json();
     projectIds.push(zeroDaysBody.id);
     const zeroDaysProject = await prisma.project.findUniqueOrThrow({ where: { id: zeroDaysBody.id } });
-    check("25. ...persists as 0 days, the server's own calculation", zeroDaysProject.expectedTotalInitialDays === 0);
+    check("25. ...same working day persists as 1 day (inclusive rule), the server's own calculation", zeroDaysProject.expectedTotalInitialDays === 1);
     check("26. ...and the forged client value (9999) was completely ignored — the field isn't even on the schema", zeroDaysProject.expectedTotalInitialDays !== 9999);
 
     // ══════════════════════ 27. Expense Type must be ACTIVE at creation time ══════════════════════
@@ -630,8 +677,8 @@ async function main() {
     check("13. PATCHing Expected Start/Finish to very different dates -> 200", dateEditRes.status === 200);
     const dateEditBody = await dateEditRes.json();
     check(
-      "13. ...expectedTotalInitialDays (automatic mode) is RECALCULATED from the new dates: 2026-01-01 -> 2026-06-01 = 107 working days",
-      baselineBeforeDateEdit === 2 && dateEditBody.expectedTotalInitialDays === 107 && dateEditBody.expectedTotalInitialDaysOverridden === false
+      `13. ...expectedTotalInitialDays (automatic mode) is RECALCULATED from the new dates: 2026-01-01 -> 2026-06-01 = ${wd("2026-01-01", "2026-06-01")} working days (fixture holidays excluded)`,
+      baselineBeforeDateEdit === wd("2026-10-01", "2026-10-05") && dateEditBody.expectedTotalInitialDays === wd("2026-01-01", "2026-06-01") && dateEditBody.expectedTotalInitialDaysOverridden === false
     );
     check("...while the dates themselves DID update — proving this isn't just a no-op PATCH", new Date(dateEditBody.expectedStartDate).toISOString().startsWith("2026-01-01"));
 
@@ -860,7 +907,7 @@ async function main() {
     const durAutoBody = await durAutoRes.json();
     projectIds.push(durAutoBody.id);
     const durAutoProject = await prisma.project.findUniqueOrThrow({ where: { id: durAutoBody.id } });
-    check("DUR2. Conversion without overrides -> both durations automatic, in working days (2 and 5)", durAutoProject.expectedTotalInitialDays === 2 && !durAutoProject.expectedTotalInitialDaysOverridden && durAutoProject.actualTotalDays === 5 && !durAutoProject.actualTotalDaysOverridden);
+    check(`DUR2. Conversion without overrides -> both durations automatic, in working days (${wd("2026-10-01", "2026-10-05")} and ${wd("2026-10-02", "2026-10-09")})`, durAutoProject.expectedTotalInitialDays === wd("2026-10-01", "2026-10-05") && !durAutoProject.expectedTotalInitialDaysOverridden && durAutoProject.actualTotalDays === wd("2026-10-02", "2026-10-09") && !durAutoProject.actualTotalDaysOverridden);
 
     currentSession = { user: { id: adminUser.id, role: Role.ADMIN, customRoleId: null } };
     const durPatch = (body: Record<string, unknown>) => projectsPATCH(jsonReq(body, "PATCH"), { params: Promise.resolve({ id: durProject.id }) });
@@ -878,19 +925,19 @@ async function main() {
     check("DUR5. Changing one override never touches the other or any date", durOverrideChange.actualTotalDays === 12 && durOverrideChange.expectedTotalInitialDays === 10 && durOverrideChange.startDate.startsWith("2026-11-03") && durOverrideChange.endDate.startsWith("2026-11-20"));
 
     const durReset = await (await durPatch({ expectedTotalInitialDaysOverride: null })).json();
-    check("DUR6. Reset Expected -> automatic, recalculated from the CURRENT dates (2026-11-01 -> 2026-11-30 = 20 working days)", durReset.expectedTotalInitialDays === 20 && durReset.expectedTotalInitialDaysOverridden === false);
+    check(`DUR6. Reset Expected -> automatic, recalculated from the CURRENT dates (2026-11-01 -> 2026-11-30 = ${wd("2026-11-01", "2026-11-30")} working days, holiday 11-17 excluded)`, wd("2026-11-01", "2026-11-30") === 20 && durReset.expectedTotalInitialDays === wd("2026-11-01", "2026-11-30") && durReset.expectedTotalInitialDaysOverridden === false);
     check("DUR6. ...Actual override untouched by the Expected reset", durReset.actualTotalDays === 12 && durReset.actualTotalDaysOverridden === true);
     const durResetActual = await (await durPatch({ actualTotalDaysOverride: null })).json();
-    check("DUR6. Reset Actual -> automatic (2026-11-03 -> 2026-11-20 = 13 working days)", durResetActual.actualTotalDays === 13 && durResetActual.actualTotalDaysOverridden === false);
+    check(`DUR6. Reset Actual -> automatic (2026-11-03 -> 2026-11-20 = ${wd("2026-11-03", "2026-11-20")} working days)`, durResetActual.actualTotalDays === wd("2026-11-03", "2026-11-20") && durResetActual.actualTotalDaysOverridden === false);
     const durAutoDates = await (await durPatch({ expectedFinishDate: "2026-12-01", endDate: "2026-11-23" })).json();
-    check("DUR7. Automatic mode: date changes recalculate both (21 / 14 working days)", durAutoDates.expectedTotalInitialDays === 21 && durAutoDates.actualTotalDays === 14);
+    check(`DUR7. Automatic mode: date changes recalculate both (${wd("2026-11-01", "2026-12-01")} / ${wd("2026-11-03", "2026-11-23")} working days)`, durAutoDates.expectedTotalInitialDays === wd("2026-11-01", "2026-12-01") && durAutoDates.actualTotalDays === wd("2026-11-03", "2026-11-23"));
 
     const durNegative = await durPatch({ actualTotalDaysOverride: -1 });
     check("DUR8. Negative override -> 422", durNegative.status === 422);
     const durFraction = await durPatch({ expectedTotalInitialDaysOverride: 2.5 });
     check("DUR8. Fractional override -> 422", durFraction.status === 422);
     const durAfterInvalid = await prisma.project.findUniqueOrThrow({ where: { id: durProject.id } });
-    check("DUR8. ...rejected attempts changed nothing", durAfterInvalid.actualTotalDays === 14 && durAfterInvalid.expectedTotalInitialDays === 21 && !durAfterInvalid.actualTotalDaysOverridden);
+    check("DUR8. ...rejected attempts changed nothing", durAfterInvalid.actualTotalDays === wd("2026-11-03", "2026-11-23") && durAfterInvalid.expectedTotalInitialDays === wd("2026-11-01", "2026-12-01") && !durAfterInvalid.actualTotalDaysOverridden);
     const durZero = await (await durPatch({ actualTotalDaysOverride: 0, expectedTotalInitialDaysOverride: 0 })).json();
     check("DUR8. Zero is a valid manual override for both", durZero.actualTotalDays === 0 && durZero.actualTotalDaysOverridden === true && durZero.expectedTotalInitialDays === 0 && durZero.expectedTotalInitialDaysOverridden === true);
     const durForgedRaw = await (await durPatch({ actualTotalDays: 999, expectedTotalInitialDays: 999 } as any)).json();
@@ -901,7 +948,7 @@ async function main() {
     const standaloneAuto = await standaloneAutoRes.json();
     projectIds.push(standaloneAuto.id);
     const standaloneAutoRow = await prisma.project.findUniqueOrThrow({ where: { id: standaloneAuto.id } });
-    check("DUR10. Standalone create, no override -> Actual Total Days calculated (Sun 03-01 -> Wed 03-11 = 7 working days, automatic)", standaloneAutoRes.status === 201 && standaloneAutoRow.actualTotalDays === 7 && !standaloneAutoRow.actualTotalDaysOverridden);
+    check(`DUR10. Standalone create, no override -> Actual Total Days calculated (Sun 03-01 -> Wed 03-11 = ${wd("2026-03-01", "2026-03-11")} working days, holiday 03-10 excluded, automatic)`, wd("2026-03-01", "2026-03-11") === 7 && standaloneAutoRes.status === 201 && standaloneAutoRow.actualTotalDays === wd("2026-03-01", "2026-03-11") && !standaloneAutoRow.actualTotalDaysOverridden);
     const standaloneManualRes = await projectsPOST(jsonReq({ title: `PR Creation Standalone Dur Manual ${RUN_ID}`, departmentId: dept.id, startDate: "2026-03-01", endDate: "2026-03-11", actualTotalDaysOverride: 6 }));
     const standaloneManual = await standaloneManualRes.json();
     projectIds.push(standaloneManual.id);
@@ -919,7 +966,7 @@ async function main() {
     const omitAll = await omitAllRes.json();
     check("DUR11. A PATCH omitting both dates leaves them as stored (start kept, end still null)", omitAll.startDate.startsWith("2026-03-01") && omitAll.endDate === null);
     const refillRes = await projectsPATCH(jsonReq({ endDate: "2026-03-04" }, "PATCH"), { params: Promise.resolve({ id: standaloneAuto.id }) });
-    check("DUR11. Re-entering End Date recalculates automatic duration (Sun 03-01 -> Wed 03-04 = 2 working days)", (await refillRes.json()).actualTotalDays === 2);
+    check(`DUR11. Re-entering End Date recalculates automatic duration (Sun 03-01 -> Wed 03-04 = ${wd("2026-03-01", "2026-03-04")} working days)`, (await refillRes.json()).actualTotalDays === wd("2026-03-01", "2026-03-04"));
     const clearManualRes = await projectsPATCH(jsonReq({ startDate: null, endDate: null }, "PATCH"), { params: Promise.resolve({ id: standaloneManual.id }) });
     const clearManual = await clearManualRes.json();
     check("DUR11. Clearing both dates on a MANUAL duration clears the dates...", clearManualRes.status === 200 && clearManual.startDate === null && clearManual.endDate === null);
@@ -940,7 +987,7 @@ async function main() {
     const legacyFullSnapshot = await (await projectsPATCH(jsonReq({ title: `PR Creation Legacy Calendar Renamed ${RUN_ID}`, startDate: "2026-03-02", endDate: "2026-03-16", actualTotalDaysOverride: null }, "PATCH"), { params: Promise.resolve({ id: legacyCalendar.id }) })).json();
     check("DUR12. Full-snapshot save (same dates re-sent, override null) leaves the stored historical value untouched (14) and automatic", legacyFullSnapshot.actualTotalDays === 14 && legacyFullSnapshot.actualTotalDaysOverridden === false);
     const legacyDateChange = await (await projectsPATCH(jsonReq({ endDate: "2026-03-17" }, "PATCH"), { params: Promise.resolve({ id: legacyCalendar.id }) })).json();
-    check("DUR12. A REAL date change recalculates in working days (Mon 03-02 -> Tue 03-17 = 11) and stays automatic (never misclassified as manual)", legacyDateChange.actualTotalDays === 11 && legacyDateChange.actualTotalDaysOverridden === false);
+    check(`DUR12. A REAL date change recalculates in working days (Mon 03-02 -> Tue 03-17 = ${wd("2026-03-02", "2026-03-17")}) and stays automatic (never misclassified as manual)`, legacyDateChange.actualTotalDays === wd("2026-03-02", "2026-03-17") && legacyDateChange.actualTotalDaysOverridden === false);
     const manualKeep = await fixtureCreateProject(prisma, {
       data: { title: `PR Creation Legacy Manual ${RUN_ID}`, departmentId: dept.id, ownerId: adminUser.id, startDate: new Date("2026-03-02"), endDate: new Date("2026-03-16"), actualTotalDays: 14, actualTotalDaysOverridden: true },
     });
