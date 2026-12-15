@@ -133,14 +133,16 @@ export function Sidebar({ userRole, navFlags }: SidebarProps) {
       label: "Projects",
       href: "/projects",
       icon: FolderKanban,
-      // Same "at least one visible child" rule as Tickets above.
-      visible: navFlags.canViewProjects || navFlags.canCreateProjects,
+      // Same "at least one visible child" rule as Tickets above
+      // (Resource Planning is its own module permission, so a user holding
+      // only resourcePlanning.view still reaches it through this section).
+      visible: navFlags.canViewProjects || navFlags.canCreateProjects || navFlags.canViewResourcePlanning,
       children: [
         { label: "All Projects", href: "/projects", visible: navFlags.canViewProjects },
         { label: "My Projects", href: "/my-projects", visible: navFlags.canViewProjects },
         { label: "New Project", href: "/projects/new", visible: navFlags.canCreateProjects },
         { label: "Project Gantt", href: "/projects/gantt", visible: navFlags.canViewProjectGantt },
-        { label: "Resource Planning", href: "/projects/resource-planning", visible: navFlags.canViewProjects },
+        { label: "Resource Planning", href: "/projects/resource-planning", visible: navFlags.canViewResourcePlanning },
       ],
     },
     {

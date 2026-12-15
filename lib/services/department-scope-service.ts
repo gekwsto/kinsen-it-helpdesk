@@ -545,6 +545,20 @@ export interface NavVisibilityFlags {
   canViewProjectGantt: boolean;
   canViewActivityGantt: boolean;
   /**
+   * Gates the "Resource Planning" navigation entry — exactly the check
+   * app/(main)/projects/resource-planning/page.tsx itself enforces:
+   * effective resourcePlanning.view (hasEffectiveModulePermission: global
+   * grant OR a qualifying active department-scoped grant, suppressions
+   * honoured). Computed from the real permission in BOTH branches below,
+   * including ADMIN/DIRECTOR (ADMIN's hasPermission bypass still applies;
+   * DIRECTOR gets no new exemption). Department Visibility Grants never
+   * set this on their own — they only widen which boards an already
+   * authorized user sees. Previously this entry reused canViewProjects, so
+   * it showed for every Project viewer (including grant-only viewers)
+   * while the page redirected them to the dashboard.
+   */
+  canViewResourcePlanning: boolean;
+  /**
    * CREATE capability, computed the exact same union way as the canView*
    * flags above but from the module's OWN *.create permission key — never
    * inferred from the matching canView* flag. VIEW and CREATE are
@@ -628,7 +642,12 @@ export const getNavVisibilityFlags = cache(async (
     // safely hardcoded true because they are VIEW flags the
     // canViewAllDepartments visibility already covers (create flags below
     // are real permission checks).
-    const canViewGantt = await hasPermission(role, "gantt.view", customRoleId);
+    // Same effective (global OR department-scoped) check the Gantt pages
+    // themselves enforce (hasEffectiveModulePermission) — a plain global
+    // hasPermission here hid the entry from a DIRECTOR whose gantt.view
+    // comes only from a department grant, although the page admits them.
+    const canViewGantt = await hasEffectiveModulePermission(userId, role, customRoleId, "gantt.view");
+    const canViewResourcePlanning = await hasEffectiveModulePermission(userId, role, customRoleId, "resourcePlanning.view");
     const canViewFeedback = await hasPermission(role, "projectFeedback.view", customRoleId);
     const canManageProjectRequestTypes = await hasPermission(role, "projectRequestType.manage", customRoleId);
     const canManageProjectExpenseTypes = await hasPermission(role, "projectExpenseType.manage", customRoleId);
@@ -658,6 +677,7 @@ export const getNavVisibilityFlags = cache(async (
       canViewGoals: true,
       canViewProjectGantt: canViewGantt,
       canViewActivityGantt: canViewGantt,
+      canViewResourcePlanning,
       canCreateTickets: true,
       canCreateProjects,
       canCreateActivities,
@@ -695,6 +715,7 @@ export const getNavVisibilityFlags = cache(async (
     canViewActivities,
     canViewGoals,
     canViewGantt,
+    canViewResourcePlanning,
     canCreateTickets,
     canCreateProjects,
     canCreateActivities,
@@ -722,6 +743,7 @@ export const getNavVisibilityFlags = cache(async (
     moduleGrant("activity.view"),
     moduleGrant("goal.view"),
     moduleGrant("gantt.view"),
+    moduleGrant("resourcePlanning.view"),
     moduleGrant("ticket.create"),
     moduleGrant("project.create"),
     moduleGrant("activity.create"),
@@ -765,6 +787,8 @@ export const getNavVisibilityFlags = cache(async (
     canViewGoals,
     canViewProjectGantt: canViewGantt && canViewProjectsEffective,
     canViewActivityGantt: canViewGantt && canViewActivitiesEffective,
+    // Module permission only — never widened by pmVisibility grants.
+    canViewResourcePlanning,
     canCreateTickets,
     canCreateProjects,
     canCreateActivities,

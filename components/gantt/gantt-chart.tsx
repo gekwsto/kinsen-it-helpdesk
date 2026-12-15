@@ -55,6 +55,16 @@ import { shiftDateOnly, dateOnlyAsLocalDate } from "@/lib/date-only";
 import { shouldKeepLocal, recordConfirmedWrite } from "@/lib/timeline-reconcile";
 import { TimelineModeToggle } from "@/components/timeline/timeline-mode-toggle";
 import { GANTT_LEFT_PANEL, GANTT_LEFT_PANEL_STORAGE_KEY, clampLeftPanelWidth, leftPanelBounds } from "@/lib/gantt-layout";
+import {
+  autoPositionDay,
+  captureRowAnchor,
+  centeredScrollLeft,
+  rangeExcludesDay,
+  resolveExplicitRange,
+  restoreRowAnchor,
+  type ExplicitDateRange,
+  type RowAnchor,
+} from "@/lib/gantt-today-position";
 
 // Fallback ONLY for callers that don't pass priorityOptions (e.g. an "All
 // Workspaces" view spanning several departments with no single department's
@@ -225,6 +235,13 @@ interface GanttChartProps {
   externalFilters?: boolean;
   /** Controlled Priority filter value when `externalFilters` is set (undefined/"ALL" = no filter). */
   priorityFilter?: string;
+  /**
+   * The page's explicit `?from=` / `?to=` date-range filter, if any. When it
+   * excludes today the timeline is NOT stretched to today and automatic
+   * positioning goes to the range edge nearest today instead
+   * (lib/gantt-today-position.ts) — an explicit range is never overridden.
+   */
+  explicitRange?: ExplicitDateRange;
 }
 
 const STUB = 12;
@@ -281,7 +298,7 @@ function applyDateChange(
   }));
 }
 
-export function GanttChart({ groups, canEdit = false, dependencies, priorityOptions = CANONICAL_PRIORITY_OPTIONS, activityStatusLegendEntries, timelineMode, externalFilters = false, priorityFilter: externalPriorityFilter }: GanttChartProps) {
+export function GanttChart({ groups, canEdit = false, dependencies, priorityOptions = CANONICAL_PRIORITY_OPTIONS, activityStatusLegendEntries, timelineMode, externalFilters = false, priorityFilter: externalPriorityFilter, explicitRange }: GanttChartProps) {
   const router = useRouter();
   const isExpectedMode = timelineMode === "expected";
 
@@ -484,9 +501,20 @@ export function GanttChart({ groups, canEdit = false, dependencies, priorityOpti
     return { scheduledGroups: scheduled, unscheduledItems: unscheduled };
   }, [filteredGroups]);
 
-  // ── Timeline bounds (always includes today) ────────────────────────────────
+  // ── Timeline bounds ────────────────────────────────────────────────────────
+  // Always includes today (so Today is reachable even when every displayed
+  // record is historical or future-dated) — EXCEPT when the user's explicit
+  // ?from=/?to= range excludes today: that range is respected, never
+  // silently widened to today. An explicit range's own bounds are included
+  // so the selected window itself is always reachable.
+  const rangeFrom = explicitRange?.from ?? null;
+  const rangeTo = explicitRange?.to ?? null;
+  const resolvedRange = useMemo(() => resolveExplicitRange({ from: rangeFrom, to: rangeTo }), [rangeFrom, rangeTo]);
+  const todayExcludedByRange = !!today && rangeExcludesDay(today, resolvedRange);
   const { viewStart, viewEnd } = useMemo(() => {
-    const dates: number[] = today ? [today.getTime()] : [];
+    const dates: number[] = today && !rangeExcludesDay(today, resolvedRange) ? [today.getTime()] : [];
+    if (resolvedRange.from) dates.push(resolvedRange.from.getTime());
+    if (resolvedRange.to) dates.push(resolvedRange.to.getTime());
     for (const g of scheduledGroups) {
       if (g.startDate) dates.push(dateOnlyAsLocalDate(g.startDate).getTime());
       if (g.endDate)   dates.push(dateOnlyAsLocalDate(g.endDate).getTime());
@@ -502,7 +530,7 @@ export function GanttChart({ groups, canEdit = false, dependencies, priorityOpti
       viewStart: addDays(new Date(Math.min(...dates)), -14),
       viewEnd:   addDays(new Date(Math.max(...dates)), 14),
     };
-  }, [scheduledGroups, today]);
+  }, [scheduledGroups, today, resolvedRange]);
 
   const pxPerDay    = PX_PER_DAY[viewMode];
   const totalDays   = Math.max(differenceInCalendarDays(viewEnd, viewStart), 1);
@@ -511,11 +539,25 @@ export function GanttChart({ groups, canEdit = false, dependencies, priorityOpti
   const todayPx     = todayOffset * pxPerDay;
   const showToday   = !!today && todayOffset >= 0 && todayOffset <= totalDays;
 
-  function scrollToToday() {
+  /** Centres a day in the VISIBLE timeline area (right of the sticky panel), clamped to the scrollable range. */
+  function scrollToDay(day: Date) {
     const el = scrollRef.current;
     if (!el) return;
-    // Centers today in the VISIBLE timeline area (right of the sticky panel).
-    el.scrollLeft = Math.max(0, todayPx - (el.clientWidth - leftWRef.current) / 2);
+    const px = differenceInCalendarDays(day, viewStart) * pxPerDay;
+    el.scrollLeft = centeredScrollLeft(px, el.clientWidth, leftWRef.current, el.scrollWidth);
+  }
+
+  /** The manual "Today" button. */
+  function scrollToToday() {
+    if (today) scrollToDay(today);
+  }
+
+  /**
+   * Automatic positioning (open + Expected/Actual switch): today, or — when
+   * an explicit date range excludes today — the range edge nearest today.
+   */
+  function autoPosition() {
+    if (today) scrollToDay(autoPositionDay(today, resolvedRange));
   }
 
   // ── Initial viewport position: open on today, once ─────────────────────────
@@ -524,8 +566,9 @@ export function GanttChart({ groups, canEdit = false, dependencies, priorityOpti
   // (see the viewStart/viewEnd useMemo above) and is rendered in full; only
   // the initial horizontal SCROLL POSITION changes, nothing is hidden or
   // re-queried. Runs exactly once per mount (hasAutoScrolledRef), reusing
-  // the exact same scrollToToday() the manual "Today" button calls — never a
-  // separate/duplicated centering formula.
+  // the same scrollToDay() centring the manual "Today" button uses — never a
+  // separate/duplicated centering formula. Switching Expected/Actual re-runs
+  // the same positioning once more (see "Expected/Actual switch" below).
   //
   // useLayoutEffect (not useEffect) so scrollLeft is set BEFORE the browser
   // paints the first frame — the user never sees the left (unscrolled) edge
@@ -544,13 +587,13 @@ export function GanttChart({ groups, canEdit = false, dependencies, priorityOpti
     if (el.clientWidth === 0) {
       const raf = requestAnimationFrame(() => {
         if (hasAutoScrolledRef.current || !scrollRef.current) return;
-        scrollToToday();
+        autoPosition();
         hasAutoScrolledRef.current = true;
       });
       return () => cancelAnimationFrame(raf);
     }
 
-    scrollToToday();
+    autoPosition();
     hasAutoScrolledRef.current = true;
     // Runs once, as soon as the browser's `today` is known (the layout
     // effect above sets it before first paint): re-running this on every
@@ -792,6 +835,47 @@ export function GanttChart({ groups, canEdit = false, dependencies, priorityOpti
     }
     return { rows, topPad: rowTops[start], bottomPad: rowTops[flatRows.length] - rowTops[end] };
   }, [windowed, flatRows, rowTops, rowRange]);
+
+  // ── Expected/Actual switch: re-position at Today, keep the user's place ────
+  // The toggle is URL-driven, so a switch arrives as new `groups` +
+  // `timelineMode` props on this SAME mounted chart (collapsed Projects,
+  // zoom, search, the left-panel width and the URL filters are therefore
+  // untouched). The new mode's dates change the timeline range, so the old
+  // horizontal pixel offset would point at a different date — and the
+  // browser clamps it to 0 (the earliest date) when the range shrinks. So,
+  // once per switch:
+  //   1. here (passive effect of the commit that received the new props,
+  //      while flatRows/rowTops still describe the rows on screen) the row
+  //      at the top of the viewport is recorded;
+  //   2. the reconcile effect above calls setLocalGroups(groups); the layout
+  //      effect below runs after THAT commit — new rows, new timeline range
+  //      and width already in the DOM — restores the vertical anchor and
+  //      runs autoPosition() before paint.
+  // Ordinary re-renders, realtime refreshes and manual scrolling never set
+  // the pending flag, so they never force the timeline back to Today.
+  const positionedModeRef = useRef(timelineMode);
+  const pendingModeSwitchRef = useRef<{ anchor: RowAnchor | null } | null>(null);
+  useEffect(() => {
+    if (positionedModeRef.current === timelineMode) return;
+    positionedModeRef.current = timelineMode;
+    const el = scrollRef.current;
+    pendingModeSwitchRef.current = {
+      anchor: el ? captureRowAnchor(flatRows.map((r) => r.key), rowTops, el.scrollTop) : null,
+    };
+    // Keyed on the server snapshot only: flatRows/rowTops are read as of
+    // this commit on purpose (the rows the user was looking at).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [groups]);
+  useLayoutEffect(() => {
+    const pending = pendingModeSwitchRef.current;
+    const el = scrollRef.current;
+    if (!pending || !el || !today) return;
+    pendingModeSwitchRef.current = null;
+    const top = restoreRowAnchor(pending.anchor, flatRows.map((r) => r.key), rowTops);
+    if (top !== null) el.scrollTop = top;
+    autoPosition();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [localGroups]);
 
   const dependencyArrows = useMemo(() => {
     if (!dependencies?.length) return [];
@@ -1364,7 +1448,15 @@ export function GanttChart({ groups, canEdit = false, dependencies, priorityOpti
 
           {timelineMode && <TimelineModeToggle mode={timelineMode} />}
 
-          <Button variant="outline" size="sm" className="h-9 gap-1.5 text-xs" onClick={scrollToToday}>
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-9 gap-1.5 text-xs"
+            onClick={scrollToToday}
+            disabled={todayExcludedByRange}
+            title={todayExcludedByRange ? "Today is outside the selected date range" : "Scroll to today"}
+            data-testid="gantt-today-button"
+          >
             <CalendarDays className="h-3.5 w-3.5" />
             Today
           </Button>
@@ -1450,6 +1542,11 @@ export function GanttChart({ groups, canEdit = false, dependencies, priorityOpti
           <div
             ref={scrollRef}
             data-testid="gantt-scroll"
+            // Read-only geometry hints (browser verification): the timeline's
+            // first day and the zoom's px/day, so a day ↔ scroll offset
+            // mapping can be checked without re-deriving the bounds.
+            data-view-start={format(viewStart, "yyyy-MM-dd")}
+            data-px-per-day={pxPerDay}
             className="overflow-auto overscroll-contain"
             style={{ maxHeight: CHART_MAX_H }}
           >

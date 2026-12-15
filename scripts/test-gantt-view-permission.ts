@@ -94,7 +94,14 @@ async function main() {
   const scopeServiceSrc = await fs.readFile(scopeServicePath, "utf8");
   check("A9. canViewProjectGantt is computed as canViewGantt && canViewProjects (AND semantics) in the general branch", /canViewProjectGantt:\s*canViewGantt\s*&&\s*canViewProjects/.test(scopeServiceSrc));
   check("A10. canViewActivityGantt is computed as canViewGantt && canViewActivities (AND semantics) in the general branch", /canViewActivityGantt:\s*canViewGantt\s*&&\s*canViewActivities/.test(scopeServiceSrc));
-  check("A11. Inside the canViewAllDepartments bypass branch, gantt.view is resolved via a genuine hasPermission() call (not hardcoded true like the sibling flags)", /const canViewGantt = await hasPermission\(role, "gantt\.view", customRoleId\)/.test(scopeServiceSrc));
+  // Genuine permission resolution either way: plain global hasPermission, or
+  // the effective global-OR-department check the Gantt pages themselves use
+  // (hasEffectiveModulePermission) — never a hardcoded `true`.
+  check(
+    "A11. Inside the canViewAllDepartments bypass branch, gantt.view is resolved via a genuine permission check (not hardcoded true like the sibling flags)",
+    /const canViewGantt = await (hasPermission\(role, "gantt\.view", customRoleId\)|hasEffectiveModulePermission\(userId, role, customRoleId, "gantt\.view"\))/.test(scopeServiceSrc) &&
+      !/const canViewGantt = true/.test(scopeServiceSrc)
+  );
 
   // ══════════════════════ SECTION B — behavioral (real DB) ══════════════════════
   console.log("\n=== SECTION B — gantt.view AND-combination + ADMIN/DIRECTOR revocability, against the real resolvers ===\n");

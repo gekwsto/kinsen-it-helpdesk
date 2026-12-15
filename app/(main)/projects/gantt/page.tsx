@@ -352,6 +352,8 @@ export default async function ProjectGanttPage({
 
       <GanttChart
         groups={groups}
+        // Explicit ?from=/?to= range: respected by automatic Today positioning.
+        explicitRange={{ from: params.from ?? null, to: params.to ?? null }}
         // Status / Priority filtering lives in GanttFilters above for this
         // page (Priority stays the client-side lib/gantt-filters.ts rule,
         // driven by ?priority=); the chart keeps only its Search box.

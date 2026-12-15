@@ -316,6 +316,8 @@ export default async function ActivityGanttPage({
       <GanttChart
         groups={groups}
         canEdit={canEditActivities}
+        // Explicit ?from=/?to= range: respected by automatic Today positioning.
+        explicitRange={{ from: params.from ?? null, to: params.to ?? null }}
         dependencies={dependencies}
         timelineMode={timelineMode}
         activityStatusLegendEntries={
