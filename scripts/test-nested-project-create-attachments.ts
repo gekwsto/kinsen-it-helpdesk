@@ -80,10 +80,12 @@ async function main() {
   const projectFormSrc = await fs.readFile("components/projects/project-form.tsx", "utf8");
   const projectDialogSrc = await fs.readFile("components/projects/project-create-dialog.tsx", "utf8");
 
-  check("1. /activities/new computes canUploadProjectAttachments via hasEffectiveEntityPermission(..., departmentId, \"project.edit\") — the real target department, never active workspace, never inferred from project.create", /const canUploadProjectAttachments = departmentId\s*\n\s*\? await hasEffectiveEntityPermission\(session\.user\.id, session\.user\.role, session\.user\.customRoleId, departmentId, "project\.edit"\)/.test(newActivityPageSrc));
-  check("...passed through to <ActivityNewForm>", /canUploadProjectAttachments=\{canUploadProjectAttachments\}/.test(newActivityPageSrc));
+  // Since 9b0bfc8 the page computes per-Department id lists and the form derives
+  // the capability for the Activity's EFFECTIVE (target) Department client-side.
+  check("1. /activities/new computes projectEditDepartmentIds via hasEffectiveEntityPermission(..., id, \"project.edit\") per candidate Department — never inferred from project.create", /idsWhere\(\(id\) => hasEffectiveEntityPermission\(session\.user\.id, session\.user\.role, session\.user\.customRoleId, id, "project\.edit"\)\)/.test(newActivityPageSrc) && /const \[editableDepartmentIds, projectCreateDepartmentIds, projectEditDepartmentIds\]/.test(newActivityPageSrc));
+  check("...passed through to <ActivityNewForm>", /projectEditDepartmentIds=\{projectEditDepartmentIds\}/.test(newActivityPageSrc));
 
-  check("1b. ActivityNewForm wires it straight into the nested <ProjectCreateDialog>'s canUploadAttachments — the SAME prop every other caller (ticket-form.tsx, ticket-actions.tsx) already uses, no new prop name/shape invented for this one", /<ProjectCreateDialog[\s\S]{0,150}canUploadAttachments=\{!!canUploadProjectAttachments\}/.test(activityFormSrc));
+  check("1b. ActivityNewForm wires it straight into the nested <ProjectCreateDialog>'s canUploadAttachments — the SAME prop every other caller (ticket-form.tsx, ticket-actions.tsx) already uses, no new prop name/shape invented for this one", /const canUploadProjectAttachments = !!effectiveDepartmentId && projectEditDepartmentIds\.includes\(effectiveDepartmentId\);/.test(activityFormSrc) && /<ProjectCreateDialog[\s\S]{0,250}canUploadAttachments=\{canUploadProjectAttachments\}/.test(activityFormSrc));
   check("No second/duplicate dialog component was created — the import is still the one shared ProjectCreateDialog", (activityFormSrc.match(/from "@\/components\/projects\/project-create-dialog"/g) ?? []).length === 1);
 
   const staleExclusionGone = !/outside this task's scope/.test(projectDialogSrc) && !/is unaffected by this addition/.test(projectDialogSrc);
@@ -100,7 +102,7 @@ async function main() {
   check("9/13a. ProjectForm's Retry handler auto-finishes on any full success (no `inline &&` restriction left)", /if \(allUploaded\) finish\(\);/.test(projectFormSrc) && !/if \(inline && allUploaded\) finish\(\);/.test(projectFormSrc));
   const activityNewFormRetrySrc = await fs.readFile("components/activities/activity-new-form.tsx", "utf8");
   check("13b. Same fix in ActivityNewForm (used for the Activity's OWN attachments, standalone or inline)", /if \(allUploaded\) finish\(\);/.test(activityNewFormRetrySrc) && !/if \(inline && allUploaded\) finish\(\);/.test(activityNewFormRetrySrc));
-  check("Initial-upload auto-finish (the pre-existing, always-correct rule) is untouched — `if (allUploaded)` still wraps the onCreated/router.push branch in onSubmit", /toast\.success\("Project created!"\);\s*\n\s*if \(allUploaded\) \{/.test(projectFormSrc));
+  check("Initial-upload auto-finish (the pre-existing, always-correct rule) is untouched — `if (allUploaded)` still wraps the onCreated/router.push branch in onSubmit", /toast\.success\([\s\S]{0,400}?"Project created!"\s*\);\s*\n\s*if \(allUploaded\) \{/.test(projectFormSrc));
 
   // ══════════════════════ SECTION B — real page + real routes ══════════════════════
   console.log("\n=== SECTION B — real /activities/new capability computation, real create+upload routes ===\n");
@@ -188,20 +190,20 @@ async function main() {
     console.log("\n-- 1/11. /activities/new: canUploadProjectAttachments reflects project.edit, independent of activity.edit or project.create --\n");
     asUser(createOnlyUser.id, Role.USER, noopGlobalRole.id);
     currentCookieValue = deptA.id;
-    const pageCreateOnly = await NewActivityPage();
+    const pageCreateOnly = await NewActivityPage({ searchParams: Promise.resolve({}) });
     const [formElCreateOnly] = findElementsByType(pageCreateOnly, ActivityNewForm);
-    check("1a. Create-only user: canUploadProjectAttachments is false (no project.edit)", formElCreateOnly?.props.canUploadProjectAttachments === false);
-    check("1b. ...yet canCreateProject remains true — they can still create/select the Project via the dialog", formElCreateOnly?.props.canCreateProject === true);
+    check("1a. Create-only user: canUploadProjectAttachments is false (no project.edit)", formElCreateOnly?.props.projectEditDepartmentIds?.includes(deptA.id) === false);
+    check("1b. ...yet canCreateProject remains true — they can still create/select the Project via the dialog", formElCreateOnly?.props.projectCreateDepartmentIds?.includes(deptA.id) === true);
 
     asUser(editUser.id, Role.USER, noopGlobalRole.id);
-    const pageEdit = await NewActivityPage();
+    const pageEdit = await NewActivityPage({ searchParams: Promise.resolve({}) });
     const [formElEdit] = findElementsByType(pageEdit, ActivityNewForm);
-    check("1c. Edit-capable user in Dept A: canUploadProjectAttachments is true", formElEdit?.props.canUploadProjectAttachments === true);
+    check("1c. Edit-capable user in Dept A: canUploadProjectAttachments is true", formElEdit?.props.projectEditDepartmentIds?.includes(deptA.id) === true);
 
     currentCookieValue = deptB.id;
-    const pageEditDeptB = await NewActivityPage();
+    const pageEditDeptB = await NewActivityPage({ searchParams: Promise.resolve({}) });
     const [formElEditDeptB] = findElementsByType(pageEditDeptB, ActivityNewForm);
-    check("11a. Dept-A edit grant does not leak into Dept B (wrong-department user): canUploadProjectAttachments is false there, though canCreateProject is still true", formElEditDeptB?.props.canUploadProjectAttachments === false && formElEditDeptB?.props.canCreateProject === true);
+    check("11a. Dept-A edit grant does not leak into Dept B (wrong-department user): canUploadProjectAttachments is false there, though canCreateProject is still true", formElEditDeptB?.props.projectEditDepartmentIds?.includes(deptB.id) === false && formElEditDeptB?.props.projectCreateDepartmentIds?.includes(deptB.id) === true);
     currentCookieValue = deptA.id;
 
     console.log("\n-- 2/3. One and multiple Project attachments upload successfully, linked to the authoritative new Project id --\n");

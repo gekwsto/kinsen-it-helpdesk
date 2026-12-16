@@ -157,10 +157,19 @@ export default async function NewProjectPage({
   // set resolveDepartmentForCreate (lib/services/department-scope-service.ts)
   // validates against on submit, so the dropdown never offers a choice the
   // API would reject.
-  const [departments, activeWorkspace, facilitiesServicesDepartmentId] = await Promise.all([
+  // `departments` (where the user's own project.create applies) still drives
+  // the default selection below, exactly as before. "Department Belongs to"
+  // itself offers every ACTIVE Department of every Company — the same list
+  // "Implemented by" uses: an authorized Project creator (canCreate above)
+  // may choose any active destination; POST /api/projects re-checks only
+  // that authorization plus the Department being real and active.
+  const [departments, activeWorkspace, facilitiesServicesDepartmentId, activeDepartmentOptions, projectEditDepartments, projectViewDepartments] = await Promise.all([
     getAccessibleDepartmentSummaries(session.user.id, session.user.role, "project.create"),
     getModuleWorkspace(session.user.id, session.user.role, "project.create"),
     getFacilitiesServicesDepartmentId(),
+    listActiveDepartmentPickerOptions(),
+    getAccessibleDepartmentSummaries(session.user.id, session.user.role, "project.edit"),
+    getAccessibleDepartmentSummaries(session.user.id, session.user.role, "project.view"),
   ]);
 
   // project.create never implies project.edit — they're independently
@@ -176,10 +185,19 @@ export default async function NewProjectPage({
   // computed capability" the Attachments section's visibility is gated on —
   // ProjectForm only ever checks membership in this pre-computed set, it
   // never decides the permission itself.
+  //
+  // Belongs to may now be any active Department, so the candidates are the
+  // creatable Departments plus every Department where project.edit applies
+  // (getAccessibleDepartmentSummaries: organization-wide coverage or a
+  // granting membership) — a complete superset of where
+  // hasEffectiveEntityPermission(project.edit) can be true for this
+  // scope-covered key; each is still confirmed by that exact resolver
+  // (the one the attachments upload route enforces).
+  const editCandidateIds = Array.from(new Set([...departments.map((d) => d.id), ...projectEditDepartments.map((d) => d.id)]));
   const editableDepartmentIds = (
     await Promise.all(
-      departments.map(async (d) =>
-        (await hasEffectiveEntityPermission(session.user.id, session.user.role, session.user.customRoleId, d.id, "project.edit")) ? d.id : null
+      editCandidateIds.map(async (id) =>
+        (await hasEffectiveEntityPermission(session.user.id, session.user.role, session.user.customRoleId, id, "project.edit")) ? id : null
       )
     )
   ).filter((id): id is string => id !== null);
@@ -215,11 +233,19 @@ export default async function NewProjectPage({
 
       <ProjectForm
         departments={departments}
-        // Belongs to = the destination: only Departments where the user may
-        // create Projects (POST /api/projects re-checks project.create there).
-        businessDepartments={departments}
-        implementationOptions={await listActiveDepartmentPickerOptions()}
+        // Belongs to = the destination: every ACTIVE Department of every
+        // Company, the same list (and "Department · Company" presentation)
+        // as Implemented by. POST /api/projects re-checks the user's Project
+        // creation authorization and that the Department exists and is active.
+        businessDepartments={activeDepartmentOptions}
+        implementationOptions={activeDepartmentOptions}
         editableDepartmentIds={editableDepartmentIds}
+        // With editableDepartmentIds, mirrors canEditProject for the
+        // attachments upload that follows creation: project.edit in Belongs to,
+        // OR project.edit in a selected Implemented by Department plus record
+        // access (project.view in Belongs to or one of them). A UI hint — the
+        // upload route re-checks.
+        viewableDepartmentIds={projectViewDepartments.map((d) => d.id)}
         defaultDepartmentId={defaultDepartmentId}
         facilitiesServicesDepartmentId={facilitiesServicesDepartmentId}
       />

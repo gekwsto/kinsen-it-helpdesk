@@ -43,6 +43,7 @@ import { mock } from "node:test";
 import * as React from "react";
 (globalThis as any).React = React;
 import fs from "fs/promises";
+import path from "path";
 import { Client, type Notification } from "pg";
 
 let passed = 0;
@@ -369,7 +370,25 @@ async function main() {
     }
   } finally {
     console.log("\nCleaning up test data...\n");
+    // Upload files: ONLY those named by this test's own TicketAttachment rows,
+    // each validated with the attachment policy's own path guards, then the
+    // per-ticket directory removed only if empty. Never a broad deletion.
+    const createdUploadFiles: string[] = [];
+    const createdUploadDirs = new Set<string>();
+    const { UPLOAD_DIR, isSafeStoredFilename, resolvesInsideDir } = await import("@/lib/attachment-policy");
     const steps: Array<[string, () => Promise<unknown>]> = [
+      ["upload files", async () => {
+        const rows = await prisma.ticketAttachment.findMany({ where: { ticketId: { in: ticketIds } }, select: { ticketId: true, filename: true } });
+        for (const r of rows) {
+          const dir = path.join(UPLOAD_DIR, r.ticketId);
+          const file = path.join(dir, r.filename);
+          if (!isSafeStoredFilename(r.filename) || !resolvesInsideDir(file, dir) || file === dir) continue;
+          createdUploadFiles.push(file);
+          createdUploadDirs.add(dir);
+          await fs.unlink(file).catch((e: NodeJS.ErrnoException) => { if (e.code !== "ENOENT") throw e; });
+        }
+        for (const dir of createdUploadDirs) await fs.rmdir(dir).catch(() => {}); // only succeeds when empty
+      }],
       ["tickets", () => prisma.ticket.deleteMany({ where: { id: { in: ticketIds } } })],
       ["departmentMemberships", () => prisma.departmentMembership.deleteMany({ where: { userId: { in: userIds } } })],
       ["users", () => prisma.user.deleteMany({ where: { id: { in: userIds } } })],
@@ -391,6 +410,8 @@ async function main() {
         console.warn(`Cleanup step "${label}" failed (non-fatal):`, err instanceof Error ? err.message : err);
       }
     }
+    const stillThere = (await Promise.all(createdUploadFiles.map((f) => fs.stat(f).then(() => f).catch(() => null)))).filter(Boolean);
+    check("Cleanup: every upload file this test created was removed (no test upload left behind)", createdUploadFiles.length > 0 && stillThere.length === 0, JSON.stringify({ created: createdUploadFiles.length, remaining: stillThere.length }));
     await rawListener.end().catch(() => {});
     await prisma.$disconnect();
   }

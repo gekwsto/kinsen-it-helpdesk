@@ -20,7 +20,14 @@
  *  5. Header change after an explicit choice never overwrites it.
  *  6. Members: gated on / loaded from Implemented by (not Belongs to).
  *  7. Enter in the Implemented by search never submits.
- *  8. An unauthorized destination is still rejected by POST /api/projects (403).
+ *  8. Any active Department as Belongs to (owner-approved rule): a
+ *     department-scoped creator (project.create in A only, no
+ *     project.scope.all) is offered every active Department ("Department ·
+ *     Company", same list as Implemented by), creates Projects belonging to
+ *     a non-member Department and to another Company's Department, gains no
+ *     membership, and is taken to the Project only when its read rule allows
+ *     (otherwise /projects + toast). Direct POST without any project.create
+ *     → 403; inactive destination → 400.
  *  9. Shared search lists (components/shared/searchable-check-list.tsx):
  *     Enter in Members / Audience / Responsible People search never submits;
  *     filtering, Space-to-select and Enter-in-Title submission still work.
@@ -28,11 +35,15 @@
  *
  * Usage: BASE_URL=http://localhost:3001 npx tsx scripts/browser-verify-project-create-belongs-to.ts
  */
+import { browserScreenshotDir } from "./browser-artifacts";
 import { chromium, type BrowserContext, type Page } from "playwright";
 import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/prisma";
 import { AuthProvider, DepartmentRole, MembershipSource, Role, RoleScope } from "@prisma/client";
 import { createDepartment } from "@/lib/services/department-service";
+import { normalizeCompanyName } from "@/lib/services/organization-normalization";
+import fs from "node:fs";
+import path from "node:path";
 import { membershipFixture } from "./membership-test-fixture";
 
 const BASE = process.env.BASE_URL || "http://localhost:3000";
@@ -50,7 +61,14 @@ async function main() {
   const A = await createDepartment({ name: `${T} Dept A`, slug: `bvpcb-a-${RUN}` });
   const B = await createDepartment({ name: `${T} Dept B`, slug: `bvpcb-b-${RUN}` });
   const C = await createDepartment({ name: `${T} Dept C`, slug: `bvpcb-c-${RUN}` });
-  const deptIds = [A.id, B.id, C.id];
+  // Another Company, for the "Department · Company" presentation + cross-Company destination.
+  const coY = await prisma.company.create({ data: { name: `${T} Co Y`, normalizedName: normalizeCompanyName(`${T} Co Y`) } });
+  const D = await createDepartment({ name: `${T} Dept D`, slug: `bvpcb-d-${RUN}`, companyId: coY.id });
+  const OFF = await createDepartment({ name: `${T} Dept Off`, slug: `bvpcb-off-${RUN}` });
+  await prisma.department.update({ where: { id: OFF.id }, data: { isActive: false } });
+  const deptIds = [A.id, B.id, C.id, D.id, OFF.id];
+  const SHOTS = browserScreenshotDir("project-create-belongs-to");
+  fs.mkdirSync(SHOTS, { recursive: true });
   const hash = await bcrypt.hash(PASSWORD, 10);
   const perm = async (key: string) => (await prisma.permission.findUniqueOrThrow({ where: { key } })).id;
 
@@ -65,7 +83,8 @@ async function main() {
   const memberA = await prisma.user.create({ data: { email: `bvpcb-member-a-${RUN}@kinsen.gr`, name: `${T} Member A`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true } });
   const memberB = await prisma.user.create({ data: { email: `bvpcb-member-b-${RUN}@kinsen.gr`, name: `${T} Member B`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true } });
   const limited = await prisma.user.create({ data: { email: `bvpcb-limited-${RUN}@kinsen.gr`, name: `${T} Limited`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true, passwordHash: hash } });
-  const userIds = [user.id, memberA.id, memberB.id, limited.id];
+  const noCreate = await prisma.user.create({ data: { email: `bvpcb-nocreate-${RUN}@kinsen.gr`, name: `${T} No Create`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true, passwordHash: hash } });
+  const userIds = [user.id, memberA.id, memberB.id, limited.id, noCreate.id];
   await membershipFixture.create({ data: { userId: user.id, departmentId: A.id, role: DepartmentRole.REQUESTER, source: MembershipSource.MANUAL, isActive: true, isPrimary: true } });
   await membershipFixture.create({ data: { userId: memberA.id, departmentId: A.id, role: DepartmentRole.REQUESTER, source: MembershipSource.MANUAL, isActive: true, isPrimary: true } });
   await membershipFixture.create({ data: { userId: memberB.id, departmentId: B.id, role: DepartmentRole.REQUESTER, source: MembershipSource.MANUAL, isActive: true, isPrimary: true } });
@@ -254,19 +273,48 @@ async function main() {
     check("10a. Enter in the Assigned Users search → no POST /api/activities, still on /activities/new", postsA.length === 0 && page.url().includes("/activities/new"));
     await ctx.close();
 
-    console.log("\n=== 8. Unauthorized destination still rejected by the API ===\n");
+    console.log("\n=== 8. Any active Department as Belongs to (department-scoped creator, no project.scope.all) ===\n");
     const lim = await login(limited.email, "ALL");
-    await lim.page.goto(`${BASE}/projects/new`);
-    await lim.page.locator('[data-testid="project-implemented-by-multiselect"][data-hydrated="true"]').waitFor({ timeout: 120000 });
+    const limPosts: { departmentId?: string }[] = [];
+    lim.page.on("request", (r) => { if (r.method() === "POST" && new URL(r.url()).pathname === "/api/projects") limPosts.push(r.postDataJSON()); });
+    await openForm(lim.page, `${T} Limited in C`);
     await lim.page.locator("#project-belongs-to").click();
-    const offered = await lim.page.getByRole("option").allInnerTexts();
-    check("8a. Belongs to offers only Departments where the user may create (A, not B/C)", offered.some((o) => o.includes(A.name)) && !offered.some((o) => o.includes(B.name) || o.includes(C.name)), offered);
-    const forged = await lim.page.request.post(`${BASE}/api/projects`, { data: { title: `${T} Forged`, priority: 2, departmentId: C.id, implementationWorkspaces: [{ departmentId: A.id }], memberEligibilitySource: "workspaceMembership" } });
-    const forgedBody = await forged.json().catch(() => ({}));
-    check("8b. POST /api/projects to a Department without project.create → 403 forbidden_department, nothing created", forged.status() === 403 && forgedBody.code === "forbidden_department" && !(await prisma.project.findFirst({ where: { title: `${T} Forged` } })), { status: forged.status(), forgedBody });
-    const ok = await lim.page.request.post(`${BASE}/api/projects`, { data: { title: `${T} Allowed`, priority: 2, departmentId: A.id, implementationWorkspaces: [{ departmentId: A.id }], memberEligibilitySource: "workspaceMembership" } });
-    check("8c. ...while the authorized destination A is accepted (201)", ok.status() === 201, ok.status());
+    await lim.page.getByPlaceholder("Search departments…").first().fill(T);
+    const offered = (await lim.page.getByRole("option").allInnerTexts()).map((o) => o.replace(/\s+/g, " ").trim());
+    check("8a. Belongs to offers every active Department, incl. ones without membership (A, B, C, D), never the inactive one", [A, B, C, D].every((d) => offered.some((o) => o.startsWith(d.name))) && !offered.some((o) => o.startsWith(OFF.name)), offered);
+    check("8b. …labelled \"Department · Company\" like Implemented by", offered.includes(`${D.name} · ${coY.name}`), offered);
+    await lim.page.screenshot({ path: path.join(SHOTS, "8-belongs-to-all-departments.png") });
+    await lim.page.keyboard.press("Escape");
+    await lim.page.locator("#project-implemented-by").click();
+    await lim.page.getByLabel("Search departments").fill(T);
+    const implOffered = (await lim.page.getByTestId("workspace-option").allInnerTexts()).map((o) => o.replace(/\s+/g, " ").trim());
+    await lim.page.keyboard.press("Escape");
+    check("8c. Implemented by unchanged: same active Departments (A, B, C, D; not the inactive one)", [A, B, C, D].every((d) => implOffered.some((o) => o.includes(d.name))) && !implOffered.some((o) => o.includes(OFF.name)), implOffered);
+    await pickBelongsToByClick(lim.page, C.name);
+    await pickImplementedBy(lim.page, A.name);
+    const pC = await submitAndWaitCreated(lim.page, `${T} Limited in C`);
+    check("8d. Created belonging to C (no membership there), implemented by A → taken to the Project (readable via Implemented by)", pC?.departmentId === C.id && limPosts.at(-1)?.departmentId === C.id && new URL(lim.page.url()).pathname === `/projects/${pC?.id}`, { pC, url: lim.page.url() });
+    await openForm(lim.page, `${T} Limited in D`);
+    await pickBelongsToByClick(lim.page, D.name);
+    await pickImplementedBy(lim.page, D.name);
+    await Promise.all([lim.page.waitForURL((u) => u.pathname === "/projects", { timeout: 60000 }), lim.page.getByRole("button", { name: "Create Project" }).click()]);
+    const pD = await prisma.project.findFirst({ where: { title: `${T} Limited in D` }, select: { id: true, departmentId: true } });
+    const toastD = await lim.page.locator("[data-sonner-toast]").allInnerTexts().catch(() => [] as string[]);
+    check("8e. Created belonging to D (another Company) → not readable by its creator → taken to /projects with an explanation", pD?.departmentId === D.id && toastD.join(" ").includes("don't have permission to view it"), { pD, toastD });
+    await lim.page.screenshot({ path: path.join(SHOTS, "8-created-in-other-company-redirect.png") });
+    check("8f. No membership was created in C or D for the creator", (await (prisma as any).departmentMembership.count({ where: { userId: limited.id, departmentId: { in: [C.id, D.id] } } })) === 0);
+    const inactive = await lim.page.request.post(`${BASE}/api/projects`, { data: { title: `${T} Inactive`, priority: 2, departmentId: OFF.id, implementationWorkspaces: [{ departmentId: A.id }], memberEligibilitySource: "workspaceMembership" } });
+    const inactiveBody = await inactive.json().catch(() => ({}));
+    check("8g. Inactive destination → 400 invalid_department, nothing created", inactive.status() === 400 && inactiveBody.code === "invalid_department" && !(await prisma.project.findFirst({ where: { title: `${T} Inactive` } })), { status: inactive.status(), inactiveBody });
     await lim.ctx.close();
+    const nc = await login(noCreate.email, "ALL");
+    const forged = await nc.page.request.post(`${BASE}/api/projects`, { data: { title: `${T} Forged`, priority: 2, departmentId: C.id, implementationWorkspaces: [{ departmentId: A.id }], memberEligibilitySource: "workspaceMembership" } });
+    const forgedBody = await forged.json().catch(() => ({}));
+    check("8h. Direct POST by a user without project.create anywhere → 403 forbidden, nothing created", forged.status() === 403 && forgedBody.code === "forbidden" && !(await prisma.project.findFirst({ where: { title: `${T} Forged` } })), { status: forged.status(), forgedBody });
+    await nc.page.goto(`${BASE}/projects/new`);
+    await nc.page.waitForURL((u) => u.pathname !== "/projects/new", { timeout: 60000 }).catch(() => {});
+    check("8i. …and /projects/new still redirects them away", new URL(nc.page.url()).pathname !== "/projects/new", nc.page.url());
+    await nc.ctx.close();
   } finally {
     await browser.close();
     const projects = await prisma.project.findMany({ where: { title: { startsWith: T } }, select: { id: true } });
@@ -282,6 +330,7 @@ async function main() {
       await (prisma as any)[t]?.deleteMany({ where: { departmentId: { in: deptIds } } }).catch(() => {});
     }
     await prisma.department.deleteMany({ where: { id: { in: deptIds } } }).catch((e) => console.warn("cleanup departments", e.message));
+    await prisma.company.deleteMany({ where: { id: coY.id } }).catch((e) => console.warn("cleanup company", e.message));
     const left = await prisma.project.count({ where: { title: { startsWith: T } } }) + await prisma.department.count({ where: { id: { in: deptIds } } }) + await prisma.user.count({ where: { id: { in: userIds } } });
     console.log(`\nCleanup: ${left} fixture rows left`);
     await prisma.$disconnect();

@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/permissions";
-import { hasEffectiveProjectPermission } from "@/lib/services/department-scope-service";
+import { sessionExpiredResponse, unauthorizedResponse } from "@/lib/api-errors";
 import { hasProjectReadAccess } from "@/lib/services/pm-visibility-service";
+import { getProjectEditCapabilities } from "@/lib/services/project-edit-authorization-service";
 import { createNoteSchema } from "@/lib/validations";
 import { resolveEligibleMentionUsers } from "@/lib/services/mention-service";
 import {
@@ -69,9 +70,12 @@ export async function POST(
     });
     if (!project) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
-    // Write access follows project.edit — deliberately a stricter gate than
+    // Write access follows Project editing — deliberately a stricter gate than
     // read (project.view). Never Admin-only, never inferred from the UI.
-    const canAddNote = await hasEffectiveProjectPermission(session.user.id, session.user.role, session.user.customRoleId, project.departmentId, "project.edit");
+    // canEditProject (project-edit-authorization-service): project.edit in the
+    // Department the Project belongs to OR in one of its persisted Implemented
+    // by Departments (+ record access).
+    const canAddNote = (await getProjectEditCapabilities({ userId: session.user.id, role: session.user.role, customRoleId: session.user.customRoleId }, project.id)).canEdit;
     if (!canAddNote) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
     const body = await req.json();
@@ -147,6 +151,10 @@ export async function POST(
 
     return NextResponse.json({ ...note, mentions: toNoteMentions(note) }, { status: 201 });
   } catch (error: any) {
+    // requireAuth() throws for a missing / expired session — an authentication
+    // failure (401), never a generic 500.
+    if (error?.name === "SessionExpiredError") return sessionExpiredResponse();
+    if (error?.message === "Unauthorized") return unauthorizedResponse();
     if (error.name === "ZodError") {
       return NextResponse.json({ error: error.errors }, { status: 422 });
     }

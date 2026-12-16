@@ -1,4 +1,3 @@
-import { cache } from "react";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { buildWorkingCalendar, type WorkingCalendar } from "@/lib/date-only";
@@ -40,8 +39,10 @@ export async function loadWorkingCalendar(db: Db = prisma): Promise<WorkingCalen
   return buildWorkingCalendar(await listActiveHolidayDates(db));
 }
 
-/** Request-scoped memo for server-rendered pages (one query per render). */
-export const getWorkingCalendarForRequest = cache(() => loadWorkingCalendar());
+// Framework-independent on purpose: the standalone historical import package
+// bundles this module, so it must never pull in React. The request-scoped React
+// memo for server-rendered pages lives in ./working-calendar-request-cache.ts
+// and delegates to loadWorkingCalendar() — still the single implementation.
 
 export interface HolidayRow {
   id: string;

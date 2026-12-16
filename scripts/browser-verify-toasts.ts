@@ -12,6 +12,7 @@
  *
  * Usage: BASE_URL=http://localhost:3001 SHOT_DIR=… npx tsx scripts/browser-verify-toasts.ts
  */
+import { browserScreenshotDir } from "./browser-artifacts";
 import os from "os";
 import path from "path";
 import bcrypt from "bcryptjs";
@@ -20,7 +21,7 @@ import { prisma } from "@/lib/prisma";
 import { AuthProvider, Role } from "@prisma/client";
 
 const BASE = process.env.BASE_URL || "http://localhost:3000";
-const SHOT_DIR = process.env.SHOT_DIR || os.tmpdir();
+const SHOT_DIR = browserScreenshotDir("toasts", process.env.SHOT_DIR);
 const RUN = Date.now();
 const PASSWORD = `Bvtoast-${RUN}-Pw!`;
 

@@ -8,10 +8,11 @@
  * Also confirms the login flow itself is unchanged (Microsoft button +
  * admin credentials form present; admin credentials sign-in works).
  *
- * Screenshots go to $SHOT_DIR (default: os tmpdir) for visual review.
+ * Screenshots go to $SHOT_DIR (default: reports/browser/screenshots/branding/ — scripts/browser-artifacts.ts) for visual review.
  *
  * Usage: BASE_URL=http://localhost:3001 npx tsx scripts/browser-verify-branding.ts
  */
+import { browserScreenshotDir } from "./browser-artifacts";
 import { chromium, type Page } from "playwright";
 import os from "os";
 import path from "path";
@@ -19,7 +20,7 @@ import path from "path";
 const BASE_URL = process.env.BASE_URL || "http://localhost:3000";
 const ADMIN_EMAIL = process.env.VERIFY_EMAIL || "admin@kinsen.gr";
 const ADMIN_PASSWORD = process.env.VERIFY_PASSWORD || "Kinsen123!";
-const SHOT_DIR = process.env.SHOT_DIR || os.tmpdir();
+const SHOT_DIR = browserScreenshotDir("branding", process.env.SHOT_DIR);
 
 let passed = 0;
 let failed = 0;

@@ -174,8 +174,13 @@ async function main() {
 
     console.log("\n=== 5. Concurrent overlapping submissions ===\n");
     as(erin);
+    // Every range contains 2027-02-03, so the five are PAIRWISE overlapping:
+    // whichever request takes the per-user lock first, all others must 409.
+    // (The previous set had four mutually disjoint ranges, so when a narrow
+    // one won the race the service correctly accepted all four — a flaky
+    // fixture, not a service defect.)
     const burst = await Promise.all(
-      [["2027-02-01", "2027-02-05"], ["2027-02-03", "2027-02-04"], ["2027-02-05", "2027-02-08"], ["2027-01-30", "2027-02-01"], ["2027-02-02", "2027-02-02"]].map(([s, e]) => post({ startDate: s, endDate: e }))
+      [["2027-02-01", "2027-02-05"], ["2027-02-03", "2027-02-04"], ["2027-02-03", "2027-02-08"], ["2027-01-30", "2027-02-03"], ["2027-02-03", "2027-02-03"]].map(([s, e]) => post({ startDate: s, endDate: e }))
     );
     const statuses = burst.map((b) => b.status).sort().join(",");
     check("5a. Five concurrent mutually-overlapping POSTs → exactly one 201, four 409", statuses === "201,409,409,409,409", statuses);

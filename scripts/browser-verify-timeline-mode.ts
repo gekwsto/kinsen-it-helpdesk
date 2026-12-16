@@ -25,6 +25,7 @@
  *
  * Usage: BASE_URL=http://localhost:3000 [SHOT_DIR=…] npx tsx scripts/browser-verify-timeline-mode.ts
  */
+import { browserScreenshotDir } from "./browser-artifacts";
 import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
@@ -39,7 +40,7 @@ import { createDepartment } from "@/lib/services/department-service";
 import { ActivityPriority, ActivityStatus, AuthProvider, DepartmentRole, MembershipSource, ProjectStatus, Role } from "@prisma/client";
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:3000";
-const SHOT_DIR = process.env.SHOT_DIR || path.join(os.tmpdir(), "browser-verify-timeline-mode");
+const SHOT_DIR = browserScreenshotDir("timeline-mode", process.env.SHOT_DIR);
 const RUN_ID = Date.now();
 const PASSWORD = "BvTimeline123!";
 let passed = 0;

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { Prisma } from "@prisma/client";
 import { requireAuth, hasPermission } from "@/lib/permissions";
 import { previewSqlGeneralCompanyMappingCandidate, approveSqlGeneralCompanyMapping } from "@/lib/services/sqlgeneral-user-sync-service";
 import { apiError, unauthorizedResponse, forbiddenResponse, internalErrorResponse } from "@/lib/api-errors";
@@ -44,7 +45,18 @@ export async function POST(req: NextRequest) {
     }
     const confirmMultipleMapping = body?.confirmMultipleMapping === true;
 
-    const result = await approveSqlGeneralCompanyMapping(sqlGeneralCompanyId, targetCompanyId, session.user.id, confirmMultipleMapping);
+    const approve = () => approveSqlGeneralCompanyMapping(sqlGeneralCompanyId, targetCompanyId, session.user.id, confirmMultipleMapping);
+    let result;
+    try {
+      result = await approve();
+    } catch (err) {
+      // Two concurrent approvals of the same source (same handling as the
+      // Department mapping route): sqlGeneralCompanyId is unique, so the
+      // loser's create fails — re-evaluate once against the winner's row
+      // (idempotent success or the normal conflict reason), never a 500.
+      if (!(err instanceof Prisma.PrismaClientKnownRequestError) || err.code !== "P2002") throw err;
+      result = await approve();
+    }
     if (!result.ok) return NextResponse.json(apiError("mapping_rejected", result.reason), { status: 409 });
     return NextResponse.json(result.mapping);
   } catch (error: any) {

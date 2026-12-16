@@ -337,14 +337,17 @@ async function main() {
       // (canViewActivity / activityAccess(…, "activity.view")) — view in the
       // Department Belongs to OR any own Workspace, composed of
       // hasEffectiveEntityPermission (verified on the service below).
-      const usesEffectiveView = /hasEffectiveEntityPermission\([^)]*"(project|activity)\.view"\)/.test(noComments) || /canViewActivity\(|activityAccess\([^;]*"activity\.view"/.test(noComments) || (f.includes("projects/[id]") && /hasProjectViewAccess\(/.test(noComments));
+      // Phase D read paths: hasProjectReadAccess / canReadActivity
+      // (pm-visibility-service) = the canonical hasProjectViewAccess /
+      // canViewActivity, OR a read-only visibility grant (+ the Activity
+      // Creator relationship) — their bodies are verified below.
+      const usesEffectiveView = /hasEffectiveEntityPermission\([^)]*"(project|activity)\.view"\)/.test(noComments) || /canViewActivity\(|canReadActivity\(|activityAccess\([^;]*"activity\.view"/.test(noComments) || (f.includes("projects/[id]") && /hasProjectViewAccess\(|hasProjectReadAccess\(/.test(noComments));
       if (/canActOnEntity\([^)]*"(project|activity)\.view"\)/.test(noComments) || !usesEffectiveView || /hasEffectiveModulePermission|active_department|getActiveWorkspace/.test(noComments)) {
         allOk = false;
         console.error(`     gate check failed in ${f}`);
       }
     }
     const accessSrc = (await fs.readFile("lib/services/project-access-service.ts", "utf8")).replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
-    const accessBody = accessSrc.slice(accessSrc.indexOf("export async function hasProjectViewAccess("));
     const authzSrcFull = (await fs.readFile("lib/services/workspace-authorization-service.ts", "utf8")).replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
     // The ONE permitted use of hasEffectiveModulePermission: the Activity
     // participant read path (owner / assigned user), which first requires the
@@ -356,9 +359,20 @@ async function main() {
     const sliceFn = (src: string, start: string) => { const i = src.indexOf(start); if (i < 0) return ""; const j = src.indexOf("\nexport ", i + 1); return src.slice(i, j < 0 ? undefined : j); };
     const viewByDeptBody = sliceFn(authzSrc, "export async function canViewProjectByDepartment(");
     const projectPermBody = sliceFn(dsSource.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, ""), "export async function hasEffectiveProjectPermission(");
+    const pmVisSrc = (await fs.readFile("lib/services/pm-visibility-service.ts", "utf8")).replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+    const readProjectBody = sliceFn(pmVisSrc, "export async function hasProjectReadAccess(");
+    const readActivityBody = sliceFn(pmVisSrc, "export async function canReadActivity(");
+    const readWrappersOk =
+      /if \(await hasProjectViewAccess\(userId, role, customRoleId, project\)\) return true;/.test(readProjectBody) && /return projectVisibleByGrant\(/.test(readProjectBody) &&
+      /if \(await canViewActivity\(a, /.test(readActivityBody) && /return activityVisibleByReadRelationship\(/.test(readActivityBody) &&
+      !/canActOnEntity\(|hasEffectiveModulePermission|getActiveWorkspace/.test(readProjectBody + readActivityBody);
     const helperOk =
-      /const departmental = await canViewProjectByDepartment\(/.test(accessBody) &&
-      !/canActOnEntity\(|hasEffectiveModulePermission|getActiveWorkspace/.test(accessBody) &&
+      readWrappersOk &&
+      // Bounded to hasProjectViewAccess itself — the same file also holds
+      // canCreateActivityInProject (Activity creation, not a view gate), which
+      // legitimately uses hasEffectiveModulePermission("activity.create").
+      /const departmental = await canViewProjectByDepartment\(/.test(sliceFn(accessSrc, "export async function hasProjectViewAccess(")) &&
+      !/canActOnEntity\(|hasEffectiveModulePermission|getActiveWorkspace/.test(sliceFn(accessSrc, "export async function hasProjectViewAccess(")) &&
       /export const permAt = [^;]*hasEffectiveEntityPermission\(/.test(authzSrc) &&
       // canViewProjectByDepartment (an async function since Multi-Workspace):
       // project.view in the Department Belongs to (projectPermAt) OR in any
@@ -371,9 +385,13 @@ async function main() {
       /if \(recordDepartmentId\) return hasEffectiveEntityPermission\(/.test(projectPermBody) &&
       !/canActOnEntity\(|hasEffectiveModulePermission|getActiveWorkspace/.test(authzSrc) &&
       participantOk;
-    check("10d. every outer view gate uses hasEffectiveEntityPermission — directly, or for Projects via hasProjectViewAccess -> canViewProjectByDepartment, whose gates are project.view via hasEffectiveProjectPermission (= hasEffectiveEntityPermission for a Project with a department) and hasEffectiveEntityPermission per Workspace (no bare canActOnEntity view, no module/workspace helper)", allOk && helperOk);
+    check("10d. every outer view gate uses hasEffectiveEntityPermission — directly, or via the read wrappers hasProjectReadAccess / canReadActivity (canonical gate OR a read-only visibility grant), or for Projects via hasProjectViewAccess -> canViewProjectByDepartment, whose gates are project.view via hasEffectiveProjectPermission (= hasEffectiveEntityPermission for a Project with a department) and hasEffectiveEntityPermission per Workspace (no bare canActOnEntity view, no module/workspace helper)", allOk && helperOk);
     const editSrc = (await fs.readFile("app/api/activities/[id]/route.ts", "utf8")) + (await fs.readFile("app/api/projects/[id]/route.ts", "utf8"));
-    check("10e. edit/delete keys are still enforced on the outer gates — Projects via hasEffectiveProjectPermission, whose behavior (incl. no department) section 11 proves (the write union is covered by test-project-activity-write-permission-audit.ts)", /canEditActivity\(/.test(editSrc) && /hasEffectiveEntityPermission\([^)]*"activity\.delete"\)/.test(editSrc) && /hasEffective(Entity|Project)Permission\([^)]*"project\.edit"\)/.test(editSrc) && /hasEffective(Entity|Project)Permission\([^)]*"project\.delete"\)/.test(editSrc));
+    // Project edit resolves through the shared Project-edit helper: project.edit
+    // in the owning Department (projectPermAt) or in a persisted Implemented by
+    // Department (permAt) — both the same department-scoped resolution.
+    const projectEditSrc = await fs.readFile("lib/services/project-edit-authorization-service.ts", "utf8");
+    check("10e. edit/delete keys are still enforced on the outer gates — Projects via the shared Project-edit helper (projectPermAt / permAt) and hasEffectiveProjectPermission for delete, whose behavior (incl. no department) section 11 proves (the write union is covered by test-project-activity-write-permission-audit.ts)", /canEditActivity\(/.test(editSrc) && /hasEffectiveEntityPermission\([^)]*"activity\.delete"\)/.test(editSrc) && /\b(canEditProject|getProjectEditCapabilities)\(/.test(editSrc) && /projectPermAt\(a, p\.departmentId, "project\.edit"\)/.test(projectEditSrc) && /permAt\(a, d, "project\.edit", db\)/.test(projectEditSrc) && /hasEffective(Entity|Project)Permission\([^)]*"project\.delete"\)/.test(editSrc));
 
     // ── 11. A Project WITHOUT a department never grants implicit writes ──
     // Real route handlers, real roles. Global department visibility

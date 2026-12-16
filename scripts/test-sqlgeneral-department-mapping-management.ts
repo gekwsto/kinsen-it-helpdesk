@@ -21,6 +21,8 @@
  * Usage: node --env-file=.env --require ./scripts/test-support-server-only-stub.cjs \
  *          --experimental-test-module-mocks --import tsx scripts/test-sqlgeneral-department-mapping-management.ts
  */
+// Fixture statuses exclude system-reserved ones (e.g. Merged) — canonical predicate.
+import { ORDINARY_STATUS_WHERE } from "@/lib/services/ticket-merge-status";
 import { mock } from "node:test";
 import { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
@@ -236,7 +238,7 @@ async function main() {
     // ════════ W. End-to-end workflow ════════
     console.log("\n=== W. End-to-end: approve, move, real sync ===\n");
     const wfUser = syncUsers.wf;
-    const status = await prisma.ticketStatus.findFirst({ where: { departmentId: dWf.id }, orderBy: { order: "asc" } });
+    const status = await prisma.ticketStatus.findFirst({ where: { departmentId: dWf.id, ...ORDINARY_STATUS_WHERE }, orderBy: { order: "asc" } });
     const priority = await prisma.ticketPriority.findFirst({ where: { departmentId: dWf.id } });
     check("W0. Department has its ticket configuration", !!status && !!priority);
     const ticket = await prisma.ticket.create({ data: { title: C("SGM Ticket"), description: "fixture", departmentId: dWf.id, requesterId: wfUser, statusId: status!.id, priorityId: priority!.id } });

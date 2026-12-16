@@ -80,7 +80,17 @@ async function main() {
   const listRoutePath = path.join(process.cwd(), "app/api/activities/[id]/attachments/route.ts");
   const listRouteSrc = await fs.readFile(listRoutePath, "utf8");
   check("A1. List (GET) requires authentication via requireAuth()", /requireAuth\s*\(/.test(listRouteSrc));
-  check("A2. List (GET) checks activity.view via activityAccess (Multi-Workspace: hasEffectiveEntityPermission in B or any own Workspace — never a bare canActOnEntity)", /activityAccess\([^;]*"activity\.view"/.test(listRouteSrc));
+  // Since d40d336 the read (GET) gates use canReadActivity (pm-visibility-service),
+  // which first evaluates canViewActivity (the activity.view union across B / own
+  // Workspaces) and only then falls back to read-only visibility grants / Creator.
+  const visibilitySrc = await fs.readFile(path.join(process.cwd(), "lib/services/pm-visibility-service.ts"), "utf8");
+  const canReadDefIdx = visibilitySrc.indexOf("export async function canReadActivity(");
+  const canReadBody = canReadDefIdx >= 0 ? visibilitySrc.slice(canReadDefIdx, visibilitySrc.indexOf("\n}\n", canReadDefIdx)) : "";
+  const canReadCallsViewFirst = canReadBody.includes("canViewActivity(") && canReadBody.indexOf("canViewActivity(") < canReadBody.indexOf("activityVisibleByReadRelationship(") ;
+  check("A2-pre. canReadActivity (pm-visibility-service) evaluates canViewActivity( first, before any read-only grant fallback", canReadCallsViewFirst);
+  const getSection = (src: string) => { const i = src.indexOf("export async function GET"); if (i < 0) return ""; const rest = src.slice(i + 1); const j = rest.search(/export async function (POST|DELETE|PUT|PATCH)/); return j < 0 ? src.slice(i) : src.slice(i, i + 1 + j); };
+  const usesCanRead = (src: string) => /import \{[^}]*\bcanReadActivity\b[^}]*\} from "@\/lib\/services\/pm-visibility-service"/.test(src) && /canReadActivity\(/.test(getSection(src));
+  check("A2. List (GET) gates on canReadActivity( (canViewActivity = activity.view union across B / own Workspaces, plus read-only visibility grants — never a bare canActOnEntity)", usesCanRead(listRouteSrc));
   check("A3. Upload (POST) checks activity.edit via activityAccess (a stricter gate than list)", /activityAccess\([^;]*"activity\.edit"/.test(listRouteSrc));
   check("A4. Upload reuses the shared attachment policy (UPLOAD_DIR, MAX_ATTACHMENT_SIZE_BYTES, isAllowedAttachmentMimeType, generateStoredFilename) rather than inventing new constants", /from "@\/lib\/attachment-policy"/.test(listRouteSrc));
   // Writes now go through the shared lib/attachment-storage-service.ts
@@ -95,7 +105,7 @@ async function main() {
 
   const itemRoutePath = path.join(process.cwd(), "app/api/activities/[id]/attachments/[attachmentId]/route.ts");
   const itemRouteSrc = await fs.readFile(itemRoutePath, "utf8");
-  check("A7. Download (GET) checks activity.view via activityAccess (same union as A2)", /activityAccess\([^;]*"activity\.view"/.test(itemRouteSrc));
+  check("A7. Download (GET) gates on canReadActivity( (same read gate as A2)", usesCanRead(itemRouteSrc));
   check("A8. Delete (DELETE) checks activity.edit via activityAccess (not activity.view — write, not read)", /export async function DELETE/.test(itemRouteSrc) && /activityAccess\([^;]*"activity\.edit"/.test(itemRouteSrc.slice(itemRouteSrc.indexOf("export async function DELETE"))));
   check("A9. Download applies the SAME path-traversal guards as the Ticket attachment download route (isSafeStoredFilename + resolvesInsideDir)", /isSafeStoredFilename/.test(itemRouteSrc) && /resolvesInsideDir/.test(itemRouteSrc));
   check("A10. Download validates the attachment row belongs to THIS activityId before serving (cross-activity isolation)", /attachment\.activityId !== activityId/.test(itemRouteSrc));

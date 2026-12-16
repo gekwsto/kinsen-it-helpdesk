@@ -99,7 +99,10 @@ async function main() {
   // delete must not be derivable from edit — the two permission checks must
   // be textually distinct call sites, never the same variable reused.
   check("A7. Activity route resolves activity.delete and activity.edit as SEPARATE checks (delete never implied by edit; Multi-Workspace edit = canEditActivity, B or own Workspace)", (activityRouteSrc.match(/canEditActivity\(/g) ?? []).length >= 1 && (activityRouteSrc.match(/hasEffectiveEntityPermission\([^)]*"activity\.delete"/g) ?? []).length >= 1);
-  check("A8. Project route resolves project.delete and project.edit as SEPARATE permission calls (delete never implied by edit — behavior proven in Section C)", (projectRouteSrc.match(/hasEffectiveProjectPermission\([^)]*"project\.edit"/g) ?? []).length >= 1 && (projectRouteSrc.match(/hasEffectiveProjectPermission\([^)]*"project\.delete"/g) ?? []).length >= 1);
+  // Project edit now resolves through the shared Project-edit helper
+  // (canEditProject / getProjectEditCapabilities — owning OR implementing
+  // Department project.edit); delete stays its own project.delete call.
+  check("A8. Project route resolves project.delete and project.edit as SEPARATE permission calls (delete never implied by edit — behavior proven in Section C)", (projectRouteSrc.match(/\b(canEditProject|getProjectEditCapabilities)\(/g) ?? []).length >= 1 && (projectRouteSrc.match(/hasEffectiveProjectPermission\([^)]*"project\.delete"/g) ?? []).length >= 1 && !/canEditProject\([^)]*"project\.delete"/.test(projectRouteSrc));
 
   // ══════════════════════ SECTION B — behavioral (real DB) ══════════════════════
   console.log("\n=== SECTION B — canActOnEntity('activity.delete'/'project.delete') behavioral coverage ===\n");

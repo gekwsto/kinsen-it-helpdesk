@@ -110,7 +110,14 @@ async function main() {
   check("ActivityList's List-view Priority cell renders <PriorityBadge priority={activity.priority} />", /<PriorityBadge priority=\{activity\.priority\} \/>/.test(activityListSrc));
 
   console.log("\n=== Requirement: the extra \"Priority\" label is gone from the Project List row ===\n");
-  const projectListTableSection = projectListSrc.slice(projectListSrc.indexOf('if (view === "list")'), projectListSrc.indexOf('return (\n    <div className="grid gap-4 md:grid-cols-2'));
+  // Robust anchors: the List branch starts at the `view === "list"` condition
+  // (formerly an `if`, now a ternary) and the grid/card branch starts at its
+  // `<div className="grid gap-4 md:grid-cols-2 ...">` wrapper (formerly after
+  // `return (`, now after `) : (`). Both must exist, in that order.
+  const projectListBranchStart = projectListSrc.search(/view === "list"/);
+  const projectGridStart = projectListSrc.search(/<div className="grid gap-4 md:grid-cols-2\b/);
+  check("project-list.tsx anchors found: List branch (view === \"list\") precedes the grid/card branch (grid gap-4 md:grid-cols-2)", projectListBranchStart > -1 && projectGridStart > projectListBranchStart);
+  const projectListTableSection = projectListBranchStart > -1 && projectGridStart > projectListBranchStart ? projectListSrc.slice(projectListBranchStart, projectGridStart) : "";
   check("The List-view branch of project-list.tsx never renders the literal text \"Priority \" before a value anymore", !/Priority \{PRIORITY_LABELS\[project\.priority\]\}/.test(projectListTableSection));
   check("...and never wraps the priority in the old outlined <Badge> either, within the List branch", !/<Badge variant="outline" className="text-xs">\s*Priority/.test(projectListTableSection));
 
@@ -119,8 +126,7 @@ async function main() {
   check("ActivityList: Priority header is still <SortableTableHead sortKey=\"priority\"> too (unchanged, for comparison)", /<SortableTableHead sortKey="priority">Priority<\/SortableTableHead>/.test(activityListSrc));
 
   console.log("\n=== Project grid/cards remain completely untouched ===\n");
-  const projectGridStart = projectListSrc.indexOf('return (\n    <div className="grid gap-4 md:grid-cols-2');
-  const projectGridSection = projectListSrc.slice(projectGridStart);
+  const projectGridSection = projectGridStart > -1 ? projectListSrc.slice(projectGridStart) : "";
   check("Project grid/card branch still renders the OLD outlined 'Priority {Label}' Badge, exactly as before — this task never touched it", /<Badge variant="outline" className="text-xs">\s*Priority \{PRIORITY_LABELS\[project\.priority\]\}/.test(projectGridSection));
   check("Project grid/card branch never references the new <PriorityBadge> component", !/<PriorityBadge/.test(projectGridSection));
   check("PROJECT_PRIORITY_LABEL (PRIORITY_LABELS) import is still present — still needed by the untouched grid view", /PROJECT_PRIORITY_LABEL as PRIORITY_LABELS/.test(projectListSrc));

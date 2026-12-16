@@ -152,9 +152,17 @@ async function main() {
     check("project.create in the destination (B) only, implemented by X (no rights there) -> 201", implOnlyX.status === 201, String(implOnlyX.status));
     if (implOnlyX.status === 201) projectIds.push((await implOnlyX.json()).id);
     check("...and creating it granted pmB nothing in X (still no project.create there)", "denied" in (await resolveDepartmentForCreate(pmB.id, Role.USER, X.id, "project.create")));
+    // Owner-approved rule: an authorized Project creator may choose ANY active
+    // Department as Belongs to — project.create in the destination itself is
+    // no longer required, and creating there grants nothing in it.
     as(pmX);
-    const noCreateDest = await projectsPOST(req({ title: `MWS noDest ${RUN_ID}`, departmentId: Y.id, ownerIds: [pmX.id], implementationWorkspaces: ws(X.id) }));
-    check("project.create missing in the destination (Belongs to Y) -> 403 forbidden_department, even when implemented by the creator's own X", noCreateDest.status === 403 && (await noCreateDest.json()).code === "forbidden_department");
+    const otherDest = await projectsPOST(req({ title: `MWS otherDest ${RUN_ID}`, departmentId: Y.id, ownerIds: [pmX.id], implementationWorkspaces: ws(X.id) }));
+    check("project.create in X only, Belongs to Y (no rights there) -> 201", otherDest.status === 201, String(otherDest.status));
+    if (otherDest.status === 201) projectIds.push((await otherDest.json()).id);
+    check("...and creating it granted pmX nothing in Y (no membership, still no project.create there)", "denied" in (await resolveDepartmentForCreate(pmX.id, Role.USER, Y.id, "project.create")) && !(await prisma.departmentMembership.findFirst({ where: { userId: pmX.id, departmentId: Y.id } })));
+    as(unrelated);
+    const noCreateAnywhere = await projectsPOST(req({ title: `MWS noCreate ${RUN_ID}`, departmentId: Y.id, ownerIds: [unrelated.id], implementationWorkspaces: ws(Y.id) }));
+    check("no project.create anywhere -> 403 forbidden, nothing created", noCreateAnywhere.status === 403 && (await noCreateAnywhere.json()).code === "forbidden" && !(await prisma.project.findFirst({ where: { title: `MWS noCreate ${RUN_ID}` } })));
     as(pmBX);
     const created = await projectsPOST(req({ title: `MWS Shared ${RUN_ID}`, departmentId: B.id, ownerIds: [pmBX.id], implementationWorkspaces: ws(B.id, X.id) }));
     check("project.create in the destination (B), implemented by B and X -> 201", created.status === 201, String(created.status));
@@ -191,7 +199,13 @@ async function main() {
     // ═══ 3. Shared fields ═══
     console.log("\n=== 3. Shared fields ===\n");
     as(pmX);
-    check("Workspace-only editor cannot edit shared fields -> 403", (await projectRoute.PATCH(req({ title: `MWS hijack ${RUN_ID}` }, "PATCH"), ctx(projectId))).status === 403);
+    // Project Edit through Implemented by: project.edit in an implementing
+    // Department (X) now authorizes NORMAL editing; Implemented by / Belongs to
+    // management stays owning-Department only (section 4 below, unchanged).
+    {
+      const implEdit = await projectRoute.PATCH(req({ title: `MWS Impl edit ${RUN_ID}` }, "PATCH"), ctx(projectId));
+      check("Implementing-Department editor (project.edit@X, not @B) edits normal fields -> 200", implEdit.status === 200 && (await prisma.project.findUniqueOrThrow({ where: { id: projectId }, select: { title: true } })).title === `MWS Impl edit ${RUN_ID}`, String(implEdit.status));
+    }
     as(pmB);
     check("project.edit@B edits shared fields -> 200", (await projectRoute.PATCH(req({ title: `MWS Shared R ${RUN_ID}` }, "PATCH"), ctx(projectId))).status === 200);
 

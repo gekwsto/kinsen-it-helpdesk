@@ -24,6 +24,8 @@
  * Usage: node --env-file=.env --require ./scripts/test-support-server-only-stub.cjs \
  *          --experimental-test-module-mocks --import tsx scripts/test-department-company-reassignment.ts
  */
+// Fixture statuses exclude system-reserved ones (e.g. Merged) — canonical predicate.
+import { ORDINARY_STATUS_WHERE } from "@/lib/services/ticket-merge-status";
 import { fixtureCreateProject } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
@@ -154,7 +156,7 @@ async function main() {
       });
       membershipIds.push(m.id);
     }
-    const status = await prisma.ticketStatus.findFirst({ where: { departmentId: dept.id }, orderBy: { order: "asc" } });
+    const status = await prisma.ticketStatus.findFirst({ where: { departmentId: dept.id, ...ORDINARY_STATUS_WHERE }, orderBy: { order: "asc" } });
     const priority = await prisma.ticketPriority.findFirst({ where: { departmentId: dept.id } });
     const ticket = await prisma.ticket.create({
       data: { title: `Reassign Ticket ${RUN_ID}`, description: "fixture", departmentId: dept.id, requesterId: memberUser.id, statusId: status!.id, priorityId: priority!.id },

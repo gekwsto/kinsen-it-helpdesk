@@ -27,6 +27,7 @@ import { Role, RoleScope, DepartmentRole, MembershipSource } from "@prisma/clien
 import { createDepartment } from "@/lib/services/department-service";
 import { grantManualMembership, setPrimaryDepartmentMembership } from "@/lib/services/department-membership-service";
 import { resolveDefaultDepartmentRoleAssignment } from "@/lib/services/default-role-service";
+import { deleteTestDepartments } from "./department-fixture-cleanup";
 // Dynamically imported inside main(), not statically here — see the
 // server-only workaround comment above for why.
 type ProjectRequestService = typeof import("@/lib/services/project-request-service");
@@ -73,10 +74,11 @@ async function cleanup(ids: { userIds: string[]; departmentIds: string[]; custom
   await prisma.customRole.deleteMany({ where: { id: { in: ids.customRoleIds } } });
   await prisma.user.deleteMany({ where: { id: { in: ids.userIds } } });
   try {
-    await prisma.department.deleteMany({ where: { id: { in: ids.departmentIds } } });
-  } catch {
-    console.warn("Note: left department rows in place (FK-restricted by starter config rows) — harmless, identifiable by RUN_ID.");
+    await deleteTestDepartments(ids.departmentIds);
+  } catch (e) {
+    console.error(`Cleanup: deleting the test Departments failed — ${String(e instanceof Error ? e.message : e).split("\n")[0]}`);
   }
+  check("Cleanup: no test Department left behind", (await prisma.department.count({ where: { id: { in: ids.departmentIds } } })) === 0);
 }
 
 async function main() {

@@ -10,8 +10,9 @@
  *   - Department ID unchanged; desktop/mobile, light/dark; no console errors.
  *
  * Usage: BASE_URL=http://localhost:3001 node --env-file=.env --import tsx scripts/browser-verify-department-company.ts
- * Screenshots: $SCREENSHOT_DIR (default: ./tmp-screenshots-department-company).
+ * Screenshots: $SCREENSHOT_DIR (default: reports/browser/screenshots/department-company/ — scripts/browser-artifacts.ts).
  */
+import { browserScreenshotDir } from "./browser-artifacts";
 import { chromium, type Browser, type Page, type ConsoleMessage } from "playwright";
 import bcrypt from "bcryptjs";
 import fs from "node:fs";
@@ -22,7 +23,7 @@ import { createDepartment } from "@/lib/services/department-service";
 import { normalizeCompanyName } from "@/lib/services/organization-normalization";
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:3001";
-const SHOTS = process.env.SCREENSHOT_DIR || path.join(process.cwd(), "tmp-screenshots-department-company");
+const SHOTS = browserScreenshotDir("department-company");
 const RUN = Date.now();
 const T = `BVDC${RUN}`;
 const PASSWORD = "BvDeptCo!2345";

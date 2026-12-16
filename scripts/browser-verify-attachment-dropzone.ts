@@ -13,6 +13,7 @@
  *
  * Usage: BASE_URL=http://localhost:3000 [SHOT_DIR=…] npx tsx scripts/browser-verify-attachment-dropzone.ts
  */
+import { browserScreenshotDir } from "./browser-artifacts";
 import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
@@ -26,7 +27,7 @@ import { AuthProvider, DepartmentRole, MembershipSource, Role } from "@prisma/cl
 import { buildSampleMsg, buildSampleEml, buildRenamedOleDoc } from "./test-support-email-fixtures";
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:3000";
-const SHOT_DIR = process.env.SHOT_DIR || "reports/browser-verify-attachments";
+const SHOT_DIR = browserScreenshotDir("attachment-dropzone", process.env.SHOT_DIR);
 const RUN_ID = Date.now();
 const PASSWORD = "BvAttach123!";
 const UPLOAD_DIR = process.env.UPLOAD_DIR || "./storage/uploads";

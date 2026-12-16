@@ -21,6 +21,7 @@
  *
  * Usage: BASE_URL=http://localhost:3001 SHOT_DIR=… npx tsx scripts/browser-verify-out-of-office.ts
  */
+import { browserScreenshotDir } from "./browser-artifacts";
 import os from "os";
 import path from "path";
 import bcrypt from "bcryptjs";
@@ -32,7 +33,7 @@ import { membershipFixture } from "./membership-test-fixture";
 import { fixtureCreateActivity, fixtureCreateProject } from "./workspace-test-fixture";
 
 const BASE = process.env.BASE_URL || "http://localhost:3000";
-const SHOT_DIR = process.env.SHOT_DIR || os.tmpdir();
+const SHOT_DIR = browserScreenshotDir("out-of-office", process.env.SHOT_DIR);
 const RUN = Date.now();
 const T = `BVOOO ${RUN}`;
 const PASSWORD = `Bvooo-${RUN}-Pw!`;

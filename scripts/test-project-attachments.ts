@@ -82,8 +82,19 @@ async function main() {
   // request-origin-only Owner(s)/Audience fallback. See that function's
   // own doc comment for why this was never folded into
   // hasEffectiveEntityPermission itself (shared by Tickets/Activities too).
-  check("A2. List (GET) checks hasProjectViewAccess(...) — the canonical Project read gate (wraps hasEffectiveEntityPermission's project.view union, extended for request-origin Owner(s)/Audience)", /hasProjectViewAccess\(/.test(listRouteSrc));
-  check("A3. Upload (POST) checks hasEffectiveEntityPermission(...) with 'project.edit' (a stricter gate than list)", /hasEffectiveEntityPermission\([^)]*"project\.edit"/.test(listRouteSrc));
+  // Read gate (Phase D): hasProjectReadAccess = the canonical hasProjectViewAccess
+  // OR a read-only Project visibility grant. Write gate: the shared
+  // Project-edit helper (canEditProject via getProjectEditCapabilities) —
+  // project.edit in the owning Department (projectPermAt) OR in a persisted
+  // Implemented by Department (permAt), + record access. Both bodies verified.
+  const pmVisSrc = await fs.readFile("lib/services/pm-visibility-service.ts", "utf8");
+  const readBody = pmVisSrc.slice(pmVisSrc.indexOf("export async function hasProjectReadAccess("), pmVisSrc.indexOf("\nexport ", pmVisSrc.indexOf("export async function hasProjectReadAccess(") + 1));
+  const readWrapperOk = /if \(await hasProjectViewAccess\(userId, role, customRoleId, project\)\) return true;/.test(readBody) && /return projectVisibleByGrant\(/.test(readBody);
+  const editHelperSrc = await fs.readFile("lib/services/project-edit-authorization-service.ts", "utf8");
+  const editHelperOk = /projectPermAt\(a, p\.departmentId, "project\.edit"\)/.test(editHelperSrc) && /permAt\(a, d, "project\.edit", db\)/.test(editHelperSrc) && /return hasProjectReadAccess\(/.test(editHelperSrc);
+  const sectionOf = (src: string, fn: string) => { const i = src.indexOf(`export async function ${fn}`); const j = src.indexOf("\nexport async function ", i + 1); return i < 0 ? "" : src.slice(i, j < 0 ? undefined : j); };
+  check("A2. List (GET) checks hasProjectReadAccess(...) — the canonical Project read gate (hasProjectViewAccess: project.view union, extended for request-origin Owner(s)/Audience) OR a read-only visibility grant", /hasProjectReadAccess\(/.test(sectionOf(listRouteSrc, "GET")) && readWrapperOk);
+  check("A3. Upload (POST) checks Project EDIT authorization (canEditProject — project.edit in the owning or a persisted Implemented by Department; a stricter gate than list)", /getProjectEditCapabilities\([^;]*\)\)\.canEdit/.test(sectionOf(listRouteSrc, "POST")) && editHelperOk);
   check("A4. Upload reuses the shared attachment policy (MAX_ATTACHMENT_SIZE_BYTES, isAllowedAttachmentMimeType, generateStoredFilename, entityAttachmentDir) rather than inventing new constants", /from "@\/lib\/attachment-policy"/.test(listRouteSrc) && /entityAttachmentDir\("projects"/.test(listRouteSrc));
   // Writes now go through the shared lib/attachment-storage-service.ts
   // (writeAttachmentFile), not a bare fs.writeFile call in this route's
@@ -98,8 +109,8 @@ async function main() {
 
   const itemRoutePath = path.join(process.cwd(), "app/api/projects/[id]/attachments/[attachmentId]/route.ts");
   const itemRouteSrc = await fs.readFile(itemRoutePath, "utf8");
-  check("A7. Download (GET) checks hasProjectViewAccess(...) (same canonical read gate as A2)", /hasProjectViewAccess\(/.test(itemRouteSrc));
-  check("A8. Delete (DELETE) checks hasEffectiveEntityPermission(...) with 'project.edit' (not project.view — write, not read)", /export async function DELETE/.test(itemRouteSrc) && /hasEffectiveEntityPermission\([^)]*"project\.edit"/.test(itemRouteSrc.slice(itemRouteSrc.indexOf("export async function DELETE"))));
+  check("A7. Download (GET) checks hasProjectReadAccess(...) (same canonical read gate as A2)", /hasProjectReadAccess\(/.test(sectionOf(itemRouteSrc, "GET")) && readWrapperOk);
+  check("A8. Delete (DELETE) checks Project EDIT authorization (canEditProject — not project.view: write, not read)", /export async function DELETE/.test(itemRouteSrc) && /getProjectEditCapabilities\([^;]*\)\)\.canEdit/.test(sectionOf(itemRouteSrc, "DELETE")) && editHelperOk);
   check("A9. Download applies the SAME path-traversal guards as the Activity/Ticket attachment download route (isSafeStoredFilename + resolvesInsideDir)", /isSafeStoredFilename/.test(itemRouteSrc) && /resolvesInsideDir/.test(itemRouteSrc));
   check("A10. Download validates the attachment row belongs to THIS projectId before serving (cross-project isolation)", /attachment\.projectId !== projectId/.test(itemRouteSrc));
   check("A11. Delete validates the attachment row belongs to THIS projectId too", /attachment\.projectId !== projectId/.test(itemRouteSrc.slice(itemRouteSrc.indexOf("export async function DELETE"))));

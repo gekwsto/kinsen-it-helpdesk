@@ -1,11 +1,11 @@
 import { resolveProjectStatusWrite } from "@/lib/services/project-status-service";
 import { loadWorkingCalendar } from "@/lib/services/working-calendar-service";
 import { NextRequest, NextResponse } from "next/server";
-import { canCreateProjectInDepartment } from "@/lib/services/workspace-authorization-service";
 import { initializeProjectWorkspaces, auditActorFor, WorkspaceRuleError } from "@/lib/services/workspace-assignment-service";
 import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/permissions";
-import { buildProjectListWhere } from "@/lib/services/department-scope-service";
+import { buildProjectListWhere, getNavVisibilityFlags, hasEffectiveModulePermission } from "@/lib/services/department-scope-service";
+import { hasProjectReadAccess } from "@/lib/services/pm-visibility-service";
 import { userHasAssignablePermissionForEntity } from "@/lib/services/assignment-eligibility-service";
 import { resolveActiveDepartmentMemberIds } from "@/lib/services/department-membership-service";
 import { resolveProjectAudienceOrganizationalIds, resolveSystemWideActiveUserIds } from "@/lib/services/project-audience-service";
@@ -102,14 +102,25 @@ export async function POST(req: NextRequest) {
   try {
     const session = await requireAuth();
 
+    // Project creation authorization: the user's existing effective
+    // project.create (global grant, or any Department where a membership
+    // grants it — the same rule that shows "New Project" and gates the
+    // /projects/new page). Checked before anything else, so a caller
+    // without it is refused regardless of the body. No new permission and
+    // no project.scope.all involved.
+    if (!(await hasEffectiveModulePermission(session.user.id, session.user.role, session.user.customRoleId, "project.create"))) {
+      return NextResponse.json({ error: "You don't have permission to create projects.", code: "forbidden" }, { status: 403 });
+    }
+
     const body = await req.json();
     const data = createProjectSchema.merge(facilitiesProjectFieldsSchema).parse(body);
     const { memberEligibilitySource } = createProjectMemberEligibilitySchema.parse(body);
 
     // Multi-Workspace: two independent, REQUIRED concepts —
-    //  - "Department Belongs to" (departmentId): the destination; the caller
-    //    needs project.create there (canCreateProjectInDepartment — global
-    //    scope / ADMIN / DIRECTOR rules included);
+    //  - "Department Belongs to" (departmentId): the destination; ANY
+    //    existing, ACTIVE Department of any Company — an authorized Project
+    //    creator (checked above) needs no project.create in the destination
+    //    itself, and creating there grants no membership or permission;
     //  - "Implemented by" (implementationWorkspaces): explicit, >= 1, any
     //    ACTIVE Department of any Company; no project.create needed there
     //    (same rule as Project Edit). Neither is derived from the other.
@@ -124,9 +135,6 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Select an active department this project belongs to.", code: "invalid_department", field: "departmentId" }, { status: 400 });
     }
     const workspaceIds = data.implementationWorkspaces.map((w) => w.departmentId);
-    if (!(await canCreateProjectInDepartment({ userId: session.user.id, role: session.user.role, customRoleId: session.user.customRoleId }, belongsTo.id))) {
-      return NextResponse.json({ error: "You can't create projects in the department this project belongs to.", code: "forbidden_department", field: "departmentId" }, { status: 403 });
-    }
     const deptResolution = { departmentId: belongsTo.id };
 
     const {
@@ -363,7 +371,18 @@ export async function POST(req: NextRequest) {
     // new project needs to appear in every open, matching Project list.
     publishProjectListInvalidation();
 
-    return NextResponse.json(project, { status: 201 });
+    // Creating a Project in a Department grants the creator nothing there
+    // (no membership, no permission). Whether they can open it afterwards is
+    // decided by the SAME read rule the Project page uses (hasProjectReadAccess:
+    // Department scope / Implemented by / Audience / visibility grants) — the
+    // form then navigates to the Project, or to a page the user can open.
+    const viewerCanView = await hasProjectReadAccess(session.user.id, session.user.role, session.user.customRoleId, { id: project.id, departmentId: project.departmentId, projectRequestId: null });
+    let nextHref = `/projects/${project.id}`;
+    if (!viewerCanView) {
+      nextHref = (await getNavVisibilityFlags(session.user.id, session.user.role, session.user.customRoleId)).canViewProjectLists ? "/projects" : "/dashboard";
+    }
+
+    return NextResponse.json({ ...project, viewerCanView, nextHref }, { status: 201 });
   } catch (error: any) {
     if (error instanceof WorkspaceRuleError) {
       return NextResponse.json({ error: error.message, code: error.code, field: "implementationWorkspaces", details: error.details }, { status: 400 });

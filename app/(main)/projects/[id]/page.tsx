@@ -4,6 +4,7 @@ import { buildTicketListWhere } from "@/lib/services/department-scope-service";
 import { partitionProjectActivities, projectFinancialsForViewer } from "@/lib/services/project-activity-visibility-service";
 import { SkippedIntermediateStage, SkippedFinalStage, intermediateRowStatusLabel } from "@/components/project-requests/skipped-stage";
 import { prisma } from "@/lib/prisma";
+import { getProjectEditCapabilities } from "@/lib/services/project-edit-authorization-service";
 import { hasEffectiveProjectPermission } from "@/lib/services/department-scope-service";
 import { canCreateActivityInProject, hasProjectViewAccess } from "@/lib/services/project-access-service";
 import { projectVisibleByGrant } from "@/lib/services/pm-visibility-service";
@@ -167,6 +168,17 @@ export default async function ProjectDetailPage({
   // /api/projects/[id]/notes and PATCH /api/projects/[id] independently
   // re-check this same permission and are the actual authority.
   const canEditProject = await hasEffectiveProjectPermission(session.user.id, session.user.role, session.user.customRoleId, project.departmentId, "project.edit");
+  // Normal Project editing — the header's Edit Project button and the
+  // quick-status dropdown: project.edit in the Department it belongs to OR in
+  // one of its persisted "Implemented by" Departments (+ record access, which
+  // this page has already established) — project-edit-authorization-service,
+  // the same rule PATCH /api/projects/[id] enforces. It also gates the
+  // collaboration controls — Notes composer and Attachments upload/delete —
+  // exactly as POST /api/projects/[id]/notes and the attachments routes
+  // enforce (Related Links use the same rule via getRelatedLinksAccess).
+  // `canEditProject` above (owning Department only) still gates Parent
+  // linking, which keeps its existing rule.
+  const canEditProjectDetails = (await getProjectEditCapabilities({ userId: session.user.id, role: session.user.role, customRoleId: session.user.customRoleId }, project.id)).canEdit;
   // Deliberately its OWN hasEffectiveEntityPermission call (never derived from
   // canEditProject above) — project.delete is a separate, independently-
   // grantable permission (see prisma/seed.ts — DEPARTMENT_ADMIN has both,
@@ -211,7 +223,7 @@ export default async function ProjectDetailPage({
   });
 
   // Attachments: view/download follows the page's own project.view gate
-  // above; upload/delete visibility comes from the SAME canEditProject
+  // above; upload/delete visibility comes from canEditProjectDetails
   // (project.edit) computed above — POST/DELETE
   // /api/projects/[id]/attachments[/...] independently re-check this and
   // are the actual authority. Same shape as ActivityAttachments' own query.
@@ -448,7 +460,7 @@ export default async function ProjectDetailPage({
         initialStatus={project.statusDefinition}
         statusDefinitions={projectStatusDefinitions}
         isGoal={project.isGoal}
-        canEditProject={canEditProject}
+        canEditProject={canEditProjectDetails}
         canDeleteProject={canDeleteProject}
         canLinkParent={canEditProject && !!project.projectRequestId}
         currentParent={project.parent}
@@ -1174,7 +1186,7 @@ export default async function ProjectDetailPage({
         <EntityAttachments
           apiBasePath={`/api/projects/${project.id}`}
           initialAttachments={attachments.map((a) => ({ ...a, createdAt: a.createdAt.toISOString() }))}
-          canManage={canEditProject}
+          canManage={canEditProjectDetails}
         />
 
         <EntityNotes
@@ -1184,7 +1196,7 @@ export default async function ProjectDetailPage({
             createdAt: n.createdAt.toISOString(),
             mentions: n.mentions.map((m) => ({ userId: m.user.id, name: m.user.name, email: m.user.email })),
           }))}
-          canAddNote={canEditProject}
+          canAddNote={canEditProjectDetails}
           entityType="project"
           entityId={project.id}
         />

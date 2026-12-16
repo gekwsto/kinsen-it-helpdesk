@@ -23,7 +23,7 @@ interface ProjectDetailHeaderProps {
   /** Every configured Project Status (display order); the dropdown offers the ACTIVE ones plus the current one. */
   statusDefinitions: ProjectStatusDisplay[];
   isGoal: boolean;
-  /** Whether the current user holds project.edit in this Project's department. */
+  /** getProjectEditCapabilities().canEdit — the canEditProject rule PATCH enforces (owning- or implementing-Department project.edit). */
   canEditProject: boolean;
   /** Whether the current user holds project.delete in this Project's department — a SEPARATE, independently-grantable permission from project.edit (see prisma/seed.ts). */
   canDeleteProject: boolean;
@@ -97,7 +97,13 @@ export function ProjectDetailHeader({
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <ExportProjectButton projectId={projectId} />
-        {!readOnlyViaGrant && (
+        {/* Only for users actually authorized to edit THIS Project —
+            canEditProject is getProjectEditCapabilities().canEdit, the same
+            canEditProject rule PATCH /api/projects/[id] enforces (owning- or
+            implementing-Department editors, Admin/Director, global PM).
+            Owner / Responsible Person / Audience / Visibility Grant access
+            alone is read-only, with or without a Department membership. */}
+        {canEditProject && (
           <Button asChild variant="outline">
             <Link href={`/projects/${projectId}/edit`}>
               <Pencil className="h-4 w-4 mr-2" />

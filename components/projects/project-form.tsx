@@ -1,5 +1,6 @@
 "use client";
 
+import { canUploadToNewProject, type ProjectCollaborationDepartments } from "@/lib/project-collaboration-shared";
 import { SearchableCheckList } from "@/components/shared/searchable-check-list";
 import { DateInput } from "@/components/ui/date-input";
 import { useState, useEffect, useMemo } from "react";
@@ -59,6 +60,10 @@ export interface CreatedProject {
   id: string;
   title: string;
   departmentId: string | null;
+  /** Standalone POST /api/projects only: may the creator open the new Project? (false → nextHref points elsewhere). */
+  viewerCanView?: boolean;
+  /** Standalone POST /api/projects only: where to go after creation. */
+  nextHref?: string;
 }
 
 interface ProjectFormProps {
@@ -75,6 +80,8 @@ interface ProjectFormProps {
    * decides the permission itself.
    */
   editableDepartmentIds: string[];
+  /** Standalone only: Departments where project.view applies (record access for the Implemented-by path of canEditProject). */
+  viewableDepartmentIds?: string[];
   /** Preselected department — the active workspace's department if it's in `departments`, or the sole option if there's exactly one. Undefined forces an explicit choice. */
   defaultDepartmentId?: string;
   /**
@@ -105,8 +112,10 @@ interface ProjectFormProps {
   fixedDepartmentName?: string;
   /**
    * Multi-Workspace — options for "Department Belongs to" (business
-   * ownership: every ACTIVE Department, approved). Falls back to
-   * `departments` when omitted. "Implemented by" always offers
+   * ownership). Standalone creation passes every ACTIVE Department of every
+   * Company (the same list as Implemented by); fromRequest passes the
+   * request's Department + creatable ones. Falls back to `departments` when
+   * omitted. "Implemented by" always offers
    * `departments` (the Workspaces where the user may create Projects).
    */
   businessDepartments?: WorkspaceMultiSelectOption[];
@@ -168,7 +177,7 @@ interface ProjectFormProps {
   teamConcernedNotSelectable?: string[];
 }
 
-export function ProjectForm({ departments, editableDepartmentIds, defaultDepartmentId, mode = "standalone", fixedDepartmentId, fixedDepartmentName, inlineCanUploadAttachments = false, fromRequestId, fromRequestPrefill, onLockChange, onCreated, onCancel, facilitiesServicesDepartmentId, businessDepartments, implementationOptions, initialImplementedBy, teamConcernedNotSelectable }: ProjectFormProps) {
+export function ProjectForm({ departments, editableDepartmentIds, viewableDepartmentIds = [], defaultDepartmentId, mode = "standalone", fixedDepartmentId, fixedDepartmentName, inlineCanUploadAttachments = false, fromRequestId, fromRequestPrefill, onLockChange, onCreated, onCancel, facilitiesServicesDepartmentId, businessDepartments, implementationOptions, initialImplementedBy, teamConcernedNotSelectable }: ProjectFormProps) {
   // "Implemented by" — explicit; never copied from "Department Belongs to".
   // Request-origin setup starts from the request's Team Concerned
   // Departments (initialImplementedBy, editable); every other mode starts EMPTY.
@@ -196,6 +205,20 @@ export function ProjectForm({ departments, editableDepartmentIds, defaultDepartm
     };
   }, [implementationOptions]);
   const implementationCandidates: WorkspaceMultiSelectOption[] = implementationOptions ?? fetchedImplementationOptions;
+  const [inlineCollaboration, setInlineCollaboration] = useState<ProjectCollaborationDepartments>({ editDepartmentIds: [], viewDepartmentIds: [] });
+  useEffect(() => {
+    if (!inline) return;
+    let cancelled = false;
+    fetch("/api/projects/collaboration-departments")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!cancelled && d && Array.isArray(d.editDepartmentIds) && Array.isArray(d.viewDepartmentIds)) setInlineCollaboration({ editDepartmentIds: d.editDepartmentIds, viewDepartmentIds: d.viewDepartmentIds });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [inline]);
   const fromRequest = mode === "fromRequest";
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [assignableUsers, setAssignableUsers] = useState<AssignableUser[]>([]);
@@ -461,7 +484,20 @@ export function ProjectForm({ departments, editableDepartmentIds, defaultDepartm
   // dedicated authority POST /api/project-requests/[id]/project grants,
   // independent of whatever generic project.edit grant they may or may not
   // separately hold in this department.
-  const canUploadAttachments: boolean | null = fromRequest ? true : inline ? inlineCanUploadAttachments : departmentId ? editableDepartmentIds.includes(departmentId) : null;
+  // Standalone mirrors canEditProject (project-edit-authorization-service):
+  // project.edit in Belongs to, OR project.edit in one of the selected
+  // Implemented by Departments together with record access (project.view in
+  // Belongs to or in one of them).
+  // Inline (quick Create Project dialog from Tickets / Activities): the SAME
+  // rule over the signed-in user's server-resolved sets, fetched once
+  // (GET /api/projects/collaboration-departments). The caller's
+  // server-computed boolean (project.edit in the fixed Department) stays
+  // the immediate value while that loads — it is a subset of the rule.
+  const canUploadAttachments: boolean | null = fromRequest
+    ? true
+    : inline
+    ? inlineCanUploadAttachments || canUploadToNewProject(fixedDepartmentId, implementedBy, inlineCollaboration.editDepartmentIds, inlineCollaboration.viewDepartmentIds) === true
+    : canUploadToNewProject(departmentId, implementedBy, editableDepartmentIds, viewableDepartmentIds);
 
   // Eligible members depend on the selected workspace — re-fetched whenever
   // it changes, not loaded once and filtered in the browser.
@@ -722,7 +758,14 @@ export function ProjectForm({ departments, editableDepartmentIds, defaultDepartm
         // useCreateWithAttachments) relies on.
         return fromRequest ? { id: created.id, title: data.title, departmentId: effectiveDepartmentId } : created;
       });
-      toast.success("Project created!");
+      // Standalone creation may target a Department where the creator has
+      // no read access (creating grants nothing there) — nextHref then
+      // points elsewhere; say why instead of the plain confirmation.
+      toast.success(
+        !inline && project.viewerCanView === false
+          ? "Project created. You don't have permission to view it, so you weren't taken to it."
+          : "Project created!"
+      );
       if (allUploaded) {
         // No attachments selected, or every upload succeeded. Inline: call
         // onCreated (the Ticket-linking callback) exactly once, now — never
@@ -734,7 +777,7 @@ export function ProjectForm({ departments, editableDepartmentIds, defaultDepartm
         if (inline) {
           onCreated?.({ id: project.id, title: project.title, departmentId: project.departmentId ?? null });
         } else {
-          router.push(`/projects/${project.id}`);
+          router.push(project.nextHref ?? `/projects/${project.id}`);
         }
       }
     } catch (error: any) {
@@ -744,7 +787,10 @@ export function ProjectForm({ departments, editableDepartmentIds, defaultDepartm
     }
   };
 
-  if (!inline && !fromRequest && departments.length === 0) {
+  // Standalone: the page only renders this form for an authorized Project
+  // creator, and Belongs to offers every active Department — so this empty
+  // state means "no active Department exists", judged on those options.
+  if (!inline && !fromRequest && (businessDepartments ?? departments).length === 0) {
     return (
       <div className="flex flex-col items-center justify-center min-h-[40vh] text-center gap-4">
         <ShieldOff className="h-12 w-12 text-muted-foreground" />
@@ -770,7 +816,7 @@ export function ProjectForm({ departments, editableDepartmentIds, defaultDepartm
         // from the panel (Continue, or a fully-successful Retry below).
         onCreated?.(attachments.createdEntity!);
       } else {
-        router.push(`/projects/${attachments.createdEntity!.id}`);
+        router.push(attachments.createdEntity!.nextHref ?? `/projects/${attachments.createdEntity!.id}`);
       }
     };
     return (
@@ -842,7 +888,11 @@ export function ProjectForm({ departments, editableDepartmentIds, defaultDepartm
               </Label>
               <WorkspaceCombobox
                 id="project-belongs-to"
-                workspaces={(businessDepartments ?? departments).map((d) => ({ id: d.id, name: d.name }))}
+                workspaces={(businessDepartments ?? departments).map((d) => ({ id: d.id, name: d.name, companyName: ((d as { companyName?: string | null }).companyName ?? null) }))}
+                // Standalone: every active Department of every Company, shown
+                // as "Department · Company" exactly like Implemented by.
+                // fromRequest keeps its own presentation unchanged.
+                alwaysShowCompany={!fromRequest}
                 value={departmentId ?? ""}
                 onChange={(id) => {
                   setValue("departmentId", id, { shouldValidate: true, shouldDirty: true });

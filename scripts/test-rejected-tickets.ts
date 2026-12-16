@@ -32,6 +32,7 @@
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-rejected-tickets.ts
  */
 import { membershipFixture } from "./membership-test-fixture";
+import { normalizeStoredEmailBody } from "@/lib/email-ticket-parser";
 import { mock } from "node:test";
 import { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
@@ -242,7 +243,9 @@ async function main() {
 
     const recoveredTicket = await prisma.ticket.findUnique({ where: { id: recovered.id }, include: { requester: true } });
     check("Recovered Ticket has the ORIGINAL subject as its title", recoveredTicket?.title === rejectedRow.subject);
-    check("Recovered Ticket has the ORIGINAL body as its description", recoveredTicket?.description === rejectedRow.body);
+    // Since 348b561 acceptance stores the body via normalizeStoredEmailBody
+    // (pending-ticket-service), so the canonical form of the ORIGINAL body is expected.
+    check("Recovered Ticket has the ORIGINAL body (canonical normalizeStoredEmailBody form) as its description", recoveredTicket?.description === normalizeStoredEmailBody(rejectedRow.body), `got=${JSON.stringify(recoveredTicket?.description)}`);
     check("Recovered Ticket carries the original emailMessageId (provenance preserved)", recoveredTicket?.emailMessageId === rejectedRow.emailMessageId);
     check("Recovered Ticket resolves a requester from the original sender", recoveredTicket?.requester.email === rejectedRow.fromEmail);
     check("Recovered Ticket is linked to the correct department", recoveredTicket?.departmentId === deptA.id);

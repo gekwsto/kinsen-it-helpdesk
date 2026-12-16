@@ -1,0 +1,1053 @@
+{
+  "$comment": "Official integration gate manifest. EVERY scripts/test-*.ts suite (except test-support-* helpers) must appear exactly once. See scripts/integration-gate/README.md.",
+  "version": 1,
+  "suites": {
+    "test-action-permission-view-create-separation": {
+      "mode": "standard"
+    },
+    "test-activity-actual-days-clamp": {
+      "mode": "isolated",
+      "destructive": true,
+      "reason": "Runs a data backfill over every Activity."
+    },
+    "test-activity-attachments": {
+      "mode": "isolated"
+    },
+    "test-activity-business-department": {
+      "mode": "standard"
+    },
+    "test-activity-completion-performance": {
+      "mode": "isolated"
+    },
+    "test-activity-completion-project-refresh": {
+      "mode": "isolated"
+    },
+    "test-activity-conflict": {
+      "mode": "isolated"
+    },
+    "test-activity-date-drag": {
+      "mode": "isolated"
+    },
+    "test-activity-expected-dates-and-classification": {
+      "mode": "standard"
+    },
+    "test-activity-expected-days-and-related-users": {
+      "mode": "standard"
+    },
+    "test-activity-filters": {
+      "mode": "isolated"
+    },
+    "test-activity-independent-implemented-by": {
+      "mode": "standard"
+    },
+    "test-activity-inline-project-creation": {
+      "mode": "standard"
+    },
+    "test-activity-legacy-department-status": {
+      "mode": "isolated"
+    },
+    "test-activity-manual-estimated-cost": {
+      "mode": "standard"
+    },
+    "test-activity-new-page-project-prefill": {
+      "mode": "standard"
+    },
+    "test-activity-priority-config": {
+      "mode": "isolated"
+    },
+    "test-activity-priority-order": {
+      "mode": "isolated"
+    },
+    "test-activity-progress-admin-crud": {
+      "mode": "isolated"
+    },
+    "test-activity-progress-department-isolation": {
+      "mode": "isolated"
+    },
+    "test-activity-progress-from-status": {
+      "mode": "isolated"
+    },
+    "test-activity-progress-usage-guard": {
+      "mode": "isolated"
+    },
+    "test-activity-project-change": {
+      "mode": "isolated"
+    },
+    "test-activity-quick-status": {
+      "mode": "isolated"
+    },
+    "test-activity-request-origin": {
+      "mode": "standard"
+    },
+    "test-activity-sequence": {
+      "mode": "standard"
+    },
+    "test-activity-standalone-quick-status": {
+      "mode": "isolated"
+    },
+    "test-activity-status-department-isolation": {
+      "mode": "isolated"
+    },
+    "test-activity-status-toggle": {
+      "mode": "isolated"
+    },
+    "test-add-user-multi-department": {
+      "mode": "isolated"
+    },
+    "test-admin-business-units": {
+      "mode": "standard"
+    },
+    "test-admin-companies": {
+      "mode": "standard"
+    },
+    "test-admin-error-messages": {
+      "mode": "isolated"
+    },
+    "test-admin-user-multi-department-crud": {
+      "mode": "isolated"
+    },
+    "test-admin-users-department-filter": {
+      "mode": "isolated"
+    },
+    "test-admin-users-pagination": {
+      "mode": "isolated"
+    },
+    "test-assignable-permission-defaults": {
+      "mode": "isolated"
+    },
+    "test-assignable-users-activity": {
+      "mode": "standard"
+    },
+    "test-assignable-users-project": {
+      "mode": "isolated"
+    },
+    "test-assignable-users-ticket": {
+      "mode": "isolated"
+    },
+    "test-assignment-backend-validation": {
+      "mode": "isolated"
+    },
+    "test-attachment-content-disposition": {
+      "mode": "isolated"
+    },
+    "test-attachment-email-policy": {
+      "mode": "isolated"
+    },
+    "test-attachment-email-uploads": {
+      "mode": "isolated"
+    },
+    "test-attachment-graph-recovery-base64-validation": {
+      "mode": "isolated"
+    },
+    "test-attachment-graph-recovery-dry-run": {
+      "mode": "isolated"
+    },
+    "test-attachment-graph-recovery-matching": {
+      "mode": "isolated"
+    },
+    "test-attachment-ingestion-failure-boundaries": {
+      "mode": "isolated"
+    },
+    "test-attachment-storage-service": {
+      "mode": "isolated"
+    },
+    "test-audit-dedupe-config": {
+      "mode": "isolated"
+    },
+    "test-backfill-department-ticket-statuses": {
+      "mode": "isolated",
+      "destructive": true,
+      "reason": "Runs the department ticket-status backfill over every Department."
+    },
+    "test-browser-artifact-paths": {
+      "mode": "standard"
+    },
+    "test-bulk-recover-attachments-from-graph": {
+      "mode": "isolated"
+    },
+    "test-category-create-delete-permission-behavior": {
+      "mode": "isolated"
+    },
+    "test-category-create-permission-migration": {
+      "mode": "isolated"
+    },
+    "test-config-hard-delete": {
+      "mode": "standard"
+    },
+    "test-config-health": {
+      "mode": "isolated"
+    },
+    "test-configurable-default-roles": {
+      "mode": "isolated"
+    },
+    "test-create-with-attachments": {
+      "mode": "standard"
+    },
+    "test-custom-department-role-persistence": {
+      "mode": "isolated"
+    },
+    "test-dashboard-activity-cards": {
+      "mode": "isolated"
+    },
+    "test-dashboard-open-link-regression": {
+      "mode": "standard"
+    },
+    "test-dashboard-project-cards": {
+      "mode": "isolated"
+    },
+    "test-dashboard-ticket-cards": {
+      "mode": "standard"
+    },
+    "test-department-aware-people-filter-options": {
+      "mode": "isolated"
+    },
+    "test-department-business-unit-move": {
+      "mode": "standard"
+    },
+    "test-department-company-reassignment": {
+      "mode": "standard"
+    },
+    "test-department-hierarchy": {
+      "mode": "isolated"
+    },
+    "test-department-inbound-email": {
+      "mode": "standard"
+    },
+    "test-department-manager-scope": {
+      "mode": "standard"
+    },
+    "test-department-members-page-gate": {
+      "mode": "isolated"
+    },
+    "test-department-reassignment-microsoft-sync": {
+      "mode": "standard"
+    },
+    "test-department-reassignment-sqlgeneral-sync": {
+      "mode": "standard"
+    },
+    "test-department-role-crud": {
+      "mode": "isolated"
+    },
+    "test-department-role-persistence": {
+      "mode": "isolated"
+    },
+    "test-department-role-source-of-truth": {
+      "mode": "isolated"
+    },
+    "test-department-scoped-config": {
+      "mode": "standard"
+    },
+    "test-department-settings-direct-company-rename": {
+      "mode": "standard"
+    },
+    "test-department-starter-config": {
+      "mode": "standard"
+    },
+    "test-department-ticket-notifications": {
+      "mode": "standard"
+    },
+    "test-dependency-manage-permission": {
+      "mode": "isolated"
+    },
+    "test-director-multi-department-authorization": {
+      "mode": "standard"
+    },
+    "test-director-scope": {
+      "mode": "standard"
+    },
+    "test-edit-user-add-membership": {
+      "mode": "isolated"
+    },
+    "test-email-canonicalization": {
+      "mode": "isolated"
+    },
+    "test-gantt-priority-filter": {
+      "mode": "standard"
+    },
+    "test-gantt-today-position": {
+      "mode": "standard"
+    },
+    "test-gantt-view-permission": {
+      "mode": "isolated",
+      "destructive": true,
+      "reason": "Mutates built-in role permission grants to exercise revocation."
+    },
+    "test-gantt-view-permission-migration": {
+      "mode": "isolated",
+      "destructive": true,
+      "reason": "Rehearses a permission migration (rewrites role grants)."
+    },
+    "test-global-project-management-consistency": {
+      "mode": "standard"
+    },
+    "test-global-project-management-rbac": {
+      "mode": "standard"
+    },
+    "test-global-role-assignment-sync-persistence": {
+      "mode": "isolated"
+    },
+    "test-global-role-source-of-truth": {
+      "mode": "isolated"
+    },
+    "test-historical-import-canonical-status-binding": {
+      "mode": "isolated"
+    },
+    "test-historical-import-production-wrapper": {
+      "mode": "isolated",
+      "destructive": true,
+      "reason": "Executes the production historical-import wrapper end to end (writes imported Projects)."
+    },
+    "test-historical-import-project-list-batch": {
+      "mode": "standard"
+    },
+    "test-historical-import-safety-corrections": {
+      "mode": "excluded",
+      "reason": "Requires the genuine first-batch source workbook ('ProjectList_ 23-11-2026 (15 10).xlsx', or HISTORICAL_IMPORT_FIRST_BATCH_XLSX), which is not available in this environment. A substitute workbook must not be manufactured; re-include once the genuine source is available."
+    },
+    "test-inactive-department-policy": {
+      "mode": "isolated"
+    },
+    "test-inline-create-with-attachments": {
+      "mode": "standard"
+    },
+    "test-integration-admin-authz": {
+      "mode": "isolated"
+    },
+    "test-integration-attachment-upload": {
+      "mode": "isolated"
+    },
+    "test-integration-endpoint-hardening": {
+      "mode": "isolated"
+    },
+    "test-integration-entra-identity": {
+      "mode": "isolated"
+    },
+    "test-integration-key-crypto": {
+      "mode": "isolated"
+    },
+    "test-integration-key-rotation-race": {
+      "mode": "isolated"
+    },
+    "test-integration-middleware-bypass": {
+      "mode": "live-http",
+      "notes": "Real HTTP against the running app (same database), e.g. the local production build on port 3000."
+    },
+    "test-integration-rate-limit-and-app-url": {
+      "mode": "isolated"
+    },
+    "test-integration-tickets-api": {
+      "mode": "standard"
+    },
+    "test-internal-cron-middleware-bypass": {
+      "mode": "isolated"
+    },
+    "test-investigate-missing-no-correlation-attachments": {
+      "mode": "isolated"
+    },
+    "test-legacy-migration-attachment-resolver": {
+      "mode": "isolated"
+    },
+    "test-legacy-migration-enum-maps": {
+      "mode": "isolated"
+    },
+    "test-legacy-migration-reconciliation": {
+      "mode": "isolated"
+    },
+    "test-mailbox-poll-cursor": {
+      "mode": "isolated"
+    },
+    "test-member-preview": {
+      "mode": "isolated"
+    },
+    "test-membership-v2-acceptance": {
+      "mode": "isolated"
+    },
+    "test-membership-v2-guard-lifecycle": {
+      "mode": "isolated"
+    },
+    "test-membership-v2-migration": {
+      "mode": "isolated"
+    },
+    "test-membership-v2-migration-concurrency": {
+      "mode": "isolated"
+    },
+    "test-membership-v2-resolver-and-guard": {
+      "mode": "isolated"
+    },
+    "test-mention-global-permission-eligibility": {
+      "mode": "standard"
+    },
+    "test-mention-reminder-response-race": {
+      "mode": "isolated"
+    },
+    "test-mention-reminders": {
+      "mode": "isolated"
+    },
+    "test-merged-child-inbound-email": {
+      "mode": "standard"
+    },
+    "test-microsoft-first-login-sync": {
+      "mode": "isolated"
+    },
+    "test-microsoft-global-vs-department-role-conflict": {
+      "mode": "isolated"
+    },
+    "test-microsoft-graph-response-handling": {
+      "mode": "isolated"
+    },
+    "test-microsoft-graph-sync": {
+      "mode": "isolated"
+    },
+    "test-microsoft-job-title-directory": {
+      "mode": "isolated"
+    },
+    "test-microsoft-mapping-custom-roles": {
+      "mode": "isolated"
+    },
+    "test-microsoft-mapping-domain-scope": {
+      "mode": "standard"
+    },
+    "test-microsoft-organization-placement-integrity": {
+      "mode": "standard"
+    },
+    "test-microsoft-profile-photo-sync": {
+      "mode": "isolated"
+    },
+    "test-microsoft-provider-profile-override": {
+      "mode": "isolated"
+    },
+    "test-microsoft-role-sync": {
+      "mode": "isolated"
+    },
+    "test-microsoft-saracakis-multi-domain": {
+      "mode": "isolated"
+    },
+    "test-multi-mailbox-inbound-email": {
+      "mode": "standard"
+    },
+    "test-multi-workspace": {
+      "mode": "standard"
+    },
+    "test-multi-workspace-db-integrity": {
+      "mode": "isolated"
+    },
+    "test-multi-workspace-stabilization": {
+      "mode": "standard"
+    },
+    "test-my-activities-default-view": {
+      "mode": "isolated"
+    },
+    "test-my-pages-scope": {
+      "mode": "standard"
+    },
+    "test-my-projects-personal-access": {
+      "mode": "isolated"
+    },
+    "test-navigation-loader": {
+      "mode": "standard"
+    },
+    "test-nested-project-create-attachments": {
+      "mode": "isolated"
+    },
+    "test-new-ticket-department-scoped-link-permission": {
+      "mode": "standard"
+    },
+    "test-note-mentions": {
+      "mode": "standard"
+    },
+    "test-notification-count-hygiene": {
+      "mode": "isolated"
+    },
+    "test-notification-dismiss-reconcile-race": {
+      "mode": "isolated"
+    },
+    "test-notification-realtime-bell": {
+      "mode": "isolated"
+    },
+    "test-organization-authorization": {
+      "mode": "standard"
+    },
+    "test-organization-chart-layout": {
+      "mode": "isolated"
+    },
+    "test-organization-directory-eligibility": {
+      "mode": "isolated"
+    },
+    "test-organization-duplicate-prevention": {
+      "mode": "isolated"
+    },
+    "test-organization-graph-sync": {
+      "mode": "isolated"
+    },
+    "test-organization-login-integration": {
+      "mode": "isolated"
+    },
+    "test-organization-multicompany-sync": {
+      "mode": "standard"
+    },
+    "test-organization-nav-route": {
+      "mode": "standard"
+    },
+    "test-organization-people-tree": {
+      "mode": "isolated"
+    },
+    "test-organization-placement-trust-boundary-guard": {
+      "mode": "isolated"
+    },
+    "test-organization-sync-convergence-and-safety": {
+      "mode": "isolated"
+    },
+    "test-organization-sync-primary-membership": {
+      "mode": "isolated"
+    },
+    "test-organization-tree-assembly": {
+      "mode": "standard"
+    },
+    "test-organization-unmapped-report": {
+      "mode": "isolated"
+    },
+    "test-out-of-office": {
+      "mode": "isolated"
+    },
+    "test-overdue-logic": {
+      "mode": "isolated"
+    },
+    "test-own-department-ticket-rule": {
+      "mode": "standard"
+    },
+    "test-participation-users-set": {
+      "mode": "isolated"
+    },
+    "test-participation-visibility": {
+      "mode": "isolated"
+    },
+    "test-pending-ticket-accept-reject": {
+      "mode": "standard"
+    },
+    "test-pending-ticket-email-ingestion": {
+      "mode": "isolated"
+    },
+    "test-pending-ticket-email-routing": {
+      "mode": "standard"
+    },
+    "test-pending-ticket-visibility": {
+      "mode": "standard"
+    },
+    "test-permission-catalog-migration": {
+      "mode": "isolated",
+      "destructive": true,
+      "reason": "Rehearses a permission-catalog migration (rewrites Permission/RolePermission rows)."
+    },
+    "test-pm-department-visibility": {
+      "mode": "standard"
+    },
+    "test-pm-phase-d": {
+      "mode": "standard"
+    },
+    "test-project-activity-cross-department-creation": {
+      "mode": "standard"
+    },
+    "test-project-activity-delete-authorization": {
+      "mode": "isolated"
+    },
+    "test-project-activity-detail-view-authorization": {
+      "mode": "isolated"
+    },
+    "test-project-activity-financials": {
+      "mode": "standard"
+    },
+    "test-project-activity-notes": {
+      "mode": "standard"
+    },
+    "test-project-activity-overdue": {
+      "mode": "isolated"
+    },
+    "test-project-activity-realtime-mutation-inventory": {
+      "mode": "standard"
+    },
+    "test-project-activity-write-permission-audit": {
+      "mode": "standard"
+    },
+    "test-project-attachments": {
+      "mode": "isolated"
+    },
+    "test-project-audience-unified-visibility": {
+      "mode": "standard"
+    },
+    "test-project-collaboration-implemented-by": {
+      "mode": "standard"
+    },
+    "test-project-completion-notification-and-clear": {
+      "mode": "isolated"
+    },
+    "test-project-create-any-belongs-to": {
+      "mode": "standard"
+    },
+    "test-project-detail-mutation-controls": {
+      "mode": "isolated"
+    },
+    "test-project-duration-migration": {
+      "mode": "isolated"
+    },
+    "test-project-duration-resolver": {
+      "mode": "isolated"
+    },
+    "test-project-edit-implemented-by": {
+      "mode": "standard"
+    },
+    "test-project-export": {
+      "mode": "isolated"
+    },
+    "test-project-facilities-checkboxes": {
+      "mode": "isolated"
+    },
+    "test-project-facilities-cost-fields": {
+      "mode": "isolated"
+    },
+    "test-project-feedback": {
+      "mode": "isolated"
+    },
+    "test-project-feedback-global-review": {
+      "mode": "isolated"
+    },
+    "test-project-feedback-obligations": {
+      "mode": "isolated"
+    },
+    "test-project-feedback-request-cc": {
+      "mode": "isolated"
+    },
+    "test-project-filters": {
+      "mode": "isolated"
+    },
+    "test-project-gantt-filters": {
+      "mode": "standard"
+    },
+    "test-project-list-access-states": {
+      "mode": "isolated"
+    },
+    "test-project-list-department-scope": {
+      "mode": "standard"
+    },
+    "test-project-list-realtime-invalidation": {
+      "mode": "isolated"
+    },
+    "test-project-member-eligibility-reconciliation": {
+      "mode": "isolated"
+    },
+    "test-project-members-activity-assigned-parity": {
+      "mode": "isolated"
+    },
+    "test-project-organizational-audience": {
+      "mode": "isolated"
+    },
+    "test-project-owner-editing": {
+      "mode": "isolated"
+    },
+    "test-project-owner-invariant": {
+      "mode": "isolated"
+    },
+    "test-project-parents": {
+      "mode": "isolated"
+    },
+    "test-project-priority-activity-parity": {
+      "mode": "isolated"
+    },
+    "test-project-quick-status": {
+      "mode": "isolated"
+    },
+    "test-project-request-admin-management": {
+      "mode": "standard"
+    },
+    "test-project-request-approvals-display": {
+      "mode": "standard"
+    },
+    "test-project-request-approve-permission-migration": {
+      "mode": "isolated",
+      "destructive": true,
+      "reason": "Rehearses a permission migration (rewrites role grants)."
+    },
+    "test-project-request-business-assessment": {
+      "mode": "standard"
+    },
+    "test-project-request-department-eligibility": {
+      "mode": "standard"
+    },
+    "test-project-request-destination-department": {
+      "mode": "standard"
+    },
+    "test-project-request-final-closure": {
+      "mode": "standard"
+    },
+    "test-project-request-historical-import": {
+      "mode": "standard"
+    },
+    "test-project-request-historical-import-phase4-1": {
+      "mode": "standard"
+    },
+    "test-project-request-intermediate-approval": {
+      "mode": "standard"
+    },
+    "test-project-request-intermediate-quick-actions": {
+      "mode": "standard"
+    },
+    "test-project-request-list-filters": {
+      "mode": "standard"
+    },
+    "test-project-request-list-inline-actions": {
+      "mode": "standard"
+    },
+    "test-project-request-open-approvers-optional-description": {
+      "mode": "standard"
+    },
+    "test-project-request-optional-approval-stages": {
+      "mode": "standard"
+    },
+    "test-project-request-project-creation": {
+      "mode": "standard"
+    },
+    "test-project-request-read-visibility": {
+      "mode": "standard"
+    },
+    "test-project-request-replacement-description": {
+      "mode": "standard"
+    },
+    "test-project-request-requester-department": {
+      "mode": "standard"
+    },
+    "test-project-request-setup-authorization": {
+      "mode": "standard"
+    },
+    "test-project-request-setup-reminder": {
+      "mode": "standard"
+    },
+    "test-project-request-team-concerned": {
+      "mode": "standard"
+    },
+    "test-project-request-workflow": {
+      "mode": "standard"
+    },
+    "test-project-responsible-people": {
+      "mode": "isolated"
+    },
+    "test-project-scoring": {
+      "mode": "isolated"
+    },
+    "test-project-setup-workspace": {
+      "mode": "isolated"
+    },
+    "test-project-status-definitions": {
+      "mode": "isolated"
+    },
+    "test-project-status-manage-permission": {
+      "mode": "isolated"
+    },
+    "test-project-workspace-transfer": {
+      "mode": "isolated"
+    },
+    "test-projects-activities-view-and-sort": {
+      "mode": "isolated"
+    },
+    "test-projects-dashboard-metrics": {
+      "mode": "isolated"
+    },
+    "test-quick-project-create-attachment-consistency": {
+      "mode": "isolated"
+    },
+    "test-reconcile-user-department-membership": {
+      "mode": "isolated"
+    },
+    "test-recover-attachment-from-graph": {
+      "mode": "isolated"
+    },
+    "test-reference-data-manage-permissions": {
+      "mode": "isolated"
+    },
+    "test-rejected-tickets": {
+      "mode": "isolated"
+    },
+    "test-related-links": {
+      "mode": "isolated"
+    },
+    "test-remove-live-support-panel": {
+      "mode": "isolated"
+    },
+    "test-repair-flattened-table-layout-body": {
+      "mode": "isolated"
+    },
+    "test-resource-planning-bar-metrics": {
+      "mode": "standard"
+    },
+    "test-resource-planning-classification-colors": {
+      "mode": "standard"
+    },
+    "test-resource-planning-date-math": {
+      "mode": "standard"
+    },
+    "test-resource-planning-drag-target": {
+      "mode": "standard"
+    },
+    "test-resource-planning-dynamic-sizing": {
+      "mode": "standard"
+    },
+    "test-resource-planning-eligible-toggle": {
+      "mode": "standard"
+    },
+    "test-resource-planning-lanes": {
+      "mode": "standard"
+    },
+    "test-resource-planning-legacy-department": {
+      "mode": "standard"
+    },
+    "test-resource-planning-nav-visibility": {
+      "mode": "standard"
+    },
+    "test-resource-planning-scope": {
+      "mode": "standard"
+    },
+    "test-role-admin-lockout-guardrail": {
+      "mode": "isolated"
+    },
+    "test-role-builtin-edit-unlocked": {
+      "mode": "isolated"
+    },
+    "test-role-in-use-and-hard-delete": {
+      "mode": "isolated"
+    },
+    "test-role-scope-permissions": {
+      "mode": "standard"
+    },
+    "test-seed-non-destructive": {
+      "mode": "isolated"
+    },
+    "test-session-absolute-expiry": {
+      "mode": "isolated"
+    },
+    "test-session-absolute-expiry-http": {
+      "mode": "live-http",
+      "notes": "Real HTTP against the running app (same database), e.g. the local production build on port 3000."
+    },
+    "test-session-cookie-name-alignment": {
+      "mode": "standard",
+      "notes": "Pure/offline: no database writes, no network."
+    },
+    "test-session-renewal": {
+      "mode": "isolated"
+    },
+    "test-sidebar-active-route": {
+      "mode": "standard"
+    },
+    "test-sidebar-effective-permission-visibility": {
+      "mode": "standard"
+    },
+    "test-sla-crud-separation": {
+      "mode": "isolated"
+    },
+    "test-sla-department-scoping": {
+      "mode": "isolated"
+    },
+    "test-sqlgeneral-already-correct-department-reapply": {
+      "mode": "isolated"
+    },
+    "test-sqlgeneral-api-client": {
+      "mode": "isolated"
+    },
+    "test-sqlgeneral-daily-revalidation": {
+      "mode": "isolated"
+    },
+    "test-sqlgeneral-department-autocreation": {
+      "mode": "isolated"
+    },
+    "test-sqlgeneral-department-company-independence": {
+      "mode": "isolated"
+    },
+    "test-sqlgeneral-department-mapping-management": {
+      "mode": "standard"
+    },
+    "test-sqlgeneral-department-unification": {
+      "mode": "isolated"
+    },
+    "test-sqlgeneral-organization-tree": {
+      "mode": "isolated"
+    },
+    "test-sqlgeneral-preview-worker-parity": {
+      "mode": "isolated"
+    },
+    "test-sqlgeneral-primary-placement": {
+      "mode": "isolated"
+    },
+    "test-sqlgeneral-tree-snapshot": {
+      "mode": "isolated"
+    },
+    "test-sqlgeneral-user-directory-sync": {
+      "mode": "standard"
+    },
+    "test-sqlgeneral-user-sync": {
+      "mode": "isolated"
+    },
+    "test-sso-entry": {
+      "mode": "live-http",
+      "notes": "Real HTTP against the running app (same database), e.g. the local production build on port 3000."
+    },
+    "test-status-terminal-config": {
+      "mode": "standard"
+    },
+    "test-subdepartment-admin-cross-department": {
+      "mode": "isolated"
+    },
+    "test-subdepartment-crud": {
+      "mode": "isolated"
+    },
+    "test-subdepartment-filtering": {
+      "mode": "isolated"
+    },
+    "test-subdepartment-membership": {
+      "mode": "isolated"
+    },
+    "test-task-sub-type-cost-propagation": {
+      "mode": "isolated"
+    },
+    "test-ticket-assigned-to-filter": {
+      "mode": "isolated"
+    },
+    "test-ticket-assigned-to-filter-all-pages": {
+      "mode": "isolated"
+    },
+    "test-ticket-assignee-option-scope": {
+      "mode": "standard"
+    },
+    "test-ticket-attachment-storage-integration": {
+      "mode": "isolated"
+    },
+    "test-ticket-config-ownership-integrity": {
+      "mode": "standard"
+    },
+    "test-ticket-department-change": {
+      "mode": "standard"
+    },
+    "test-ticket-department-selector-authorization": {
+      "mode": "standard"
+    },
+    "test-ticket-destination-department-selector": {
+      "mode": "standard"
+    },
+    "test-ticket-filter-options": {
+      "mode": "standard"
+    },
+    "test-ticket-inline-project-activity-creation": {
+      "mode": "standard"
+    },
+    "test-ticket-lifecycle-notifications": {
+      "mode": "standard"
+    },
+    "test-ticket-link-department-scoped-permission": {
+      "mode": "standard"
+    },
+    "test-ticket-list-department-scope-regression": {
+      "mode": "standard"
+    },
+    "test-ticket-list-realtime-invalidation": {
+      "mode": "standard"
+    },
+    "test-ticket-list-sort": {
+      "mode": "isolated"
+    },
+    "test-ticket-merge": {
+      "mode": "standard"
+    },
+    "test-ticket-merge-status-recreation": {
+      "mode": "standard"
+    },
+    "test-ticket-mutation-realtime-completeness": {
+      "mode": "standard"
+    },
+    "test-ticket-my-views": {
+      "mode": "standard"
+    },
+    "test-ticket-notes-regression-boundary": {
+      "mode": "isolated"
+    },
+    "test-ticket-open-tab": {
+      "mode": "standard"
+    },
+    "test-ticket-pagination-pagesize": {
+      "mode": "isolated"
+    },
+    "test-ticket-project-activity-link": {
+      "mode": "isolated"
+    },
+    "test-ticket-push-notifications": {
+      "mode": "standard"
+    },
+    "test-ticket-quick-actions": {
+      "mode": "standard"
+    },
+    "test-ticket-resolution-time": {
+      "mode": "isolated",
+      "destructive": true,
+      "reason": "Backfills/rewrites ticket resolution data across all tickets."
+    },
+    "test-ticket-sharing-visibility": {
+      "mode": "standard"
+    },
+    "test-ticket-status-filter-determinism": {
+      "mode": "standard"
+    },
+    "test-ticket-status-filter-open-inprogress-repeat10": {
+      "mode": "isolated"
+    },
+    "test-ticket-table-department-column": {
+      "mode": "isolated"
+    },
+    "test-ticket-view-all-and-closed-permissions": {
+      "mode": "standard"
+    },
+    "test-ticket-view-tier-consistency": {
+      "mode": "standard"
+    },
+    "test-timeline-mode": {
+      "mode": "isolated"
+    },
+    "test-toast-defaults": {
+      "mode": "isolated"
+    },
+    "test-ui-consistency-dates-selection": {
+      "mode": "isolated"
+    },
+    "test-unresolved-microsoft-directory-safety": {
+      "mode": "isolated"
+    },
+    "test-user-department-membership-sync": {
+      "mode": "isolated"
+    },
+    "test-user-membership-active-departments": {
+      "mode": "isolated"
+    },
+    "test-view-all-action-permission-separation": {
+      "mode": "standard"
+    },
+    "test-web-push-runtime-config": {
+      "mode": "isolated"
+    },
+    "test-web-push-vapid-diagnostics": {
+      "mode": "isolated"
+    },
+    "test-web-ticket-creation-regression": {
+      "mode": "standard"
+    },
+    "test-working-calendar-admin": {
+      "mode": "standard"
+    },
+    "test-working-calendar-fail-closed": {
+      "mode": "standard"
+    },
+    "test-working-days": {
+      "mode": "isolated"
+    },
+    "test-workspace-scoping-lists": {
+      "mode": "standard"
+    },
+    "test-workspace-selector-search": {
+      "mode": "standard"
+    }
+  }
+}

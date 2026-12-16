@@ -30,7 +30,9 @@ export async function GET(request: NextRequest) {
   }
 
   const navFlags = await getNavVisibilityFlags(session.user.id, session.user.role, session.user.customRoleId);
-  if (!navFlags.canViewProjects) {
+  // Same gate as the All Projects page; the shared list builder below
+  // decides the actual rows (or 403 when there is no Project read access).
+  if (!navFlags.canViewProjectLists) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
@@ -62,9 +64,12 @@ export async function GET(request: NextRequest) {
   };
 
   // Same gate and scope as the page: the header's active department only
-  // matters for "no department access at all", never for scoping.
+  // matters for "no department access at all", never for scoping. Skipped,
+  // exactly like the page, for a user whose access is personal record-level
+  // only (canViewProjectLists without canViewProjects) — the builder below
+  // still decides every row.
   const activeWorkspace = await getModuleWorkspace(session.user.id, session.user.role, "project.view");
-  if (!activeWorkspace.departmentId && !activeWorkspace.isAllSelected && activeWorkspace.departments.length === 0 && !hasAnyProjectVisibility(await getEffectivePmVisibility(session.user.id, session.user.role))) {
+  if (navFlags.canViewProjects && !activeWorkspace.departmentId && !activeWorkspace.isAllSelected && activeWorkspace.departments.length === 0 && !hasAnyProjectVisibility(await getEffectivePmVisibility(session.user.id, session.user.role))) {
     return NextResponse.json({ error: "No accessible department" }, { status: 403 });
   }
   const effectiveDepartmentId = params.departmentId || undefined;

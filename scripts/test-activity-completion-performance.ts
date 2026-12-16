@@ -282,11 +282,50 @@ async function main() {
       await fixtureCreateActivity(prisma, { data: { title: `StaleRace A ${RUN_ID}`, projectId: raceRegressionProject.id, departmentId: dept.id, status: "COMPLETED", isCompleted: true, progress: 100 } });
       activityIds.push((await prisma.projectActivity.findFirstOrThrow({ where: { projectId: raceRegressionProject.id } })).id);
 
-      // OLD (fire-and-forget) shape: don't await, read immediately — the
-      // read almost always beats the update in this same DB.
-      recalculateProjectRollup(raceRegressionProject.id); // deliberately not awaited
+      // OLD (fire-and-forget) shape: don't await, read immediately.
+      //
+      // Deterministic ordering (no timing assumption): the unawaited rollup's
+      // findMany and UPDATE run on their own pool connections, so WHEN its
+      // UPDATE commits relative to the caller's read was previously left to
+      // scheduling — usually after the read, but under load it could commit
+      // first (the source of the old flake). A separate transaction now holds
+      // the Project row lock, and the read is issued only once PostgreSQL
+      // itself reports the rollup's UPDATE blocked on that lock
+      // (pg_blocking_pids) — the race window, made explicit. Nothing is
+      // mocked and production code is untouched: the real rollup runs
+      // concurrently against the real database.
+      let releaseRowLock!: () => void;
+      const rowLockReleased = new Promise<void>((resolve) => { releaseRowLock = resolve; });
+      let holderPid = -1;
+      let rowLockHeld!: () => void;
+      const rowLockAcquired = new Promise<void>((resolve) => { rowLockHeld = resolve; });
+      const lockHolder = prisma.$transaction(async (tx) => {
+        holderPid = (await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`)[0].pid;
+        await tx.$queryRaw`SELECT id FROM "Project" WHERE id = ${raceRegressionProject.id} FOR UPDATE`;
+        rowLockHeld();
+        await rowLockReleased;
+      }, { maxWait: 10_000, timeout: 60_000 });
+      await rowLockAcquired;
+
+      let unawaitedSettled = false;
+      const unawaitedRollup = recalculateProjectRollup(raceRegressionProject.id).finally(() => { unawaitedSettled = true; }); // deliberately not awaited (OLD shape)
+      // Barrier: proceed only once the rollup's write is really waiting on the
+      // row lock. The deadline is a safety net against a hang, not a timing
+      // assumption — the condition itself decides when to continue.
+      let rollupBlocked = false;
+      for (const deadline = Date.now() + 15_000; Date.now() < deadline; ) {
+        const [{ n }] = await prisma.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM pg_stat_activity WHERE ${holderPid}::int = ANY(pg_blocking_pids(pid))`;
+        if (n > 0) { rollupBlocked = true; break; }
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      check("OLD shape: the unawaited rollup's UPDATE is genuinely in flight (blocked on the Project row) when the caller reads", rollupBlocked && !unawaitedSettled);
       const immediatelyAfter = (await prisma.project.findUniqueOrThrow({ where: { id: raceRegressionProject.id }, select: { progress: true } })).progress;
       check("OLD shape (fire-and-forget, unawaited): reading Project.progress immediately after still shows the STALE pre-toggle value — the race this whole fix closes", immediatelyAfter === 0, `got ${immediatelyAfter}`);
+      releaseRowLock();
+      await lockHolder;
+      const lateResult = await unawaitedRollup;
+      const afterLateWrite = (await prisma.project.findUniqueOrThrow({ where: { id: raceRegressionProject.id }, select: { progress: true } })).progress;
+      check("OLD shape: the fire-and-forget write only lands AFTER the caller already read the stale value (progress 100 later)", lateResult?.progress === 100 && afterLateWrite === 100, `result=${lateResult?.progress} stored=${afterLateWrite}`);
 
       // NEW (awaited) shape: the real route, exercised earlier in this file
       // and in scripts/test-activity-completion-project-refresh.ts, already

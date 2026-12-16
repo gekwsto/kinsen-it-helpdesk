@@ -27,6 +27,7 @@ import { grantManualMembership } from "@/lib/services/department-membership-serv
 import { resolveDefaultStatusId, resolveDefaultPriorityId } from "@/lib/services/department-scope-service";
 import { createTicketAtomic } from "@/lib/services/ticket-creation-service";
 import { acceptPendingTicket } from "@/lib/services/pending-ticket-service";
+import { deleteTestDepartments } from "./department-fixture-cleanup";
 // Dynamically imported inside main(), not statically here — see the call
 // site below for why (lib/web-push.ts's `import "server-only"`, pulled in
 // transitively, throws under plain Node/tsx's static-import hoisting; a
@@ -76,10 +77,11 @@ async function cleanup(ids: { userIds: string[]; departmentIds: string[] }) {
   await prisma.departmentMembership.deleteMany({ where: { userId: { in: ids.userIds } } });
   await prisma.user.deleteMany({ where: { id: { in: ids.userIds } } });
   try {
-    await prisma.department.deleteMany({ where: { id: { in: ids.departmentIds } } });
-  } catch {
-    console.warn("Note: left department rows in place (FK-restricted by starter config rows) — harmless, identifiable by RUN_ID in this run's log.");
+    await deleteTestDepartments(ids.departmentIds);
+  } catch (e) {
+    console.error(`Cleanup: deleting the test Departments failed — ${String(e instanceof Error ? e.message : e).split("\n")[0]}`);
   }
+  check("Cleanup: no test Department left behind", (await prisma.department.count({ where: { id: { in: ids.departmentIds } } })) === 0);
 }
 
 async function main() {

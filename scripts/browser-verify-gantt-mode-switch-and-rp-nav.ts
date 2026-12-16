@@ -22,6 +22,7 @@
  * Fixture-only (own users/roles/departments/projects); cleans up after itself.
  * Usage: BASE_URL=http://localhost:3001 node --env-file=.env --import tsx scripts/browser-verify-gantt-mode-switch-and-rp-nav.ts
  */
+import { browserScreenshotDir } from "./browser-artifacts";
 import { chromium, type Browser, type Page, type ConsoleMessage } from "playwright";
 import bcrypt from "bcryptjs";
 import fs from "node:fs";
@@ -33,7 +34,7 @@ import { AuthProvider, ProjectStatus, Role } from "@prisma/client";
 import { fixtureCreateActivity, fixtureCreateManyActivities, fixtureCreateProject } from "./workspace-test-fixture";
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:3001";
-const SHOTS = process.env.SCREENSHOT_DIR || path.join(process.cwd(), "tmp-screenshots-gantt-mode-switch");
+const SHOTS = browserScreenshotDir("gantt-mode-switch-and-rp-nav");
 const PASSWORD = "BvGmsPass123!";
 const RUN_ID = Date.now();
 const T = `BVGMS ${RUN_ID}`;

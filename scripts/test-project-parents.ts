@@ -134,7 +134,18 @@ async function main() {
 
     // Dedicated permission projectParent.manage (GLOBAL-only).
     const perm = await prisma.permission.findUnique({ where: { key: "projectParent.manage" }, include: { roles: true } });
-    check("A3. permission projectParent.manage exists (module admin), granted by default to ADMIN only", perm?.module === "admin" && JSON.stringify(perm.roles.map((r) => r.roleKey).sort()) === JSON.stringify(["ADMIN"]), perm?.roles.map((r) => r.roleKey));
+    // Default grant, verified from its SOURCES (the migration that introduced
+    // the permission and the seed's default-grant table) — never from the live
+    // database's full role list, which the owner may legitimately extend
+    // (custom roles granted projectParent.manage through Administration ->
+    // Roles). Behaviour is proven with this test's own fixture roles below (A4–A7).
+    const { readFile } = await import("node:fs/promises");
+    const migrationSql = await readFile("prisma/migrations/20261204090000_project_parent_manage_permission/migration.sql", "utf8");
+    const grantedRoleKeys = Array.from(migrationSql.matchAll(/INSERT INTO "RolePermission"[\s\S]*?SELECT '([A-Z_]+)'/g)).map((m) => m[1]);
+    const seedSrc = await readFile("prisma/seed.ts", "utf8");
+    const grantsBlock = seedSrc.slice(seedSrc.indexOf("const NEW_PERMISSION_DEFAULT_GRANTS"), seedSrc.indexOf("};", seedSrc.indexOf("const NEW_PERMISSION_DEFAULT_GRANTS")));
+    const rolesInSeed = Array.from(grantsBlock.matchAll(/\n    ([A-Z_]+): \[([\s\S]*?)\]/g)).filter((m) => m[2].includes('"projectParent.manage"')).map((m) => m[1]);
+    check("A3. permission projectParent.manage exists (module admin), granted by default to ADMIN only (migration + seed default grants), and ADMIN holds it here", perm?.module === "admin" && JSON.stringify(grantedRoleKeys) === JSON.stringify(["ADMIN"]) && JSON.stringify(rolesInSeed) === JSON.stringify(["ADMIN"]) && !!perm?.roles.some((r) => r.roleKey === "ADMIN"), { module: perm?.module, migration: grantedRoleKeys, seed: rolesInSeed });
     const globalRole = await prisma.customRole.create({ data: { key: `${TAG}-pp-global`, name: `${TAG} PP Global`, isBuiltIn: false, scope: RoleScope.GLOBAL, isActive: true } });
     customRoleKeys.push(globalRole.key);
     await prisma.rolePermission.create({ data: { roleKey: globalRole.key, permissionId: perm!.id } });

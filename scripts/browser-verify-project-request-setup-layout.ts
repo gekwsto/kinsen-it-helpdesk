@@ -16,6 +16,7 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-project-request-setup-layout.ts
  */
+import { browserScreenshotDir } from "./browser-artifacts";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
 import { chromium, type Page } from "playwright";
@@ -263,7 +264,7 @@ async function fullDiagnose(page: Page, label: string, screenshot: boolean) {
   console.log(`\n--- ${label} ---`);
   await page.waitForTimeout(400);
 
-  if (screenshot) await page.screenshot({ path: `/tmp/${TAG}-${label}-top.png` });
+  if (screenshot) await page.screenshot({ path: `${browserScreenshotDir("project-request-setup-layout")}/${TAG}-${label}-top.png` });
 
   const pre = (await page.evaluate(() => ({
     docScrollHeight: document.documentElement.scrollHeight,
@@ -295,7 +296,7 @@ async function fullDiagnose(page: Page, label: string, screenshot: boolean) {
     console.log("   ", JSON.stringify(entry));
   }
 
-  if (screenshot) await page.screenshot({ path: `/tmp/${TAG}-${label}-bottom.png` });
+  if (screenshot) await page.screenshot({ path: `${browserScreenshotDir("project-request-setup-layout")}/${TAG}-${label}-bottom.png` });
 
   const TOLERANCE_PX = 60; // the app's own p-6 (24px) + a small Card-border allowance — never a per-viewport magic number.
   const mainNeededScroll = snap.main_scrollHeight !== null && snap.main_clientHeight !== null && snap.main_scrollHeight > snap.main_clientHeight + 2;

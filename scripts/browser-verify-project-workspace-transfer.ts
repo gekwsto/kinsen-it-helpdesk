@@ -66,7 +66,9 @@ async function main() {
     const a2 = await fixtureCreateActivity(prisma, { data: { title: `BV Transfer Act2 ${RUN_ID}`, projectId: project.id, departmentId: deptA.id, status: ActivityStatus.IN_PROGRESS, priority: ActivityPriority.HIGH, startDate: D("2027-01-11"), dueDate: D("2027-01-15") } });
     await attachOwnDepartmentWorkspaces({ activityIds: [a2.id] });
     ids.activities.push(a1.id, a2.id);
-    const status = await prisma.ticketStatus.findFirstOrThrow({ where: { departmentId: deptA.id } });
+    // Any ordinary status of A — never the system-reserved Merged status
+    // (systemKey "MERGED"), which only the Ticket Merge operation may apply.
+    const status = await prisma.ticketStatus.findFirstOrThrow({ where: { departmentId: deptA.id, systemKey: null } });
     const ticket = await prisma.ticket.create({ data: { title: `BV Transfer Ticket ${RUN_ID}`, description: "linked", source: TicketSource.WEB, requesterId: editor.id, departmentId: deptA.id, statusId: status.id, projectId: project.id } });
     ids.tickets.push(ticket.id);
     const pr = await prisma.projectRequest.create({ data: { title: `BV Transfer Request ${RUN_ID}`, departmentId: deptA.id, requesterId: editor.id, approverId: editor.id, approvedAt: D("2026-11-01"), status: "APPROVED", source: "STANDARD" } });

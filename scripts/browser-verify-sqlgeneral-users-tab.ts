@@ -16,6 +16,7 @@
  * Against `next start`: start the server with SQLGENERAL_SYNC_ENABLED=true and a
  * test-only CRON_SECRET, and pass the same CRON_SECRET to this script.
  */
+import { browserScreenshotDir } from "./browser-artifacts";
 import { chromium, type Page } from "playwright";
 import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/prisma";
@@ -24,7 +25,7 @@ import { AuthProvider, Role, OrganizationSyncType, OrganizationSyncStatus, SqlGe
 const BASE = process.env.BASE_URL || "http://localhost:3000";
 const RUN = Date.now();
 const PASSWORD = `Sg-${RUN}-Pw!`;
-const SHOTS = "/private/tmp/claude-501/-Users-pavloschatzisavvas-Documents-pythonProjects-kinsen-it-helpdesk/517b094a-bf5a-4601-a37c-f917e2757102/scratchpad";
+const SHOTS = browserScreenshotDir("sqlgeneral-users-tab");
 let passed = 0;
 let failed = 0;
 function check(label: string, ok: boolean, detail?: unknown) {

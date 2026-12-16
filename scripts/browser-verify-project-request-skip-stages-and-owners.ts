@@ -12,6 +12,7 @@
  *
  * Usage: BASE_URL=http://localhost:3000 [SHOT_DIR=…] npx tsx scripts/browser-verify-project-request-skip-stages-and-owners.ts
  */
+import { browserScreenshotDir } from "./browser-artifacts";
 import { fixtureCreateProject } from "./workspace-test-fixture";
 import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
@@ -22,7 +23,7 @@ import { createDepartment } from "@/lib/services/department-service";
 import { AuthProvider, DepartmentRole, MembershipSource, Role } from "@prisma/client";
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:3000";
-const SHOT_DIR = process.env.SHOT_DIR || "reports/browser-verify-skip-stages";
+const SHOT_DIR = browserScreenshotDir("project-request-skip-stages-and-owners", process.env.SHOT_DIR);
 const RUN_ID = Date.now();
 const PASSWORD = "BvSkip123!";
 let passed = 0;
@@ -196,6 +197,10 @@ async function main() {
     await ap.waitForSelector("#project-owners", { timeout: 30000 });
     check("Persisted after reload (owner2 + owner3 checked, owner1 not)", (await ownerBox(o2.name!).isChecked()) && (await ownerBox(o3.name!).isChecked()) && !(await ownerBox(o1.name!).isChecked()));
     await ap.goto(`${BASE_URL}/projects/${ro.id}`);
+    // The detail page streams in: <main> is still empty right after the
+    // navigation resolves, so wait until the People section has rendered
+    // before reading it (a timeout just falls through to the same check).
+    await ap.locator("main").getByText("Owner(s)", { exact: true }).first().waitFor({ timeout: 30000 }).catch(() => undefined);
     check("Project detail lists the new owners", (await ap.locator("main").innerText()).includes(o2.name!) && (await ap.locator("main").innerText()).includes(o3.name!));
     await ap.goto(`${BASE_URL}/projects/${sa.id}/edit`);
     await ap.waitForSelector("#title", { timeout: 30000 });

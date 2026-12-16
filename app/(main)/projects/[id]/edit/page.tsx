@@ -72,6 +72,11 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
   const [selectedWorkspaceIds, setSelectedWorkspaceIds] = useState<string[]>([]);
   const [implementationOptions, setImplementationOptions] = useState<{ id: string; name: string; companyName?: string | null }[]>([]);
   const [facilitiesServicesDepartmentId, setFacilitiesServicesDepartmentId] = useState<string | null>(null);
+  // Department Belongs to, its Sub-department and Implemented by are protected:
+  // editable only with project.edit in the department the project belongs to
+  // (GET's viewerCanManageProjectDepartments). An editor authorized through an
+  // implementing department sees them read-only. PATCH re-enforces this.
+  const [canManageDepartments, setCanManageDepartments] = useState(false);
   const [businessChangePreview, setBusinessChangePreview] = useState<{ follow: { id: string; title: string; clearsSubDepartment: string | null; subDepartmentDepartmentId?: string | null }[]; kept: { id: string; title: string }[] } | null>(null);
   const workspacesChanged = selectedWorkspaceIds.slice().sort().join(",") !== persistedWorkspaces.map((w) => w.departmentId).sort().join(",");
   const workspaceChanged = !!selectedDepartmentId && !!persistedDepartmentId && selectedDepartmentId !== persistedDepartmentId;
@@ -205,6 +210,15 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
     fetch(`/api/projects/${id}`)
       .then((r) => r.json())
       .then((p) => {
+        // Direct URL by a read-only viewer (Owner / Responsible Person /
+        // Audience / Visibility Grant): no edit form — back to the Project.
+        // viewerCanEditProject is GET's getProjectEditCapabilities().canEdit;
+        // PATCH enforces the same rule regardless.
+        if (p?.title && p.viewerCanEditProject !== true) {
+          toast.error("You don't have permission to edit this project.");
+          router.replace(`/projects/${id}`);
+          return;
+        }
         if (p?.title) {
           setTitle(p.title);
           setDescription(p.description ?? "");
@@ -224,6 +238,7 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
           setSelectedWorkspaceIds(ws.map((w: { departmentId: string }) => w.departmentId));
           setImplementationOptions(p.implementationOptions ?? []);
           setFacilitiesServicesDepartmentId(p.facilitiesServicesDepartmentId ?? null);
+          setCanManageDepartments(p.viewerCanManageProjectDepartments === true);
           setTransferCounts({ activityCount: p.workspaceTransfer?.activityCount ?? 0, linkedTicketCount: p.workspaceTransfer?.linkedTicketCount ?? 0 });
           setExistingMembers((p.members ?? []).map((m: AssignableUser) => ({ id: m.id, name: m.name ?? null, email: m.email })));
           setFacilitiesCompany(p.facilitiesCompany ?? "");
@@ -636,11 +651,13 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
 
             <div className="space-y-2" data-testid="project-workspace-field">
               <Label htmlFor="project-belongs-to">Department Belongs to</Label>
-              <WorkspaceCombobox id="project-belongs-to" workspaces={workspaceOptions} value={selectedDepartmentId} onChange={handleWorkspaceChange} disabled={saving || workspaceOptions.length <= 1} placeholder="Select a department" searchPlaceholder="Search departments…" emptyText="No departments available." noMatchText="No departments match your search." />
+              <WorkspaceCombobox id="project-belongs-to" workspaces={workspaceOptions} value={selectedDepartmentId} onChange={handleWorkspaceChange} disabled={saving || !canManageDepartments || workspaceOptions.length <= 1} placeholder="Select a department" searchPlaceholder="Search departments…" emptyText="No departments available." noMatchText="No departments match your search." />
               <p className="text-xs text-muted-foreground">
                 {workspaceChanged
                   ? `Changing from ${workspaceName(persistedDepartmentId)} — implementing departments are not changed. You'll confirm which activities follow before saving.`
-                  : "The department to which this project belongs."}
+                  : canManageDepartments
+                    ? "The department to which this project belongs."
+                    : "The department to which this project belongs. Only editors in this department can change it."}
               </p>
             </div>
 
@@ -655,12 +672,16 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
                 value={selectedWorkspaceIds}
                 onChange={setSelectedWorkspaceIds}
                 alwaysShowCompany
-                disabled={saving}
+                disabled={saving || !canManageDepartments}
                 invalid={selectedWorkspaceIds.length === 0}
                 aria-describedby="project-implemented-by-help"
               />
               <p id="project-implemented-by-help" className={selectedWorkspaceIds.length === 0 ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
-                {selectedWorkspaceIds.length === 0 ? "Select at least one implementing department." : "Select the department(s) responsible for implementing this project."}
+                {selectedWorkspaceIds.length === 0
+                  ? "Select at least one implementing department."
+                  : canManageDepartments
+                    ? "Select the department(s) responsible for implementing this project."
+                    : "The department(s) responsible for implementing this project. Only editors in the department this project belongs to can change them."}
               </p>
             </div>
 
@@ -676,8 +697,8 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
               {subDepartments.length > 0 && (
                 <div className="space-y-2">
                   <Label>Sub-Department</Label>
-                  <Select value={subDepartmentId || "__none__"} onValueChange={(v) => setSubDepartmentId(v === "__none__" ? "" : v)}>
-                    <SelectTrigger>
+                  <Select value={subDepartmentId || "__none__"} onValueChange={(v) => setSubDepartmentId(v === "__none__" ? "" : v)} disabled={!canManageDepartments}>
+                    <SelectTrigger aria-label="Sub-Department">
                       <SelectValue placeholder="None" />
                     </SelectTrigger>
                     <SelectContent>

@@ -145,6 +145,32 @@ export interface RawSessionExpiryState {
  * (no Node-only API), matching this module's other exports. Never throws —
  * any decode failure is reported as "no token", never surfaced as an error.
  */
+/**
+ * Which session-cookie name Auth.js actually issues — the SAME rule as
+ * @auth/core (lib/init.js: `useSecureCookies ?? url.protocol === "https:"`,
+ * with next-auth taking that URL from AUTH_URL / NEXTAUTH_URL —
+ * next-auth/lib/env.js reqWithEnvURL). Our config sets neither
+ * useSecureCookies nor custom cookies, so an https deployment uses the
+ * `__Secure-` cookie (unchanged) and a plain-http one the unprefixed cookie.
+ * Previously this decode assumed `__Secure-` for every production build, so
+ * on a plain-http production build it never found the session cookie (the
+ * expired-session contract and renewal silently fell back). Only the LOOKUP
+ * name is derived here — cookie attributes (Secure / HttpOnly / SameSite)
+ * are still set solely by Auth.js. Without a configured URL the previous
+ * behaviour is kept.
+ */
+export function sessionCookieIsSecure(): boolean {
+  const configured = process.env.AUTH_URL ?? process.env.NEXTAUTH_URL;
+  if (configured) {
+    try {
+      return new URL(configured).protocol === "https:";
+    } catch {
+      // fall through to the previous behaviour
+    }
+  }
+  return process.env.NODE_ENV === "production";
+}
+
 export async function readRawSessionExpiryState(req: { headers: Headers | Record<string, string> }): Promise<RawSessionExpiryState> {
   const empty: RawSessionExpiryState = { hasToken: false, absoluteSessionExpiresAt: null, isExpired: false };
   try {
@@ -158,7 +184,7 @@ export async function readRawSessionExpiryState(req: { headers: Headers | Record
     const raw = await getToken({
       req,
       secret,
-      secureCookie: process.env.NODE_ENV === "production",
+      secureCookie: sessionCookieIsSecure(),
     });
     if (!raw) return empty;
     const expiresAt = typeof raw.absoluteSessionExpiresAt === "number" ? raw.absoluteSessionExpiresAt : null;

@@ -180,6 +180,9 @@ async function main() {
     await fs.writeFile(path.join(bin, "shred"), FAKE_SHRED, { mode: 0o755 });
     const localUrl = process.env.DATABASE_URL!;
     const localPw = (() => { try { return decodeURIComponent(new URL(localUrl).password); } catch { return ""; } })();
+    // The target database's real name (never printed) — the wrapper refuses any
+    // other; isolated-database runs use a throwaway name, not kinsen_helpdesk.
+    const DB_NAME = new URL(localUrl).pathname.slice(1);
 
     // ═══ Package ═══
     // The package script only builds from COMMITTED sources. A throwaway local
@@ -268,20 +271,20 @@ async function main() {
 
     // ═══ Integrity / usage ═══
     console.log("\n=== Usage, integrity, wrong database ===\n");
-    let w = wrap(["kinsen_helpdesk", "execute", "abc"]);
+    let w = wrap([DB_NAME, "execute", "abc"]);
     check("execute without a 64-hex fingerprint → refused before any check", w.code !== 0 && /requires the 64-hex plan fingerprint/.test(w.out));
     w = wrap(["wrong_db"]);
-    check("Wrong database name → abort at step 6, nothing run", w.code !== 0 && /database name is 'kinsen_helpdesk', expected 'wrong_db'/.test(w.out) && /NOTHING was imported/.test(w.out) && (await secretsGone()), w.out.slice(-300));
+    check("Wrong database name → abort at step 6, nothing run", w.code !== 0 && w.out.includes(`database name is '${DB_NAME}', expected 'wrong_db'`) && /NOTHING was imported/.test(w.out) && (await secretsGone()), w.out.slice(-300));
     const be = path.join(W, "in/batch.env");
     const beOrig = await fs.readFile(be, "utf8");
     await fs.writeFile(be, beOrig.replace("EXPECTED_COUNT=10", "EXPECTED_COUNT=9"));
-    w = wrap(["kinsen_helpdesk"]);
+    w = wrap([DB_NAME]);
     await fs.writeFile(be, beOrig);
     check("Altered batch definition → checksum abort", w.code !== 0 && /checksum mismatch/.test(w.out), w.out.slice(-200));
 
     // ═══ PLAN ═══
     console.log("\n=== PLAN (default, read-only) ===\n");
-    w = wrap(["kinsen_helpdesk"]);
+    w = wrap([DB_NAME]);
     const FP = (w.out.match(/PLAN FINGERPRINT: ([0-9a-f]{64})/) ?? [])[1];
     check("PLAN: exit 0, prints the fingerprint and the exact execute command", w.code === 0 && !!FP && w.out.includes(`execute ${FP}`), w.out.slice(-600));
     const plan = JSON.parse(await fs.readFile(path.join(W, "out/plan.json"), "utf8"));
@@ -293,17 +296,17 @@ async function main() {
 
     // ═══ EXECUTE refusals ═══
     console.log("\n=== EXECUTE refusals (nothing imported, no backup) ===\n");
-    w = wrap(["kinsen_helpdesk", "execute", "0".repeat(64)]);
+    w = wrap([DB_NAME, "execute", "0".repeat(64)]);
     check("Fingerprint not matching the reviewed plan → abort before backup", w.code !== 0 && /does not match the reviewed plan/.test(w.out) && /NOTHING was imported/.test(w.out) && !(await fs.stat(path.join(W, "backup")).then(() => true).catch(() => false)), w.out.slice(-300));
-    w = wrap(["kinsen_helpdesk", "execute", FP], { FAKE_PG_DUMP_FAIL: "1" });
+    w = wrap([DB_NAME, "execute", FP], { FAKE_PG_DUMP_FAIL: "1" });
     check("Backup failure → abort, NOTHING imported, incomplete backup deleted", w.code !== 0 && /pg_dump failed/.test(w.out) && /during backup .*NOTHING was imported/.test(w.out) && (await batchInDb()) === 0 && (await fs.readdir(path.join(W, "backup"))).length === 0, w.out.slice(-300));
     const holder = spawn("python3", ["-c", `import fcntl,time,sys; f=open(sys.argv[1],"a"); fcntl.flock(f, fcntl.LOCK_EX); print("locked", flush=True); time.sleep(60)`, path.join(tmp, "import.lock")]);
     await new Promise((res) => holder.stdout.once("data", res));
-    w = wrap(["kinsen_helpdesk", "execute", FP]);
+    w = wrap([DB_NAME, "execute", FP]);
     holder.kill();
     check("Concurrent wrapper (host lock held) → abort, nothing imported", w.code !== 0 && /another import wrapper is running/.test(w.out) && (await batchInDb()) === 0, w.out.slice(-300));
     await fs.writeFile(path.join(state, "running_kinsen-hi-import"), "1");
-    w = wrap(["kinsen_helpdesk", "plan"]);
+    w = wrap([DB_NAME, "plan"]);
     const foreignStillRunning = await fs.stat(path.join(state, "running_kinsen-hi-import")).then(() => true).catch(() => false);
     await fs.rm(path.join(state, "running_kinsen-hi-import"), { force: true });
     check("A container named kinsen-hi-import already exists → abort, and that foreign container is NOT stopped", w.code !== 0 && /already exists — another import may be running/.test(w.out) && foreignStillRunning);
@@ -320,7 +323,7 @@ async function main() {
     const PG16 = ["4721; 0 16485 TABLE DATA public Department kinsen_user", "4736; 0 16607 TABLE DATA public Project kinsen_user", "4809; 0 35077 TABLE DATA public ProjectImplementationWorkspace kinsen_user", "4781; 0 27286 TABLE DATA public ProjectRequest kinsen_user", "4723; 0 16501 TABLE DATA public User kinsen_user"];
     const tocFile = async (name: string, lines: string[]) => { const f = path.join(tmp, `toc-${name}.txt`); await fs.writeFile(f, `;\n; Archive created at 2026-12-03\n;\n${lines.join("\n")}\n`); return f; };
     const backupRejected = async (label: string, extra: Record<string, string>, expect: RegExp) => {
-      const x = wrap(["kinsen_helpdesk", "execute", FP], extra);
+      const x = wrap([DB_NAME, "execute", FP], extra);
       const left = await fs.readdir(path.join(W, "backup")).catch(() => [] as string[]);
       check(label, x.code !== 0 && expect.test(x.out) && /during backup .*NOTHING was imported/.test(x.out) && !/== 10\. IMPORT/.test(x.out) && (await batchInDb()) === 0 && left.length === 0, x.out.slice(-400));
     };
@@ -346,7 +349,7 @@ async function main() {
     console.log("\n=== EXECUTE — row failure, then recovery ===\n");
     await prisma.$executeRawUnsafe(`CREATE OR REPLACE FUNCTION hiw_fail_${RUN_ID}() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'injected failure'; END $f$`);
     await prisma.$executeRawUnsafe(`CREATE TRIGGER hiw_fail_${RUN_ID} BEFORE INSERT ON "ProjectRequest" FOR EACH ROW WHEN (NEW.title = '${T} Row 10') EXECUTE FUNCTION hiw_fail_${RUN_ID}()`);
-    w = wrap(["kinsen_helpdesk", "execute", FP], realPg());
+    w = wrap([DB_NAME, "execute", FP], realPg());
     await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS hiw_fail_${RUN_ID} ON "ProjectRequest"`);
     await prisma.$executeRawUnsafe(`DROP FUNCTION IF EXISTS hiw_fail_${RUN_ID}()`);
     const partial = await batchInDb();
@@ -354,20 +357,20 @@ async function main() {
     check(`Verified backup taken before writing (${hasRealPg ? "REAL pg_dump archive; " : ""}TOC + complete-archive read)`, backups.length === 1 && /OK: backup .* table data for all 5 required tables present .*complete archive readable/.test(w.out), backups.join() + w.out.slice(-300));
     check("Row 10 fails → wrapper fails closed with RECOVERY instructions naming the fingerprint and the backup", w.code !== 0 && /a row failed \(exit 4\)/.test(w.out) && /RECOVERY/.test(w.out) && w.out.includes(`execute ${FP}`) && w.out.includes(backups[0] ?? "#"), w.out.slice(-900));
     check("Partial state: rows before row 10 committed (6), row 10 nothing", partial === 6 && (await prisma.projectRequest.count({ where: { title: `${T} Row 10` } })) === 0, String(partial));
-    w = wrap(["kinsen_helpdesk", "plan"]);
+    w = wrap([DB_NAME, "plan"]);
     const plan2 = JSON.parse(await fs.readFile(path.join(W, "out/plan.json"), "utf8"));
     check("Recovery PLAN: same fingerprint; ALREADY_IMPORTED 6 + READY 4 = approved 10", w.code === 0 && plan2.planFingerprint === FP && plan2.totals.ALREADY_IMPORTED === 6 && plan2.totals.READY === 4 && plan2.totals.batch === 10, JSON.stringify(plan2.totals));
-    w = wrap(["kinsen_helpdesk", "execute", FP], { IMPORTED_BY_EMAIL: admin.email, ...realPg() });
+    w = wrap([DB_NAME, "execute", FP], { IMPORTED_BY_EMAIL: admin.email, ...realPg() });
     check("Recovery EXECUTE: new backup, imports only the 4 remaining, IMPORT COMPLETE AND VERIFIED", w.code === 0 && /IMPORT COMPLETE AND VERIFIED/.test(w.out) && /Created 4, already existed 6; batch records in database 10\/10/.test(w.out) && (await fs.readdir(path.join(W, "backup"))).length === 2, w.out.slice(-600));
     check("Batch complete exactly once (10 requests, 10 projects)", (await batchInDb()) === 10 && (await prisma.project.count({ where: { projectRequest: { externalSourceId: { in: batchIds } } } })) === 10);
-    w = wrap(["kinsen_helpdesk", "execute", FP]);
+    w = wrap([DB_NAME, "execute", FP]);
     check("Re-run EXECUTE: nothing new (10 already existed), still verified", w.code === 0 && /Created 0, already existed 10/.test(w.out), w.out.slice(-300));
     check("Credentials removed and outputs clean after every run", (await secretsGone()) && (await outputsClean()));
     check("Skipped rows created nothing; existing record untouched", (await prisma.projectRequest.count({ where: { title: { in: [`${T} Existing`, `${T} Blank Owner`] } } })) === 0 && (await prisma.project.count({ where: { title: `${T} Existing` } })) === 1);
 
     // ═══ Interruption ═══
     console.log("\n=== Interruption (SIGTERM) ===\n");
-    const child = spawn("bash", [path.join(W, "production-import-server.sh"), "kinsen_helpdesk"], { cwd: W, env: env() });
+    const child = spawn("bash", [path.join(W, "production-import-server.sh"), DB_NAME], { cwd: W, env: env() });
     let seen = "";
     const code = await new Promise<number | null>((res) => {
       child.stdout.on("data", (b) => { seen += String(b); if (/== 7\. PLAN/.test(seen) && !child.killed) child.kill("SIGTERM"); });

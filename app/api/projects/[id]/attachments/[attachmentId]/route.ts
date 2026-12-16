@@ -3,7 +3,7 @@ import path from "path";
 import fs from "fs/promises";
 import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/permissions";
-import { hasEffectiveProjectPermission } from "@/lib/services/department-scope-service";
+import { getProjectEditCapabilities } from "@/lib/services/project-edit-authorization-service";
 import { hasProjectReadAccess } from "@/lib/services/pm-visibility-service";
 import { isSafeStoredFilename, resolvesInsideDir, entityAttachmentDir, buildContentDispositionHeader } from "@/lib/attachment-policy";
 
@@ -122,7 +122,9 @@ export async function DELETE(
     });
     if (!project) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
-    const canDelete = await hasEffectiveProjectPermission(session.user.id, session.user.role, session.user.customRoleId, project.departmentId, "project.edit");
+    // Project editing (canEditProject): owning OR persisted Implemented by Department project.edit (+ record access).
+    // The attachment must still belong to THIS Project (checked below).
+    const canDelete = (await getProjectEditCapabilities({ userId: session.user.id, role: session.user.role, customRoleId: session.user.customRoleId }, projectId)).canEdit;
     if (!canDelete) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
     const attachment = await prisma.projectAttachment.findUnique({ where: { id: attachmentId } });

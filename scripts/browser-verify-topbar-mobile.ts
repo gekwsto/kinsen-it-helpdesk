@@ -7,8 +7,9 @@
  * themes, and on tablet/desktop. Also checks the controls still work.
  *
  * Usage: BASE_URL=http://localhost:3001 node --env-file=.env --import tsx scripts/browser-verify-topbar-mobile.ts
- * Screenshots: $SCREENSHOT_DIR (default: ./tmp-screenshots-topbar).
+ * Screenshots: $SCREENSHOT_DIR (default: reports/browser/screenshots/topbar-mobile/ — scripts/browser-artifacts.ts).
  */
+import { browserScreenshotDir } from "./browser-artifacts";
 import { chromium, type Browser, type Page } from "playwright";
 import bcrypt from "bcryptjs";
 import fs from "node:fs";
@@ -19,7 +20,7 @@ import { createDepartment } from "@/lib/services/department-service";
 import { membershipFixture } from "./membership-test-fixture";
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:3001";
-const SHOTS = process.env.SCREENSHOT_DIR || path.join(process.cwd(), "tmp-screenshots-topbar");
+const SHOTS = browserScreenshotDir("topbar-mobile");
 const RUN = Date.now();
 const T = `BVTB${RUN}`;
 const PASSWORD = "BvTopbar!2345";

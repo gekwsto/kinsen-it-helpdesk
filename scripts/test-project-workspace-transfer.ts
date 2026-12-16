@@ -30,6 +30,8 @@
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-project-workspace-transfer.ts
  */
+// Fixture statuses exclude system-reserved ones (e.g. Merged) — canonical predicate.
+import { ORDINARY_STATUS_WHERE } from "@/lib/services/ticket-merge-status";
 import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
@@ -179,7 +181,9 @@ async function main() {
     await prisma.activityDependency.create({ data: { predecessorId: act1.id, successorId: act2.id, type: "FINISH_TO_START" } });
     await prisma.projectNote.create({ data: { projectId: project.id, authorId: owner.id, body: "Project note" } });
     await prisma.activityNote.create({ data: { activityId: act1.id, authorId: owner.id, body: "Activity note" } });
-    const status = await prisma.ticketStatus.findFirstOrThrow({ where: { departmentId: deptA.id } });
+    // Any ordinary status of A — never a system-reserved one (systemKey set,
+    // e.g. "MERGED"), which only the Ticket Merge operation may apply.
+    const status = await prisma.ticketStatus.findFirstOrThrow({ where: { departmentId: deptA.id, ...ORDINARY_STATUS_WHERE } });
     const ticket = await prisma.ticket.create({ data: { title: `PWT Ticket ${RUN_ID}`, description: "linked", source: TicketSource.WEB, requesterId: owner.id, departmentId: deptA.id, statusId: status.id, projectId: project.id, activityId: act1.id } });
     ids.tickets.push(ticket.id);
 

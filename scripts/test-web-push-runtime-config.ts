@@ -37,7 +37,9 @@ process.env.WEB_PUSH_CONTACT_EMAIL = "test-push@example.com";
 import fs from "fs";
 import path from "path";
 import { prisma } from "@/lib/prisma";
-import { isWebPushConfigured, getWebPushPublicKey } from "@/lib/web-push";
+// lib/web-push freezes VAPID_CONFIGURED at import time and static imports are
+// hoisted above the key assignments above — import it in main() instead, so the
+// test always runs against its own throwaway keys, never the environment's.
 import {
   isPushRuntimeConfigured,
   isPushCapableBrowser,
@@ -61,6 +63,7 @@ function check(label: string, condition: boolean) {
 }
 
 async function main() {
+  const { isWebPushConfigured, getWebPushPublicKey } = await import("@/lib/web-push");
   await prisma.$connect();
   const userIds: string[] = [];
 

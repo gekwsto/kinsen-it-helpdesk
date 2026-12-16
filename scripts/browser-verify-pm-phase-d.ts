@@ -15,8 +15,9 @@
  *  Desktop / mobile; light / dark; no unexpected console errors.
  *
  * Usage: BASE_URL=http://localhost:3001 node --env-file=.env --import tsx scripts/browser-verify-pm-phase-d.ts
- * Screenshots: $SCREENSHOT_DIR (default: ./tmp-screenshots-pm-phase-d).
+ * Screenshots: $SCREENSHOT_DIR (default: reports/browser/screenshots/pm-phase-d/ — scripts/browser-artifacts.ts).
  */
+import { browserScreenshotDir } from "./browser-artifacts";
 import { chromium, type Browser, type Page, type ConsoleMessage } from "playwright";
 import bcrypt from "bcryptjs";
 import fs from "node:fs";
@@ -30,7 +31,7 @@ import { fixtureCreateActivity, fixtureCreateProject } from "./workspace-test-fi
 import { waitForHydrated } from "./browser-readiness";
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:3001";
-const SHOTS = process.env.SCREENSHOT_DIR || path.join(process.cwd(), "tmp-screenshots-pm-phase-d");
+const SHOTS = browserScreenshotDir("pm-phase-d");
 const PASSWORD = "BvPmdPass123!";
 const RUN_ID = Date.now();
 const T = `BVPMD ${RUN_ID}`;

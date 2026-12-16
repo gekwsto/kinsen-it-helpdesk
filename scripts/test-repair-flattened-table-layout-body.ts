@@ -27,6 +27,8 @@
  * Usage: npx tsx --experimental-test-module-mocks scripts/test-repair-flattened-table-layout-body.ts
  * Requires a reachable DATABASE_URL — reports clearly and exits if unreachable.
  */
+// Fixture statuses exclude system-reserved ones (e.g. Merged) — canonical predicate.
+import { ORDINARY_STATUS_WHERE } from "@/lib/services/ticket-merge-status";
 import { mock } from "node:test";
 
 let passed = 0;
@@ -176,7 +178,7 @@ async function main() {
         source: "EMAIL",
         requesterId: requester.id,
         departmentId: dept!.id,
-        statusId: (await prisma.ticketStatus.findFirstOrThrow({ where: { departmentId: dept!.id } })).id,
+        statusId: (await prisma.ticketStatus.findFirstOrThrow({ where: { departmentId: dept!.id, ...ORDINARY_STATUS_WHERE } })).id,
         emailMessageId,
       },
     });
@@ -301,7 +303,7 @@ async function main() {
           source: "EMAIL",
           requesterId: requester.id,
           departmentId: dept.id,
-          statusId: (await prisma.ticketStatus.findFirstOrThrow({ where: { departmentId: dept.id } })).id,
+          statusId: (await prisma.ticketStatus.findFirstOrThrow({ where: { departmentId: dept.id, ...ORDINARY_STATUS_WHERE } })).id,
           emailMessageId,
         },
       });
@@ -326,7 +328,7 @@ async function main() {
           source: "WEB",
           requesterId: requester.id,
           departmentId: dept.id,
-          statusId: (await prisma.ticketStatus.findFirstOrThrow({ where: { departmentId: dept.id } })).id,
+          statusId: (await prisma.ticketStatus.findFirstOrThrow({ where: { departmentId: dept.id, ...ORDINARY_STATUS_WHERE } })).id,
         },
       });
       ticketIds.push(webTicket.id);

@@ -8,7 +8,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/permissions";
 import { hasEffectiveProjectPermission } from "@/lib/services/department-scope-service";
-import { canDeleteProject, canEditProjectFields, canChangeProjectBusinessDepartment, canAddProjectWorkspace, canRemoveProjectWorkspace, canEditProjectWorkspaceSubDepartment, getProjectWorkspaceIds } from "@/lib/services/workspace-authorization-service";
+import { canEditProject, canManageProjectDepartments, getProjectEditCapabilities } from "@/lib/services/project-edit-authorization-service";
+import { canDeleteProject, canChangeProjectBusinessDepartment, canAddProjectWorkspace, canRemoveProjectWorkspace, canEditProjectWorkspaceSubDepartment, getProjectWorkspaceIds } from "@/lib/services/workspace-authorization-service";
 import { changeProjectBusinessDepartment, diffProjectWorkspaces, setProjectWorkspaces, auditActorFor, WorkspaceRuleError, previewProjectBusinessDepartmentChange, lockProject } from "@/lib/services/workspace-assignment-service";
 
 /** Thrown inside the PATCH transaction when a Workspace change isn't authorized (rolls everything back). */
@@ -177,8 +178,15 @@ export async function GET(
       ? computeFacilitiesScorePercent(project.facilitiesProjectImportanceOverall, project.facilitiesProjectScore, await getFacilitiesImportanceGroupCounts())
       : null;
 
-    // Project Edit's Workspace picker + transfer confirmation — editors only.
-    const canEditProject = await hasEffectiveProjectPermission(session.user.id, session.user.role, session.user.customRoleId, project.departmentId, "project.edit");
+    // Project Edit's Workspace picker + transfer confirmation — owning-
+    // Department editors only (protected Department-structure operations).
+    // viewerCanEditProject (normal editing: owning OR implementing Department
+    // project.edit — project-edit-authorization-service) lets the Edit page
+    // render; viewerCanManageProjectDepartments decides whether Department
+    // Belongs to / its Sub-department / Implemented by are editable there.
+    // UI hints only — PATCH re-checks both.
+    const editCapabilities = await getProjectEditCapabilities({ userId: session.user.id, role: session.user.role, customRoleId: session.user.customRoleId }, project.id);
+    const canEditProject = editCapabilities.canManageDepartments;
     const workspaceTransfer = canEditProject
       ? {
           options: await getProjectWorkspaceOptions(project.department ? { id: project.department.id, name: project.department.name } : null),
@@ -194,7 +202,7 @@ export async function GET(
     // see canAddProjectWorkspace), re-checked on PATCH.
     const implementationOptions = canEditProject ? await listActiveDepartmentPickerOptions() : [];
 
-    return NextResponse.json({ ...(await withViewerActivityData(session.user.id, session.user.role, project)), isFacilitiesServicesWorkspace, facilitiesScorePercent, workspaceTransfer, implementationOptions, facilitiesServicesDepartmentId });
+    return NextResponse.json({ ...(await withViewerActivityData(session.user.id, session.user.role, project)), isFacilitiesServicesWorkspace, facilitiesScorePercent, workspaceTransfer, implementationOptions, facilitiesServicesDepartmentId, viewerCanEditProject: editCapabilities.canEdit, viewerCanManageProjectDepartments: editCapabilities.canManageDepartments });
   } catch {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
@@ -212,6 +220,7 @@ export async function PATCH(
       where: { id },
       select: {
         departmentId: true,
+        subDepartmentId: true,
         status: true,
         statusDefinitionId: true,
         title: true,
@@ -265,8 +274,31 @@ export async function PATCH(
     const projectRef = { id, departmentId: existing.departmentId, workspaceIds: currentWorkspaceIds };
     const sharedFieldKeys = Object.keys(data).filter((k) => k !== "implementationWorkspaces" && k !== "departmentId" && (data as Record<string, unknown>)[k] !== undefined);
     const businessDepartmentChange = data.departmentId !== undefined && data.departmentId !== null && data.departmentId !== existing.departmentId;
-    if ((sharedFieldKeys.length > 0 || (!data.implementationWorkspaces && !businessDepartmentChange)) && !(await canEditProjectFields(actorRef, projectRef))) {
-      return NextResponse.json({ error: "Editing this project's shared information requires project edit rights in the department it belongs to.", code: "forbidden" }, { status: 403 });
+    // Normal editing (project-edit-authorization-service): project.edit in the
+    // Department it belongs to OR in one of its PERSISTED "Implemented by"
+    // Departments (+ record access). Never derived from payload ids.
+    const editRef = { ...projectRef, projectRequestId: existing.projectRequestId };
+    if ((sharedFieldKeys.length > 0 || (!data.implementationWorkspaces && !businessDepartmentChange)) && !(await canEditProject(actorRef, editRef))) {
+      return NextResponse.json({ error: "Editing this project requires project edit rights in the department it belongs to or in one of its implementing departments.", code: "forbidden" }, { status: 403 });
+    }
+    // Protected: the business Sub-department is part of the "Department
+    // Belongs to" assignment — changing it needs the owning-Department rule.
+    // Re-sending the CURRENT value (the edit form always does) is not a change.
+    // (Changing Department Belongs to / Implemented by is guarded below.)
+    const businessSubDepartmentChange = !businessDepartmentChange && data.subDepartmentId !== undefined && (data.subDepartmentId ?? null) !== (existing.subDepartmentId ?? null);
+    if (businessSubDepartmentChange && !(await canManageProjectDepartments(actorRef, projectRef))) {
+      return NextResponse.json({ error: "Changing the sub-department of the department this project belongs to requires project edit rights in that department.", code: "forbidden_protected_field" }, { status: 403 });
+    }
+    // Protected: "Implemented by". An unchanged selection (same Departments and
+    // implementation Sub-departments as persisted) is not a change; any real
+    // add / remove / sub-department change needs the owning-Department rule.
+    // Checked here up front AND again per change inside the transaction.
+    if (data.implementationWorkspaces) {
+      const { diff } = await diffProjectWorkspaces(prisma, id, data.implementationWorkspaces);
+      const implementationChange = diff.added.length > 0 || diff.removed.length > 0 || diff.subDepartmentChanged.length > 0;
+      if (implementationChange && !(await canManageProjectDepartments(actorRef, projectRef))) {
+        return NextResponse.json({ error: "Changing the implementing departments requires project edit rights in the department the project belongs to.", code: "forbidden_protected_field" }, { status: 403 });
+      }
     }
 
     // expectedStartDate/expectedFinishDate are now `string | null | undefined`
@@ -667,8 +699,11 @@ export async function PATCH(
       const current = await tx.project.findUniqueOrThrow({ where: { id }, select: { departmentId: true } });
       {
         const lockedRef = { id, departmentId: current.departmentId, workspaceIds: (await tx.projectImplementationWorkspace.findMany({ where: { projectId: id }, select: { departmentId: true } })).map((w) => w.departmentId) };
-        if ((sharedFieldKeys.length > 0 || (!data.implementationWorkspaces && !businessDepartmentChange)) && !(await canEditProjectFields(actorRef, lockedRef))) {
-          throw new WorkspaceAuthorizationError("Editing this project's shared information requires project edit rights in the department it belongs to.");
+        if ((sharedFieldKeys.length > 0 || (!data.implementationWorkspaces && !businessDepartmentChange)) && !(await canEditProject(actorRef, { ...lockedRef, projectRequestId: existing.projectRequestId }, tx))) {
+          throw new WorkspaceAuthorizationError("Editing this project requires project edit rights in the department it belongs to or in one of its implementing departments.");
+        }
+        if (businessSubDepartmentChange && !(await canManageProjectDepartments(actorRef, lockedRef))) {
+          throw new WorkspaceAuthorizationError("Changing the sub-department of the department this project belongs to requires project edit rights in that department.");
         }
         if (businessDepartmentChange && !(await canChangeProjectBusinessDepartment(actorRef, lockedRef, data.departmentId!))) {
           throw new WorkspaceAuthorizationError("Changing the department this project belongs to requires project edit rights in its current department and project creation rights in the new one.");

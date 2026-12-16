@@ -66,7 +66,11 @@ export default async function ProjectsPage({
   // GLOBAL grants and would wrongly deny a user whose project.view comes
   // solely from a department built-in/custom role.
   const projectsNavFlags = await getNavVisibilityFlags(session.user.id, session.user.role, session.user.customRoleId);
-  const canView = projectsNavFlags.canViewProjects;
+  // canViewProjectLists = canViewProjects OR personal record-level access
+  // (Audience / Responsible People / request-origin Owner): such a user needs
+  // no Department membership to reach the list; buildProjectListQuery below
+  // still decides every row.
+  const canView = projectsNavFlags.canViewProjectLists;
   if (!canView) {
     redirect("/dashboard");
   }
@@ -80,7 +84,9 @@ export default async function ProjectsPage({
   // access at all" state — it never scopes this list.
   const activeWorkspace = await getModuleWorkspace(session.user.id, session.user.role, "project.view");
   const pmVisibility = await getEffectivePmVisibility(session.user.id, session.user.role);
-  if (!activeWorkspace.departmentId && !activeWorkspace.isAllSelected && activeWorkspace.departments.length === 0 && !hasAnyProjectVisibility(pmVisibility)) {
+  // Not shown to a user whose access is personal record-level only — they
+  // have Projects to list even without any Department.
+  if (projectsNavFlags.canViewProjects && !activeWorkspace.departmentId && !activeWorkspace.isAllSelected && activeWorkspace.departments.length === 0 && !hasAnyProjectVisibility(pmVisibility)) {
     return <NoWorkspaceState />;
   }
 
@@ -98,7 +104,9 @@ export default async function ProjectsPage({
       <div className="flex flex-col items-center justify-center min-h-[60vh] text-center gap-4">
         <FolderKanban className="h-12 w-12 text-muted-foreground" />
         <h1 className="text-xl font-semibold">Access denied</h1>
-        <p className="text-muted-foreground text-sm max-w-sm">You don&apos;t have access to that department.</p>
+        <p className="text-muted-foreground text-sm max-w-sm">
+          {query.reason === "no_project_access" ? "You don\u2019t have permission to view Projects." : <>You don&apos;t have access to that department.</>}
+        </p>
       </div>
     );
   }

@@ -224,7 +224,7 @@ async function main() {
     console.log("\n=== Server-authoritative filtering: the where-clause condition, not client-side ===\n");
     const pageSrc = await fs.readFile("app/(main)/tickets/page.tsx", "utf8");
     check("assignedAgentId is applied as a real Prisma where-clause AND condition (server-authoritative)", /andConditions\.push\(\{ assignedAgentId: params\.assignedAgentId \}\)/.test(pageSrc));
-    check("...ANDed onto the SAME department-scope condition (`scope`) every other filter is, never a separate/looser query", /const andConditions: any\[\] = \[scope,/.test(pageSrc));
+    check("...ANDed onto the SAME department-scope condition (`scope`) every other filter is, never a separate/looser query", /const andConditions: any\[\] = \[scope\s*[,\]]/.test(pageSrc));
   } finally {
     console.log("\nCleaning up test data...\n");
     try {

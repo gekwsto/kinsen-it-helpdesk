@@ -35,10 +35,10 @@ import fs from "fs";
 import path from "path";
 import webpush from "web-push";
 import { prisma } from "@/lib/prisma";
-import {
-  notifyTicketRequesterPublicReply,
-  notifyTicketRequesterTerminalTransition,
-} from "@/lib/ticket-notification-service";
+// lib/ticket-notification-service → lib/web-push freezes its VAPID config at
+// import time, and static imports are hoisted above the test-key assignments
+// above — so it is imported in main() instead, guaranteeing the test always
+// runs against its own throwaway keys, never the environment's.
 import { Role, AuthProvider, TicketSource, MessageDirection } from "@prisma/client";
 
 const RUN_ID = Date.now();
@@ -88,6 +88,7 @@ async function resetMock(...forUserIds: string[]) {
 }
 
 async function main() {
+  const { notifyTicketRequesterPublicReply, notifyTicketRequesterTerminalTransition } = await import("@/lib/ticket-notification-service");
   await prisma.$connect();
 
   let dept: Awaited<ReturnType<typeof prisma.department.create>> | undefined;

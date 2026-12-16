@@ -28,8 +28,10 @@
 import { mock } from "node:test";
 import { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { Role, AuthProvider, MessageDirection } from "@prisma/client";
+import { Role, AuthProvider, MessageDirection, DepartmentRole, MembershipSource } from "@prisma/client";
 import { createDepartment } from "@/lib/services/department-service";
+import { membershipFixture } from "./membership-test-fixture";
+import { deleteTestDepartments } from "./department-fixture-cleanup";
 
 let passed = 0;
 let failed = 0;
@@ -93,6 +95,7 @@ async function main() {
   const userIds: string[] = [];
   const ticketIds: string[] = [];
   const messageIds: string[] = [];
+  const membershipIds: string[] = [];
 
   try {
     console.log("\n=== Fixtures: Department, an IT Agent (ticket.reply + ticket.internalNote), a plain requester ===\n");
@@ -105,6 +108,14 @@ async function main() {
       select: { id: true },
     });
     userIds.push(agent.id);
+    // Since 07f7a81 the reply route requires canViewTicket first, so the agent
+    // needs real standing in the ticket's Department: an active MANUAL
+    // AGENT_ASSIGNEE membership there (ticket.reply / ticket.internalNote
+    // still come from the IT_AGENT role on top).
+    const agentMembership = await membershipFixture.create({
+      data: { userId: agent.id, departmentId: dept.id, role: DepartmentRole.AGENT_ASSIGNEE, source: MembershipSource.MANUAL },
+    });
+    membershipIds.push(agentMembership.id);
 
     const requester = await prisma.user.create({
       data: { email: `${TAG}-requester@example.com`, role: Role.USER, authProvider: AuthProvider.CREDENTIALS, passwordHash: "x" },
@@ -192,11 +203,9 @@ async function main() {
       await prisma.ticketMessage.deleteMany({ where: { id: { in: messageIds } } });
       await prisma.ticketHistory.deleteMany({ where: { ticketId: { in: ticketIds } } });
       await prisma.ticket.deleteMany({ where: { id: { in: ticketIds } } });
+      await prisma.departmentMembership.deleteMany({ where: { OR: [{ id: { in: membershipIds } }, { userId: { in: userIds } }] } });
       await prisma.user.deleteMany({ where: { id: { in: userIds } } });
-      await prisma.ticketCategory.deleteMany({ where: { departmentId: { in: departmentIds } } });
-      await prisma.ticketPriority.deleteMany({ where: { departmentId: { in: departmentIds } } });
-      await prisma.ticketStatus.deleteMany({ where: { departmentId: { in: departmentIds } } });
-      await prisma.department.deleteMany({ where: { id: { in: departmentIds } } });
+      await deleteTestDepartments(departmentIds);
     } catch (err) {
       console.warn("Cleanup failed (non-fatal):", err instanceof Error ? err.message : err);
     }

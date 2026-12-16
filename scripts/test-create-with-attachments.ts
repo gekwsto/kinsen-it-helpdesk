@@ -79,9 +79,12 @@ async function main() {
   // layered on — see scripts/test-inline-create-with-attachments.ts) is
   // what Continue now calls; for standalone it still does nothing but
   // router.push — never re-invokes attachments.submit or POSTs to the
-  // create route again.
+  // create route again. Standalone navigates to the server-computed
+  // accessible destination (nextHref — the Project, or /projects / the
+  // dashboard when the creator cannot read a Project created in another
+  // Department), falling back to the Project, exactly like A8b.
   const finishBlockOf = (src: string) => src.slice(src.indexOf("const finish = () => {"), src.indexOf("};", src.indexOf("const finish = () => {")));
-  check("A8. Continuing after partial failure only ever calls router.push (via the shared `finish` helper, standalone's own branch) — it never re-invokes attachments.submit or POSTs to the create route again", /router\.push\(`\/projects\/\$\{attachments\.createdEntity!\.id\}`\)/.test(finishBlockOf(projectFormSrc)) && /onContinue=\{finish\}/.test(projectFormSrc));
+  check("A8. Continuing after partial failure only ever calls router.push (via the shared `finish` helper, standalone's own branch) — it never re-invokes attachments.submit or POSTs to the create route again", /router\.push\(attachments\.createdEntity!\.nextHref \?\? `\/projects\/\$\{attachments\.createdEntity!\.id\}`\)/.test(finishBlockOf(projectFormSrc)) && !/attachments\.submit|fetch\(/.test(finishBlockOf(projectFormSrc)) && /onContinue=\{finish\}/.test(projectFormSrc));
   // Phase D: the Activity form navigates to the server-computed accessible
   // destination (nextHref — the Activity, or its Project / the dashboard when
   // the creator cannot read it), falling back to the Activity. Still ONLY a
@@ -98,12 +101,15 @@ async function main() {
 
   const newProjectPageSrc = await fs.readFile("app/(main)/projects/new/page.tsx", "utf8");
   const newActivityPageSrc = await fs.readFile("app/(main)/activities/new/page.tsx", "utf8");
-  check("A12. Project create-only-vs-edit capability is computed server-side via hasEffectiveEntityPermission (the canonical union), never assumed from create", /hasEffectiveEntityPermission\(session\.user\.id, session\.user\.role, session\.user\.customRoleId, d\.id, "project\.edit"\)/.test(newProjectPageSrc));
+  check("A12. Project create-only-vs-edit capability is computed server-side via hasEffectiveEntityPermission (the canonical union), never assumed from create", /hasEffectiveEntityPermission\(session\.user\.id, session\.user\.role, session\.user\.customRoleId, (d\.id|id), "project\.edit"\)/.test(newProjectPageSrc) && /editableDepartmentIds=\{editableDepartmentIds\}/.test(newProjectPageSrc));
   // The page now computes it per candidate Department (idsWhere(...)) —
   // the same canonical union, just over each Department id.
   check("A13. Activity create-only-vs-edit capability likewise computed via hasEffectiveEntityPermission against activity.edit", /hasEffectiveEntityPermission\(session\.user\.id, session\.user\.role, session\.user\.customRoleId, (departmentId|id), "activity\.edit"\)/.test(newActivityPageSrc) && /editableDepartmentIds=\{editableDepartmentIds\}/.test(newActivityPageSrc));
   check("A14. Neither page ever uses active workspace AS the authorization decision for attachments (getActiveWorkspace is only consulted for the pre-existing department resolution, never re-purposed as a permission check)", !/getActiveWorkspace\([^)]*\)[\s\S]{0,80}"(project|activity)\.edit"/.test(newProjectPageSrc + newActivityPageSrc));
-  check("A15. The client only checks SET MEMBERSHIP, never decides the permission itself", /editableDepartmentIds\.includes\(departmentId\)/.test(projectFormSrc));
+  // The rule now lives in the shared pure canUploadToNewProject (used by the
+  // standalone form and the quick dialog alike) — still set membership only.
+  const collabSharedSrc = (await fs.readFile("lib/project-collaboration-shared.ts", "utf8")).replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  check("A15. The client only checks SET MEMBERSHIP, never decides the permission itself", /canUploadToNewProject\(departmentId, implementedBy, editableDepartmentIds, viewableDepartmentIds\)/.test(projectFormSrc) && /editDepartmentIds\.includes\(departmentId\)/.test(collabSharedSrc) && !/hasEffective|permAt|fetch\(|prisma/.test(collabSharedSrc));
 
   // ══════════════════════ SECTION B — real two-step create+upload, real DB, real files ══════════════════════
   console.log("\n=== SECTION B — real POST create + POST/GET attachments route handlers, end to end ===\n");

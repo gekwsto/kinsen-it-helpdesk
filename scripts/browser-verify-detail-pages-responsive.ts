@@ -18,6 +18,7 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-detail-pages-responsive.ts
  */
+import { browserScreenshotDir } from "./browser-artifacts";
 import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { chromium, type Page } from "playwright";
@@ -31,7 +32,7 @@ const ADMIN_EMAIL = process.env.VERIFY_EMAIL || "admin@kinsen.gr";
 const ADMIN_PASSWORD = process.env.VERIFY_PASSWORD || "Kinsen123!";
 const RUN_ID = Date.now();
 const TAG = `bvdp-${RUN_ID}`;
-const SHOT_DIR = "/tmp/claude-501/detail-pages-responsive-shots";
+const SHOT_DIR = browserScreenshotDir("detail-pages-responsive");
 
 const WIDTHS = [390, 1440, 1920, 2560];
 

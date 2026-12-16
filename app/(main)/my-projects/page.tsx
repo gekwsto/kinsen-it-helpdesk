@@ -11,6 +11,7 @@ import { FolderKanban, Plus } from "lucide-react";
 import { ProjectListLiveRefresh } from "@/components/projects/project-list-live-refresh";
 import { ProjectStatusBadge } from "@/components/projects/project-status-badge";
 import { getViewableActivityWhere } from "@/lib/services/project-activity-visibility-service";
+import { buildPersonalProjectAccessWhere } from "@/lib/services/project-audience-service";
 
 const PRIORITY_LABELS: Record<number, string> = {
   1: "Low",
@@ -31,7 +32,13 @@ export default async function MyProjectsPage() {
   // seeing that list — a plain global-only hasPermission check here
   // previously did exactly that.
   const navFlags = await getNavVisibilityFlags(session.user.id, session.user.role, session.user.customRoleId);
-  if (!navFlags.canViewProjects) redirect("/dashboard");
+  // canViewProjectLists also admits a user whose only Project access is
+  // personal record-level access (no Department membership needed).
+  if (!navFlags.canViewProjectLists) redirect("/dashboard");
+  // Without module-level Project read access, list only the Projects the user
+  // personally holds and can open (Responsible Person / request-origin Owner);
+  // with it, the existing owner/co-owner/member definition is unchanged.
+  const personalAccessOnly = !navFlags.canViewProjects;
 
   const canCreate = navFlags.canCreateProjects;
 
@@ -40,15 +47,17 @@ export default async function MyProjectsPage() {
   // Activity counts include only Activities this viewer may see (project-activity-visibility-service).
   const viewableActivityWhere = await getViewableActivityWhere(session.user.id, session.user.role);
   const projects = await prisma.project.findMany({
-    where: {
-      // Every Project this user owns — as primary owner OR co-owner (the
-      // canonical Project.owners relation) — or is a member of.
-      OR: [
-        { ownerId: userId },
-        { owners: { some: { id: userId } } },
-        { members: { some: { id: userId } } },
-      ],
-    },
+    where: personalAccessOnly
+      ? buildPersonalProjectAccessWhere(userId)
+      : {
+          // Every Project this user owns — as primary owner OR co-owner (the
+          // canonical Project.owners relation) — or is a member of.
+          OR: [
+            { ownerId: userId },
+            { owners: { some: { id: userId } } },
+            { members: { some: { id: userId } } },
+          ],
+        },
     orderBy: { createdAt: "desc" },
     include: {
       owner: { select: { id: true, name: true, image: true } },
@@ -64,7 +73,9 @@ export default async function MyProjectsPage() {
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-bold">My Projects</h1>
-          <p className="text-muted-foreground mt-1">Projects you own or are a member of</p>
+          <p className="text-muted-foreground mt-1">
+            {personalAccessOnly ? "Projects you are responsible for or own" : "Projects you own or are a member of"}
+          </p>
         </div>
         {canCreate && (
           <Button asChild>

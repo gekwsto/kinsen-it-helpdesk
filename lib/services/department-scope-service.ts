@@ -9,7 +9,7 @@ import { holdsGlobalScope } from "@/lib/services/global-scope-service";
 import { scopeAllKeyFor } from "@/lib/global-scope-permissions";
 import { hasDepartmentPermission, hasPermission, canViewAllDepartments, type PermissionDb } from "@/lib/permissions";
 import { canViewFullOrganizationTree } from "@/lib/services/organization-scope-service";
-import { buildProjectAudienceWhere } from "@/lib/services/project-audience-service";
+import { buildRecordLevelProjectReadWhere } from "@/lib/services/project-audience-service";
 import type { DepartmentSummary } from "@/types/department";
 
 /**
@@ -523,6 +523,15 @@ export interface NavVisibilityFlags {
    */
   canViewTickets: boolean;
   canViewProjects: boolean;
+  /**
+   * All Projects / My Projects (pages, sidebar entries, prefetch, export):
+   * canViewProjects OR personal record-level Project access (Audience,
+   * Responsible People, request-origin Owner — buildRecordLevelProjectReadWhere),
+   * so such a user is not sent to "no workspace" without a Department
+   * membership. Deliberately a SEPARATE flag: canViewProjects still gates the
+   * Project Gantt and every other surface exactly as before.
+   */
+  canViewProjectLists: boolean;
   canViewActivities: boolean;
   canViewGoals: boolean;
   /**
@@ -673,6 +682,7 @@ export const getNavVisibilityFlags = cache(async (
       canViewOrganizationChart: true,
       canViewTickets: true,
       canViewProjects: true,
+      canViewProjectLists: true,
       canViewActivities: true,
       canViewGoals: true,
       canViewProjectGantt: canViewGantt,
@@ -774,6 +784,10 @@ export const getNavVisibilityFlags = cache(async (
   const pmVisibility = await getEffectivePmVisibility(userId, role);
   const canViewProjectsEffective = canViewProjects || hasAnyProjectVisibility(pmVisibility);
   const canViewActivitiesEffective = canViewActivities || hasAnyActivityVisibility(pmVisibility);
+  // Personal record-level access — only queried when module access is absent.
+  const canViewProjectLists =
+    canViewProjectsEffective ||
+    !!(await prisma.project.findFirst({ where: buildRecordLevelProjectReadWhere(userId), select: { id: true } }));
 
   return {
     canViewAdminSubDepartments: accessibleSubDeptDepartments.length > 0,
@@ -783,6 +797,7 @@ export const getNavVisibilityFlags = cache(async (
     canViewOrganizationChart: canViewOrgChart,
     canViewTickets,
     canViewProjects: canViewProjectsEffective,
+    canViewProjectLists,
     canViewActivities: canViewActivitiesEffective,
     canViewGoals,
     canViewProjectGantt: canViewGantt && canViewProjectsEffective,
@@ -889,7 +904,7 @@ export async function buildProjectListWhere(userId: string, role: Role, requeste
   // relation, co-owners included) — the SAME rule hasProjectViewAccess
   // already applies at record level, so the list never hides a Project its
   // owner can open. Grants nothing beyond that existing record-level access.
-  return { OR: [scoped, buildProjectAudienceWhere(userId), { projectRequestId: { not: null }, owners: { some: { id: userId } } }] };
+  return { OR: [scoped, ...(buildRecordLevelProjectReadWhere(userId).OR as Record<string, unknown>[])] };
 }
 
 export async function buildActivityListWhere(userId: string, role: Role, requestedDepartmentId?: string | null) {

@@ -22,14 +22,14 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-sqlgeneral-manager-explorer.ts
  */
+import { browserScreenshotDir } from "./browser-artifacts";
 import { chromium, type Page, type ConsoleMessage } from "playwright";
 import { mkdirSync } from "node:fs";
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:3000";
 const ADMIN_EMAIL = process.env.VERIFY_EMAIL || "admin@kinsen.gr";
 const ADMIN_PASSWORD = process.env.VERIFY_PASSWORD || "Kinsen123!";
-const SCREENSHOT_DIR =
-  process.env.SCREENSHOT_DIR || "/private/tmp/claude-501/-Users-pavloschatzisavvas-Documents-pythonProjects-kinsen-it-helpdesk/156a97d4-1f71-4afb-8ebb-333824708364/scratchpad/sqlgeneral-explorer/screenshots";
+const SCREENSHOT_DIR = browserScreenshotDir("sqlgeneral-manager-explorer");
 
 let passed = 0;
 let failed = 0;

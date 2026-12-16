@@ -58,3 +58,7 @@ public/uploads/*
 /ProjectList_*.xlsx
 /historical-import-dry-run*.json
 /historical-import-dry-run*.md
+
+# Generated browser-test artifacts (screenshots) — scripts/browser-artifacts.ts.
+# Narrow on purpose: other files under reports/ (tracked reference files) are unaffected.
+/reports/browser/

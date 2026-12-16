@@ -177,7 +177,7 @@ async function main() {
     const sidebar = fs.readFileSync("components/layout/sidebar.tsx", "utf8");
     check("S1 Resource Planning entry is gated by canViewResourcePlanning", /label: "Resource Planning", href: "\/projects\/resource-planning", visible: navFlags\.canViewResourcePlanning/.test(sidebar));
     check("S2 no Resource Planning entry is gated by canViewProjects", !/Resource Planning"[^}]*canViewProjects/.test(sidebar));
-    check("S3 Projects section shows when only Resource Planning is reachable", /canViewProjects \|\| navFlags\.canCreateProjects \|\| navFlags\.canViewResourcePlanning/.test(sidebar));
+    check("S3 Projects section shows when only Resource Planning is reachable", /visible: navFlags\.canViewProjectLists \|\| navFlags\.canCreateProjects \|\| navFlags\.canViewResourcePlanning/.test(sidebar));
   } finally {
     currentSession = null;
     const steps: [string, () => Promise<unknown>][] = [

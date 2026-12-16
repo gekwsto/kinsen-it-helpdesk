@@ -14,6 +14,7 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-project-parents.ts
  */
+import { browserScreenshotDir } from "./browser-artifacts";
 import { fixtureCreateProject } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { chromium, type Page } from "playwright";
@@ -26,7 +27,7 @@ const BASE = process.env.BASE_URL || "http://localhost:3000";
 const RUN_ID = Date.now();
 const TAG = `BVPP ${RUN_ID}`;
 const PASSWORD = `Pp-${RUN_ID}-Pw!`;
-const SHOTS = "/private/tmp/claude-501/-Users-pavloschatzisavvas-Documents-pythonProjects-kinsen-it-helpdesk/517b094a-bf5a-4601-a37c-f917e2757102/scratchpad";
+const SHOTS = browserScreenshotDir("project-parents");
 let passed = 0;
 let failed = 0;
 function check(label: string, ok: boolean, detail?: unknown) {

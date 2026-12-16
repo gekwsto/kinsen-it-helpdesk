@@ -7,7 +7,9 @@
  * AUTHORIZATION (no new permission introduced — reuses exactly what Notes
  * already use for the same entity):
  *   view   = project.view / activity.view
- *   modify = project.edit / activity.edit   (add, edit, delete)
+ *   modify = project.edit / activity.edit   (add, edit, delete) — for Projects
+ *            through canEditProject: project.edit in the Department it belongs
+ *            to OR in one of its persisted Implemented by Departments
  * Both resolved through hasEffectiveEntityPermission — the union of a global
  * grant and an active DepartmentMembership/custom Department role grant FOR
  * THE ENTITY'S OWN departmentId, read from the database row here. Never the
@@ -21,7 +23,8 @@
  * Project/Activity is indistinguishable from a nonexistent one (404) and can
  * never be edited through a crafted route.
  */
-import { canEditActivity, canEditProjectFields, canViewActivity, canViewProjectByDepartment, getActivityWorkspaceIds, getProjectWorkspaceIds } from "@/lib/services/workspace-authorization-service";
+import { canEditProject } from "@/lib/services/project-edit-authorization-service";
+import { canEditActivity, canViewActivity, canViewProjectByDepartment, getActivityWorkspaceIds, getProjectWorkspaceIds } from "@/lib/services/workspace-authorization-service";
 import { activityVisibleByReadRelationship, projectVisibleByGrant } from "@/lib/services/pm-visibility-service";
 import { prisma } from "@/lib/prisma";
 import type { Role } from "@prisma/client";
@@ -65,20 +68,21 @@ function toDto(row: {
 }
 
 /** Loads the REAL entity row — the only source of departmentId authorization ever uses. */
-async function loadEntity(type: RelatedLinkEntityType, id: string): Promise<{ id: string; departmentId: string | null } | null> {
+async function loadEntity(type: RelatedLinkEntityType, id: string): Promise<{ id: string; departmentId: string | null; projectRequestId?: string | null } | null> {
   return type === "project"
-    ? prisma.project.findUnique({ where: { id }, select: { id: true, departmentId: true } })
+    ? prisma.project.findUnique({ where: { id }, select: { id: true, departmentId: true, projectRequestId: true } })
     : prisma.projectActivity.findUnique({ where: { id }, select: { id: true, departmentId: true } });
 }
 
-async function authorize(actor: RelatedLinksActor, type: RelatedLinkEntityType, entity: { id: string; departmentId: string | null }, level: "view" | "modify"): Promise<boolean> {
+async function authorize(actor: RelatedLinksActor, type: RelatedLinkEntityType, entity: { id: string; departmentId: string | null; projectRequestId?: string | null }, level: "view" | "modify"): Promise<boolean> {
   const cfg = ENTITY_CONFIG[type];
-  // Multi-Workspace matrix: view = B or any own Workspace; modify = project.edit@B (shared field) for Projects, activity.edit in B or any own Workspace for Activities.
+  // Multi-Workspace matrix: view = B or any own Workspace; modify = Project editing for Projects (canEditProject:
+  // project.edit in B OR in a persisted Implemented by Department, + record access), activity.edit in B or any own Workspace for Activities.
   const a = { userId: actor.id, role: actor.role, customRoleId: actor.customRoleId };
   const ref = { id: entity.id, departmentId: entity.departmentId, workspaceIds: type === "project" ? await getProjectWorkspaceIds(entity.id) : await getActivityWorkspaceIds(entity.id) };
   // View also honours the read-only relationships (Project Management
   // visibility grants; for Activities also the Creator) — modify never does.
-  if (type === "project") return level === "view" ? (await canViewProjectByDepartment(a, ref)) || projectVisibleByGrant(actor.id, actor.role, entity, ref.workspaceIds) : canEditProjectFields(a, ref);
+  if (type === "project") return level === "view" ? (await canViewProjectByDepartment(a, ref)) || projectVisibleByGrant(actor.id, actor.role, entity, ref.workspaceIds) : canEditProject(a, { ...ref, projectRequestId: entity.projectRequestId ?? null });
   return level === "view" ? (await canViewActivity(a, ref)) || activityVisibleByReadRelationship(actor.id, actor.role, entity, ref.workspaceIds) : canEditActivity(a, ref);
 }
 

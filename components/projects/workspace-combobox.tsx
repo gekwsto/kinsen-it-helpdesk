@@ -44,6 +44,13 @@ interface WorkspaceComboboxProps {
    * zero-network client-side filter, exactly as before.
    */
   remoteSearch?: (query: string) => Promise<WorkspaceComboboxOption[]>;
+  /**
+   * Always label options "Department · Company" (when a Company is known),
+   * the same presentation WorkspaceMultiSelect's own alwaysShowCompany gives
+   * "Implemented by". Default false: the Company is shown only to tell
+   * same-named Departments apart, exactly as before.
+   */
+  alwaysShowCompany?: boolean;
   /** Optional text overrides — default to the Department wording, so existing usages are unchanged. */
   searchPlaceholder?: string;
   emptyText?: string;
@@ -75,6 +82,7 @@ export function WorkspaceCombobox({
   noMatchText = "No departments match your search.",
   invalid,
   "aria-describedby": ariaDescribedBy,
+  alwaysShowCompany = false,
 }: WorkspaceComboboxProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -179,7 +187,8 @@ export function WorkspaceCombobox({
   const filtered = selected ? [selected, ...matched.filter((w) => w.id !== selected.id)] : matched;
   const nameCounts = new Map<string, number>();
   for (const w of knownOptions) nameCounts.set(w.name.trim().toLowerCase(), (nameCounts.get(w.name.trim().toLowerCase()) ?? 0) + 1);
-  const displayName = (w: WorkspaceComboboxOption) => ((nameCounts.get(w.name.trim().toLowerCase()) ?? 0) > 1 && w.companyName ? `${w.name} · ${w.companyName}` : w.name);
+  const displayName = (w: WorkspaceComboboxOption) =>
+    (alwaysShowCompany || (nameCounts.get(w.name.trim().toLowerCase()) ?? 0) > 1) && w.companyName ? `${w.name} · ${w.companyName}` : w.name;
 
   return (
     <div className="relative" ref={containerRef}>

@@ -98,6 +98,15 @@ export interface ProjectRef {
 export async function canViewProjectByDepartment(a: Actor, p: ProjectRef): Promise<boolean> {
   return (await projectPermAt(a, p.departmentId, "project.view")) || (await permAtAny(a, p.workspaceIds, "project.view"));
 }
+/**
+ * project.edit in the OWNING Department only. Normal Project field editing
+ * (PATCH /api/projects/[id], the detail header's Edit / status controls) uses
+ * canEditProject in project-edit-authorization-service instead, which also
+ * accepts project.edit in an "Implemented by" Department — as do Project
+ * Notes, Attachments, Related Links and Mention Reminders. This owning-only
+ * rule deliberately remains for Implemented by management (below) and the
+ * historical-import checks; Parent linking keeps its own project.edit@B check.
+ */
 export const canEditProjectFields = (a: Actor, p: ProjectRef) => projectPermAt(a, p.departmentId, "project.edit");
 export const canEditProjectFinancials = canEditProjectFields;
 export const canDeleteProject = (a: Actor, p: ProjectRef) => projectPermAt(a, p.departmentId, "project.delete");
@@ -105,7 +114,10 @@ export const canDeleteProject = (a: Actor, p: ProjectRef) => projectPermAt(a, p.
 export async function canChangeProjectBusinessDepartment(a: Actor, p: ProjectRef, newDepartmentId: string): Promise<boolean> {
   return (await projectPermAt(a, p.departmentId, "project.edit")) && (await canTransferProjectToDepartment(a.userId, a.role, newDepartmentId));
 }
-/** Managing a Project's implementation Workspaces = Project management: project.edit where the Project belongs (never project.create/edit in the added/removed Department). */
+/**
+ * Managing a Project's implementation Workspaces = Project management: project.edit where the Project belongs (never project.create/edit in the added/removed Department).
+ * Owning Department ONLY — project.edit in an "Implemented by" Department (canEditProject) never authorizes these.
+ */
 export const canAddProjectWorkspace = (a: Actor, p: ProjectRef, _departmentId: string) => canEditProjectFields(a, p);
 export const canRemoveProjectWorkspace = (a: Actor, p: ProjectRef, _departmentId: string) => canEditProjectFields(a, p);
 export const canEditProjectWorkspaceSubDepartment = (a: Actor, p: ProjectRef, _departmentId: string) => canEditProjectFields(a, p);

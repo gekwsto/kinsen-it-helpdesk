@@ -35,6 +35,9 @@ import { prisma } from "@/lib/prisma";
 import { Role, GlobalRoleSource, MembershipSource } from "@prisma/client";
 import { runOrganizationDirectorySync, type GraphDirectoryUser } from "@/lib/services/organization-directory-sync-service";
 import { grantManualMembership } from "@/lib/services/department-membership-service";
+import { createDepartment } from "@/lib/services/department-service";
+import { normalizeCompanyName } from "@/lib/services/organization-normalization";
+import { deleteTestDepartments } from "./department-fixture-cleanup";
 
 let passed = 0;
 let failed = 0;
@@ -95,6 +98,18 @@ async function main() {
     secondaryDept = await prisma.department.create({ data: { name: `PM Secondary Dept ${RUN_ID}`, slug: `pm-secondary-dept-${RUN_ID}` } });
     departmentIds.push(secondaryDept.id);
 
+    // ── Fixture: the Company + its IT and Sales Departments ──────────────
+    // Since 5b169cd sync never auto-creates a Company or a named Department
+    // (organization-company-department-resolver.ts: exact normalizedName
+    // match only — Company.normalizedName, Department (companyId,
+    // normalizedName)), so an admin-created Company/Departments must exist.
+    const company = await prisma.company.create({ data: { name: companyName, normalizedName: normalizeCompanyName(companyName) } });
+    companyIds.push(company.id);
+    const itFixtureDept = await createDepartment({ name: "IT", companyId: company.id });
+    departmentIds.push(itFixtureDept.id);
+    const salesFixtureDept = await createDepartment({ name: "Sales", companyId: company.id });
+    departmentIds.push(salesFixtureDept.id);
+
     const newUserOid = `pm-new-user-${RUN_ID}`;
     const newUserEmail = `pm-new-user-${RUN_ID}@kinsen.gr`;
     const movingUserOid = `pm-moving-user-${RUN_ID}`;
@@ -120,7 +135,7 @@ async function main() {
     check("   Primary membership source is MICROSOFT_DEPARTMENT", newUserPrimary?.source === MembershipSource.MICROSOFT_DEPARTMENT);
 
     const movingUser = await prisma.user.findUnique({ where: { microsoftUserId: movingUserOid }, select: { id: true, departmentId: true } });
-    check("Moving user was created, placed in IT", movingUser !== null);
+    check("Moving user was created, placed in IT", movingUser !== null && movingUser.departmentId === itFixtureDept.id);
     if (movingUser) userIds.push(movingUser.id);
     const itDeptId = movingUser?.departmentId ?? null;
     if (itDeptId) departmentIds.push(itDeptId);
@@ -154,6 +169,7 @@ async function main() {
     const salesMembership = await prisma.departmentMembership.findFirst({ where: { userId: movingUser!.id, isActive: true, isPrimary: true } });
     check("10. Moving user's primary department switched away from IT", movingUserAfter?.departmentId !== itDeptId);
     check("    New primary membership is active and matches User.departmentId", salesMembership?.departmentId === movingUserAfter?.departmentId);
+    check("    ...and the new primary department is the Company's Sales Department", movingUserAfter?.departmentId === salesFixtureDept.id);
     if (salesMembership) departmentIds.push(salesMembership.departmentId);
 
     // ── Test 11: manual secondary membership untouched by either sync run ──
@@ -178,14 +194,12 @@ async function main() {
       if (allUserIds.length > 0) await prisma.departmentMembership.deleteMany({ where: { userId: { in: allUserIds } } });
       if (allUserIds.length > 0) await prisma.user.deleteMany({ where: { id: { in: allUserIds } } });
 
-      const allTestDepartments = await prisma.department.findMany({ where: { name: { contains: `${RUN_ID}` } }, select: { id: true } });
-      const allDeptIds = Array.from(new Set([...departmentIds, ...allTestDepartments.map((d) => d.id)]));
-      await prisma.ticketPriority.deleteMany({ where: { departmentId: { in: allDeptIds } } });
-      await prisma.ticketStatus.deleteMany({ where: { departmentId: { in: allDeptIds } } });
-      await prisma.department.deleteMany({ where: { id: { in: allDeptIds } } });
-
       const allTestCompanies = await prisma.company.findMany({ where: { name: { contains: `${RUN_ID}` } }, select: { id: true } });
       const allCompanyIds = Array.from(new Set([...companyIds, ...allTestCompanies.map((c) => c.id)]));
+      // Also any Department the sync placed under the test Company (e.g. an Unassigned fallback).
+      const allTestDepartments = await prisma.department.findMany({ where: { OR: [{ name: { contains: `${RUN_ID}` } }, { companyId: { in: allCompanyIds } }] }, select: { id: true } });
+      const allDeptIds = Array.from(new Set([...departmentIds, ...allTestDepartments.map((d) => d.id)]));
+      await deleteTestDepartments(allDeptIds);
       await prisma.company.deleteMany({ where: { id: { in: allCompanyIds } } });
     } catch (err) {
       console.warn("Cleanup failed (non-fatal):", err instanceof Error ? err.message : err);

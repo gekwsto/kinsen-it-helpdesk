@@ -157,3 +157,27 @@ export function buildProjectAudienceWhere(userId: string): Prisma.ProjectWhereIn
     ],
   };
 }
+
+/**
+ * The NON-Department Project read paths, exactly as they already exist: the
+ * Audience/Responsible People fragment above OR an Owner of a request-origin
+ * Project (the same two record-level rules hasProjectViewAccess applies after
+ * its Department check). Shared by buildProjectListWhere (department-scope-
+ * service) and the Projects nav flag so a user whose only access is personal
+ * record-level access can reach the lists — it adds no access path of its own.
+ */
+export function buildRecordLevelProjectReadWhere(userId: string): Prisma.ProjectWhereInput {
+  return { OR: [buildProjectAudienceWhere(userId), { projectRequestId: { not: null }, owners: { some: { id: userId } } }] };
+}
+
+/**
+ * My Projects for a user WITHOUT module-level Project read access (no
+ * project.view anywhere, e.g. no Department membership): only the Projects
+ * they personally hold through existing record-level rules — Responsible
+ * Person, or Owner of a request-origin Project. Every row is therefore one
+ * hasProjectViewAccess already lets them open. Users WITH project.view keep
+ * the unchanged owner/co-owner/member definition (owner-approved 2026-12-15).
+ */
+export function buildPersonalProjectAccessWhere(userId: string): Prisma.ProjectWhereInput {
+  return { OR: [{ responsiblePeople: { some: { id: userId } } }, { projectRequestId: { not: null }, owners: { some: { id: userId } } }] };
+}

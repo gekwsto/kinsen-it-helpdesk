@@ -13,6 +13,7 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-legacy-department-quick-status.ts
  */
+import { browserScreenshotDir } from "./browser-artifacts";
 import { fixtureCreateActivity } from "./workspace-test-fixture";
 import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { chromium, type Page } from "playwright";
@@ -108,7 +109,7 @@ async function main() {
     });
 
     // Screenshot artifact for debugging — captured regardless of pass/fail.
-    await page.screenshot({ path: `/tmp/quick-status-dropdown-${RUN_ID}.png` }).catch(() => {});
+    await page.screenshot({ path: `${browserScreenshotDir("legacy-department-quick-status")}/quick-status-dropdown-${RUN_ID}.png` }).catch(() => {});
     console.log(`  (screenshot saved to /tmp/quick-status-dropdown-${RUN_ID}.png)`);
 
     const menuItems = page.locator('[role="menuitem"]');

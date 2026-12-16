@@ -136,10 +136,10 @@ export function Sidebar({ userRole, navFlags }: SidebarProps) {
       // Same "at least one visible child" rule as Tickets above
       // (Resource Planning is its own module permission, so a user holding
       // only resourcePlanning.view still reaches it through this section).
-      visible: navFlags.canViewProjects || navFlags.canCreateProjects || navFlags.canViewResourcePlanning,
+      visible: navFlags.canViewProjectLists || navFlags.canCreateProjects || navFlags.canViewResourcePlanning,
       children: [
-        { label: "All Projects", href: "/projects", visible: navFlags.canViewProjects },
-        { label: "My Projects", href: "/my-projects", visible: navFlags.canViewProjects },
+        { label: "All Projects", href: "/projects", visible: navFlags.canViewProjectLists },
+        { label: "My Projects", href: "/my-projects", visible: navFlags.canViewProjectLists },
         { label: "New Project", href: "/projects/new", visible: navFlags.canCreateProjects },
         { label: "Project Gantt", href: "/projects/gantt", visible: navFlags.canViewProjectGantt },
         { label: "Resource Planning", href: "/projects/resource-planning", visible: navFlags.canViewResourcePlanning },

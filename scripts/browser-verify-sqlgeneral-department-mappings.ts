@@ -18,8 +18,9 @@
  *   NODE_OPTIONS="--require ./scripts/browser-sqlgeneral-mock-preload.cjs" npx next start -p 3001
  * Usage: SQLGENERAL_MOCK_DEPARTMENTS_FILE=<same file> BASE_URL=http://localhost:3001 \
  *          node --env-file=.env --import tsx scripts/browser-verify-sqlgeneral-department-mappings.ts
- * Screenshots: $SCREENSHOT_DIR (default: ./tmp-screenshots-sqlgeneral-mappings).
+ * Screenshots: $SCREENSHOT_DIR (default: reports/browser/screenshots/sqlgeneral-department-mappings/ — scripts/browser-artifacts.ts).
  */
+import { browserScreenshotDir } from "./browser-artifacts";
 import { chromium, type Browser, type Page, type ConsoleMessage } from "playwright";
 import bcrypt from "bcryptjs";
 import fs from "node:fs";
@@ -31,7 +32,7 @@ import { normalizeCompanyName } from "@/lib/services/organization-normalization"
 import { membershipFixture } from "./membership-test-fixture";
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:3001";
-const SHOTS = process.env.SCREENSHOT_DIR || path.join(process.cwd(), "tmp-screenshots-sqlgeneral-mappings");
+const SHOTS = browserScreenshotDir("sqlgeneral-department-mappings");
 const MOCK_FILE = process.env.SQLGENERAL_MOCK_DEPARTMENTS_FILE;
 const RUN = Date.now();
 const T = `BVSM${RUN}`;

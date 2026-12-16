@@ -88,7 +88,7 @@ async function main() {
     spawnSync(process.execPath, ["--import", "tsx", "scripts/historical-import/generate-manifest.ts", `--source=${xlsx}`, `--manifest=${manifest}`, "--approve-new"], { cwd: REPO });
     ids.ext = JSON.parse(await fs.readFile(manifest, "utf8")).entries.slice(base).map((e: any) => e.externalSourceId);
     const legacy = await prisma.project.count({ where: { departmentId: null, OR: [{ projectRequestId: null }, { projectRequest: { source: { not: "HISTORICAL_IMPORT" } } }] } });
-    const args = [`--source=${xlsx}`, `--manifest=${manifest}`, "--confirm-database=kinsen_helpdesk", "--skip-existing-rows=", "--skip-no-owner-rows=", "--expected-count=4", `--acknowledge-nonhistorical-without-department=${legacy}`, `--output=${path.join(tmp, "r.json")}`];
+    const args = [`--source=${xlsx}`, `--manifest=${manifest}`, `--confirm-database=${new URL(process.env.DATABASE_URL!).pathname.slice(1)}`, "--skip-existing-rows=", "--skip-no-owner-rows=", "--expected-count=4", `--acknowledge-nonhistorical-without-department=${legacy}`, `--output=${path.join(tmp, "r.json")}`];
     const tool = (extra: string[] = []) => { const r = spawnSync(process.execPath, ["--env-file=.env", "--require", "./scripts/test-support-server-only-stub.cjs", "--import", "tsx", "scripts/historical-import/project-list-import.ts", ...args, ...extra], { cwd: REPO, encoding: "utf8" }); return { code: r.status, out: r.stdout + r.stderr }; };
     const report = async () => JSON.parse(await fs.readFile(path.join(tmp, "r.json"), "utf8"));
     const rowFp = (rep: any, n: number) => rep.rows.find((r: any) => r.excelRow === n)?.fingerprint;

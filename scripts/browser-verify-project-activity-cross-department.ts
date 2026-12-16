@@ -17,8 +17,9 @@
  *     forbidden_project. Mobile + dark rendering; no console errors.
  *
  * Usage: BASE_URL=http://localhost:3001 node --env-file=.env --import tsx scripts/browser-verify-project-activity-cross-department.ts
- * Screenshots: $SCREENSHOT_DIR (default: ./tmp-screenshots-project-activity-cross-department).
+ * Screenshots: $SCREENSHOT_DIR (default: reports/browser/screenshots/project-activity-cross-department/ — scripts/browser-artifacts.ts).
  */
+import { browserScreenshotDir } from "./browser-artifacts";
 import { chromium, type Browser, type Page, type ConsoleMessage } from "playwright";
 import bcrypt from "bcryptjs";
 import fs from "node:fs";
@@ -32,7 +33,7 @@ import { fixtureCreateProject } from "./workspace-test-fixture";
 import { waitForHydrated } from "./browser-readiness";
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:3001";
-const SHOTS = process.env.SCREENSHOT_DIR || path.join(process.cwd(), "tmp-screenshots-project-activity-cross-department");
+const SHOTS = browserScreenshotDir("project-activity-cross-department");
 const PASSWORD = "BvPacdPass123!";
 const RUN_ID = Date.now();
 const T = `BVPACD ${RUN_ID}`;

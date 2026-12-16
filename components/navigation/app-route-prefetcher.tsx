@@ -45,7 +45,7 @@ interface AppRoutePrefetcherProps {
 function buildWorkspaceScopedTargets(role: Role, navFlags: NavVisibilityFlags): PrefetchTarget[] {
   const targets: PrefetchTarget[] = [{ href: "/dashboard", kind: "full" }];
   if (navFlags.canViewTickets) targets.push({ href: "/tickets", kind: "full" });
-  if (navFlags.canViewProjects) targets.push({ href: "/projects", kind: "auto" });
+  if (navFlags.canViewProjectLists) targets.push({ href: "/projects", kind: "auto" });
   if (navFlags.canViewActivities) targets.push({ href: "/activities", kind: "auto" });
   if (navFlags.canViewPendingTickets) targets.push({ href: "/tickets/pending", kind: "auto" });
   if (isAdmin(role)) targets.push({ href: "/tickets/closed", kind: "auto" });
@@ -66,7 +66,7 @@ function buildPersonalScopedTargets(navFlags: NavVisibilityFlags): PrefetchTarge
     { href: "/tickets/assigned-to-me", kind: "auto" },
     { href: "/tickets/created-by-me", kind: "auto" },
   ];
-  if (navFlags.canViewProjects) targets.push({ href: "/my-projects", kind: "auto" });
+  if (navFlags.canViewProjectLists) targets.push({ href: "/my-projects", kind: "auto" });
   if (navFlags.canViewActivities) targets.push({ href: "/my-activities", kind: "auto" });
   if (navFlags.canViewGoals) targets.push({ href: "/goals", kind: "auto" });
   return targets;

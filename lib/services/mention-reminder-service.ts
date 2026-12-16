@@ -18,7 +18,8 @@
  * retry/second worker can never create a second Notification; realtime + Web
  * Push run after commit through the existing dispatchCreatedNotification.
  */
-import { canEditActivity, canEditProjectFields, canViewActivity, canViewProjectByDepartment, getActivityWorkspaceIds, getProjectWorkspaceIds } from "@/lib/services/workspace-authorization-service";
+import { canEditProject } from "@/lib/services/project-edit-authorization-service";
+import { canEditActivity, canViewActivity, canViewProjectByDepartment, getActivityWorkspaceIds, getProjectWorkspaceIds } from "@/lib/services/workspace-authorization-service";
 import { randomUUID } from "crypto";
 import type { Prisma, Role } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
@@ -106,9 +107,10 @@ export async function filterReminderEligibleUserIds(params: {
     select: { id: true, role: true, customRoleId: true },
   });
   const workspaceIds = params.entityId ? await loadWorkspaceIds(params.entityType, params.entityId) : [];
+  const projectRequestId = params.entityType === "project" && params.entityId ? ((await prisma.project.findUnique({ where: { id: params.entityId }, select: { projectRequestId: true } }))?.projectRequestId ?? null) : null;
   const eligible: string[] = [];
   for (const u of users) {
-    if (await userCanViewAndNote(u, params.entityType, params.entityDepartmentId, workspaceIds)) eligible.push(u.id);
+    if (await userCanViewAndNote(u, params.entityType, params.entityDepartmentId, workspaceIds, params.entityId ?? "", projectRequestId)) eligible.push(u.id);
   }
   return eligible;
 }
@@ -117,12 +119,15 @@ async function userCanViewAndNote(
   u: { id: string; role: Role; customRoleId: string | null },
   entityType: ReminderEntityType,
   departmentId: string | null,
-  workspaceIds: string[] = []
+  workspaceIds: string[] = [],
+  entityId = "",
+  projectRequestId: string | null = null
 ): Promise<boolean> {
   const a = { userId: u.id, role: u.role, customRoleId: u.customRoleId };
-  const ref = { id: "", departmentId, workspaceIds };
-  // Multi-Workspace matrix: view = B or any own Workspace; note = project.edit@B (Projects) / activity.edit in B or any own Workspace (Activities).
-  if (entityType === "project") return (await canViewProjectByDepartment(a, ref)) && (await canEditProjectFields(a, ref));
+  const ref = { id: entityId, departmentId, workspaceIds };
+  // Multi-Workspace matrix: view = B or any own Workspace (unchanged); note = Project editing (canEditProject: project.edit in B OR in a
+  // persisted Implemented by Department, + record access) for Projects / activity.edit in B or any own Workspace (Activities).
+  if (entityType === "project") return (await canViewProjectByDepartment(a, ref)) && (await canEditProject(a, { ...ref, projectRequestId }));
   return (await canViewActivity(a, ref)) && (await canEditActivity(a, ref));
 }
 
@@ -293,7 +298,10 @@ async function processOne(id: string, token: string, now: Date, hooks: ProcessHo
     const ref = { id: entity.id, departmentId: entity.departmentId, workspaceIds: await loadWorkspaceIds(entityType, entity.id) };
     const canView = entityType === "project" ? await canViewProjectByDepartment(a, ref) : await canViewActivity(a, ref);
     if (!canView) return cancel("lost_view_access");
-    const canNote = entityType === "project" ? await canEditProjectFields(a, ref) : await canEditActivity(a, ref);
+    const canNote =
+      entityType === "project"
+        ? await canEditProject(a, { ...ref, projectRequestId: (await prisma.project.findUnique({ where: { id: entity.id }, select: { projectRequestId: true } }))?.projectRequestId ?? null })
+        : await canEditActivity(a, ref);
     if (!canNote) return cancel("lost_note_permission");
   }
 

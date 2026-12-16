@@ -18,6 +18,8 @@
  * Usage: node --env-file=.env --require ./scripts/test-support-server-only-stub.cjs \
  *   --experimental-test-module-mocks --import tsx scripts/test-view-all-action-permission-separation.ts
  */
+// Fixture statuses exclude system-reserved ones (e.g. Merged) — canonical predicate.
+import { ORDINARY_STATUS_WHERE } from "@/lib/services/ticket-merge-status";
 import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
@@ -98,7 +100,7 @@ async function main() {
     const deptA = await createDepartment({ name: `VAS-A-${RUN}`, slug: `vas-a-${RUN}` });
     const deptB = await createDepartment({ name: `VAS-B-${RUN}`, slug: `vas-b-${RUN}` });
     deptIds.push(deptA.id, deptB.id);
-    const statusesA = await prisma.ticketStatus.findMany({ where: { departmentId: deptA.id }, orderBy: { order: "asc" }, select: { id: true, isDefault: true, name: true } });
+    const statusesA = await prisma.ticketStatus.findMany({ where: { departmentId: deptA.id, ...ORDINARY_STATUS_WHERE }, orderBy: { order: "asc" }, select: { id: true, isDefault: true, name: true } });
     const defaultA = statusesA.find((s) => s.isDefault) ?? statusesA[0];
     const otherA = statusesA.find((s) => s.id !== defaultA.id && !/resolv|clos|cancel/i.test(s.name)) ?? statusesA.find((s) => s.id !== defaultA.id)!;
 

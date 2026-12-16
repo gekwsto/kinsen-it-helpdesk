@@ -19,6 +19,7 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-ticket-resolution-time.ts
  */
+import { browserScreenshotDir } from "./browser-artifacts";
 import { chromium, type Page, type Browser } from "playwright";
 import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/prisma";
@@ -230,7 +231,7 @@ async function main() {
       check(`11. ${vp.name}: three inputs side by side, each usable (>= 60px wide)`, inputs.every((b) => !!b && b.width >= 60) && Math.abs(inputs[0]!.y - inputs[2]!.y) < 1);
       const bg = await dialog(dpage).evaluate((el) => getComputedStyle(el).backgroundColor);
       check(`11. ${vp.name}: dark theme applied to the dialog`, isDark && bg !== "rgb(255, 255, 255)", bg);
-      await dpage.screenshot({ path: `/private/tmp/claude-501/-Users-pavloschatzisavvas-Documents-pythonProjects-kinsen-it-helpdesk/517b094a-bf5a-4601-a37c-f917e2757102/scratchpad/rt-${vp.name}-dark.png` });
+      await dpage.screenshot({ path: `${browserScreenshotDir("ticket-resolution-time")}/rt-${vp.name}-dark.png` });
       await dctx.close();
     }
 

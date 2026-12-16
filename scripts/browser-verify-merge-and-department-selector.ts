@@ -12,8 +12,9 @@
  *      who cannot access the parent.
  *
  * Usage: BASE_URL=http://localhost:3001 node --env-file=.env --import tsx scripts/browser-verify-merge-and-department-selector.ts
- * Screenshots: $SCREENSHOT_DIR (default: ./tmp-screenshots-merge).
+ * Screenshots: $SCREENSHOT_DIR (default: reports/browser/screenshots/merge-and-department-selector/ — scripts/browser-artifacts.ts).
  */
+import { browserScreenshotDir } from "./browser-artifacts";
 import { chromium, type Browser, type Page, type ConsoleMessage } from "playwright";
 import bcrypt from "bcryptjs";
 import fs from "node:fs";
@@ -24,7 +25,7 @@ import { createDepartment } from "@/lib/services/department-service";
 import { membershipFixture } from "./membership-test-fixture";
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:3001";
-const SHOTS = process.env.SCREENSHOT_DIR || path.join(process.cwd(), "tmp-screenshots-merge");
+const SHOTS = browserScreenshotDir("merge-and-department-selector");
 const RUN = Date.now();
 const T = `BVMG${RUN}`;
 const PASSWORD = "BvMerge!2345";

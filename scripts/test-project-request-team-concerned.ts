@@ -189,8 +189,12 @@ async function main() {
     const manualBody = await manual.json();
     if (manualBody.id) ids.projects.push(manualBody.id);
     check("3M-a. creator with project.create ONLY in the destination (A) creates a Project implemented by B (Co X) and C (Co Y) -> 201", manual.status === 201 && (await prisma.projectImplementationWorkspace.count({ where: { projectId: manualBody.id } })) === 2, `${manual.status} ${JSON.stringify(manualBody).slice(0, 160)}`);
-    const manualDenied = await projectsPOST(jsonReq({ title: `PTC Manual denied ${RUN_ID}`, departmentId: deptC.id, implementationWorkspaces: [{ departmentId: deptA.id }] }));
-    check("3M-b. ...but can't create one belonging to C (no project.create there) -> 403 forbidden_department", manualDenied.status === 403 && (await manualDenied.json()).code === "forbidden_department");
+    // Owner-approved rule: Belongs to may be ANY active Department for an
+    // authorized Project creator (C is in another Company, no membership).
+    const manualOther = await projectsPOST(jsonReq({ title: `PTC Manual other ${RUN_ID}`, departmentId: deptC.id, implementationWorkspaces: [{ departmentId: deptA.id }] }));
+    const manualOtherBody = await manualOther.json();
+    if (manualOtherBody.id) ids.projects.push(manualOtherBody.id);
+    check("3M-b. ...and may create one belonging to C (other Company, no project.create there) -> 201, without gaining membership in C", manualOther.status === 201 && !(await prisma.departmentMembership.findFirst({ where: { userId: creatorA.id, departmentId: deptC.id } })), `${manualOther.status}`);
     as(viewer);
     const noCreate = await projectsPOST(jsonReq({ title: `PTC Manual viewer ${RUN_ID}`, departmentId: deptA.id, implementationWorkspaces: [{ departmentId: deptB.id }] }));
     check("3M-c. a user without project.create anywhere -> 403", noCreate.status === 403);
@@ -215,7 +219,10 @@ async function main() {
     const removeC = await projectRoute.PATCH(jsonReq({ implementationWorkspaces: [{ departmentId: deptB.id }] }, "PATCH"), { params: Promise.resolve({ id: createdBody.id }) });
     check("4c. without project.edit where the Project belongs (A), changing Implemented by -> 403, unchanged", removeC.status === 403 && (await prisma.projectImplementationWorkspace.count({ where: { projectId: createdBody.id } })) === 2, String(removeC.status));
     const editTitle = await projectRoute.PATCH(jsonReq({ title: `PTC hijack ${RUN_ID}` }, "PATCH"), { params: Promise.resolve({ id: createdBody.id }) });
-    check("4d. ...nor edit the Project otherwise -> 403", editTitle.status === 403, String(editTitle.status));
+    // Project Edit through Implemented by: setupUser holds project.edit in B,
+    // one of the Project's implementing Departments — normal editing is
+    // allowed (Implemented by management above stays refused, 4c).
+    check("4d. ...but, holding project.edit in an implementing Department (B), may edit normal fields -> 200", editTitle.status === 200 && (await prisma.project.findUniqueOrThrow({ where: { id: createdBody.id }, select: { title: true } })).title === `PTC hijack ${RUN_ID}`, String(editTitle.status));
     as(pmA);
     const removeC2 = await projectRoute.PATCH(jsonReq({ implementationWorkspaces: [{ departmentId: deptB.id }] }, "PATCH"), { params: Promise.resolve({ id: createdBody.id }) });
     const readdC = await projectRoute.PATCH(jsonReq({ implementationWorkspaces: [{ departmentId: deptB.id }, { departmentId: deptC.id }] }, "PATCH"), { params: Promise.resolve({ id: createdBody.id }) });

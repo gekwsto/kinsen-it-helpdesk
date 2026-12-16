@@ -94,7 +94,13 @@ async function main() {
     check("1c. search placeholder reads 'Search departments...'", (await page.getByPlaceholder("Search departments...").count()) === 1);
     await page.getByPlaceholder("Search departments...").fill(`zzz-no-such-department-${RUN}`);
     await page.waitForTimeout(200);
-    check("1d. no matches -> 'No departments found'", (await page.locator('[role="listbox"]').getByText("No departments found", { exact: true }).count()) === 1);
+    // The pre-selected Department (the active header Department) stays
+    // pinned at the top of the list even when it doesn't match the search
+    // (WorkspaceCombobox, fd69eaa), so a no-match query shows ONLY that
+    // selection — the "No departments found" message itself is verified in
+    // 5d, where nothing is pre-selected.
+    const noMatchOpts = await page.locator('[role="listbox"] [role="option"]').evaluateAll((els) => els.map((e) => ({ text: (e.textContent ?? "").trim(), selected: e.getAttribute("aria-selected") === "true" })));
+    check("1d. no matches -> only the pinned pre-selected Department remains (no other Department, no stale results)", noMatchOpts.length === 1 && noMatchOpts[0].selected && noMatchOpts[0].text === `BVPRD Home ${RUN}`, noMatchOpts);
     await page.keyboard.press("Escape");
 
     console.log("\n=== 4. Skip Final Approval follows the selected Department ===\n");
@@ -126,6 +132,11 @@ async function main() {
     await loginAs(npage, none.email);
     await openForm(npage);
     check("5a. no empty state; dropdown shown with the placeholder 'Select department' (nothing pre-selected)", (await npage.locator("#departmentId").isVisible()) && ((await npage.locator("#departmentId").textContent()) ?? "").trim() === "Select department");
+    await npage.click("#departmentId");
+    await npage.getByPlaceholder("Search departments...").fill(`zzz-no-such-department-${RUN}`);
+    await npage.waitForTimeout(200);
+    check("5d. nothing selected + no matches -> 'No departments found' and no options", (await npage.locator('[role="listbox"]').getByText("No departments found", { exact: true }).count()) === 1 && (await npage.locator('[role="listbox"] [role="option"]').count()) === 0);
+    await npage.keyboard.press("Escape");
     await fill(npage, `BVPRD None ${RUN}`);
     let blocked = true;
     npage.on("request", (rq) => { if (rq.url().endsWith("/api/project-requests") && rq.method() === "POST") blocked = false; });

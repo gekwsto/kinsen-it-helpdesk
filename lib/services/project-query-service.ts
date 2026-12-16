@@ -31,7 +31,7 @@ import {
 import { startOfTodayUtc } from "@/lib/overdue";
 import { resolveWorkspaceScopeDepartments } from "@/lib/services/department-scope-service";
 import { getViewableActivityWhere } from "@/lib/services/project-activity-visibility-service";
-import { buildProjectReadListWhere, getEffectivePmVisibility, projectVisibilityDepartmentIds } from "@/lib/services/pm-visibility-service";
+import { buildProjectReadListWhere, getEffectivePmVisibility, hasAnyProjectVisibility, projectVisibilityDepartmentIds } from "@/lib/services/pm-visibility-service";
 import { resolveListSort, type SortKeyDef } from "@/lib/list-sort";
 import { ProjectStatus, type Prisma, type Role } from "@prisma/client";
 
@@ -258,7 +258,8 @@ export interface ProjectListFilterParams {
 }
 
 export type ProjectListQueryResult =
-  | { denied: true }
+  /** reason "no_project_access": the user has no legitimate Project read authorization at all. */
+  | { denied: true; reason?: "no_project_access" }
   | {
       denied: false;
       where: Record<string, unknown>;
@@ -284,6 +285,25 @@ export type ProjectListQueryResult =
  * probe a department the filter options don't offer. View-all roles
  * (Administrator/Director) keep their full scope.
  */
+/**
+ * Does the user hold ANY legitimate Project read authorization? Distinguishes
+ * "Access denied" (none) from an empty list (authorized, nothing accessible)
+ * and a no-results state (authorized, filters exclude everything). Every
+ * existing read path counts — never a blanket project.view check:
+ *  - a project.view Department scope (Department roles, Implemented by
+ *    Workspaces, global scope / ADMIN / DIRECTOR → all);
+ *  - a read-only Project Management visibility grant;
+ *  - a record-level relationship to at least one Project (owners, audience,
+ *    Responsible People, …) — evaluated with the user's own unfiltered READ
+ *    scope, so it reveals nothing beyond what the list would show anyway.
+ */
+export async function hasProjectReadAuthorization(userId: string, role: Role, readScope: Prisma.ProjectWhereInput): Promise<boolean> {
+  const departments = await resolveWorkspaceScopeDepartments(userId, role, "project.view");
+  if ("all" in departments || ("ids" in departments && departments.ids.length > 0)) return true;
+  if (hasAnyProjectVisibility(await getEffectivePmVisibility(userId, role))) return true;
+  return !!(await prisma.project.findFirst({ where: readScope, select: { id: true } }));
+}
+
 export async function buildProjectListQuery(
   userId: string,
   role: Role,
@@ -295,6 +315,7 @@ export async function buildProjectListQuery(
   // call this builder.
   const scope = await buildProjectReadListWhere(userId, role, effectiveDepartmentId);
   if ("denied" in scope) return { denied: true };
+  if (!effectiveDepartmentId && !(await hasProjectReadAuthorization(userId, role, scope as Prisma.ProjectWhereInput))) return { denied: true, reason: "no_project_access" };
 
   const andConditions: Record<string, unknown>[] = [scope as Record<string, unknown>];
 

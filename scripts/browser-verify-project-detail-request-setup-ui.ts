@@ -16,6 +16,7 @@
  *
  * Usage: BASE_URL=http://localhost:3000 node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/browser-verify-project-detail-request-setup-ui.ts
  */
+import { browserScreenshotDir } from "./browser-artifacts";
 import { fixtureCreateProject } from "./workspace-test-fixture";
 import { withImplementedBy } from "./workspace-test-fixture";
 import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
@@ -266,11 +267,11 @@ async function main() {
     check("4. ...with its request-origin content: the originating Project Request link", (await page.getByText("From Project Request", { exact: true }).count()) > 0 && (await page.getByRole("link", { name: `${TAG} request`, exact: true }).count()) > 0);
     check("4. ...the Expected Timeline set during Request Setup", (await page.getByText("Expected Timeline", { exact: true }).count()) > 0);
     check("4. ...and the Expense Type chosen during Request Setup", (await page.getByText("Expense Type", { exact: true }).count()) > 0);
-    await page.screenshot({ path: `/tmp/${TAG}-desktop-1440.png` });
+    await page.screenshot({ path: `${browserScreenshotDir("project-detail-request-setup-ui")}/${TAG}-desktop-1440.png` });
 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForTimeout(300);
-    await page.screenshot({ path: `/tmp/${TAG}-narrow-390.png`, fullPage: true });
+    await page.screenshot({ path: `${browserScreenshotDir("project-detail-request-setup-ui")}/${TAG}-narrow-390.png`, fullPage: true });
     check("7. At a narrow width (390px), the Project Overview card still renders", await overviewTitle.isVisible());
     const noHorizontalOverflow = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1);
     check("7. ...and there is no horizontal overflow at that narrow width", noHorizontalOverflow);

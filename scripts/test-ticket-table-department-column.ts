@@ -56,7 +56,7 @@ check("2. It appears immediately before 'Dept. changed by' in source order", dep
 check("3. The cell renders ticket.department?.name with a safe '—' fallback", tableSource.includes("ticket.department?.name ?? ") && tableSource.includes('"—"'));
 check("10. departmentChangedBy's own cell logic is byte-for-byte untouched", tableSource.includes("ticket.departmentChangedBy.name ?? ticket.departmentChangedBy.email"));
 check("...departmentChangedAt title tooltip is untouched", tableSource.includes("ticket.departmentChangedAt ? formatDateTime(ticket.departmentChangedAt) : undefined"));
-check("colSpan updated for the one new column (showRequester true/false)", tableSource.includes("colSpan={showRequester ? 13 : 12}"));
+check("colSpan updated for the one new column (showRequester true/false)", tableSource.includes("colSpan={(showRequester ? 13 : 12) + (selectable ? 1 : 0)}"));
 check("17. No new data-fetching call was introduced in the shared table component", !tableSource.includes("fetch("));
 check("...Department is never derived from a workspace/active-workspace label anywhere in this file", !/activeWorkspace|workspace\.(name|label)/i.test(tableSource));
 

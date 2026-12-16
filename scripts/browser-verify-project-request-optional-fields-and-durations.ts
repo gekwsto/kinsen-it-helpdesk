@@ -23,6 +23,7 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-project-request-optional-fields-and-durations.ts
  */
+import { browserScreenshotDir } from "./browser-artifacts";
 import { fixtureCreateProject } from "./workspace-test-fixture";
 import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
@@ -38,7 +39,7 @@ const asIso = (v: string) => (/^\d{2}\/\d{2}\/\d{4}$/.test(v) ? v.split("/").rev
 const BASE_URL = process.env.BASE_URL || "http://localhost:3000";
 const RUN_ID = Date.now();
 const PASSWORD = "BvDurations123!";
-const SHOT_DIR = process.env.SHOT_DIR || "reports/browser-verify-durations";
+const SHOT_DIR = browserScreenshotDir("project-request-optional-fields-and-durations", process.env.SHOT_DIR);
 
 let passed = 0;
 let failed = 0;

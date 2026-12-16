@@ -66,6 +66,8 @@
  * Usage: npx tsx scripts/test-pending-ticket-email-ingestion.ts
  * Requires a reachable DATABASE_URL — reports clearly and exits if unreachable.
  */
+// Fixture statuses exclude system-reserved ones (e.g. Merged) — canonical predicate.
+import { ORDINARY_STATUS_WHERE } from "@/lib/services/ticket-merge-status";
 import fs from "fs/promises";
 import path from "path";
 import { prisma } from "@/lib/prisma";
@@ -654,7 +656,7 @@ Please help, my account was locked.
           source: "WEB",
           requesterId: acceptingUser.id,
           departmentId: dept.id,
-          statusId: (await prisma.ticketStatus.findFirstOrThrow({ where: { departmentId: dept.id } })).id,
+          statusId: (await prisma.ticketStatus.findFirstOrThrow({ where: { departmentId: dept.id, ...ORDINARY_STATUS_WHERE } })).id,
         },
       });
       ticketIds.push(ticket.id);
@@ -747,7 +749,7 @@ Please help, my account was locked.
           source: "WEB",
           requesterId: acceptingUser.id,
           departmentId: dept.id,
-          statusId: (await prisma.ticketStatus.findFirstOrThrow({ where: { departmentId: dept.id } })).id,
+          statusId: (await prisma.ticketStatus.findFirstOrThrow({ where: { departmentId: dept.id, ...ORDINARY_STATUS_WHERE } })).id,
         },
       });
       legacyMigrationTicketId = ticket.id;

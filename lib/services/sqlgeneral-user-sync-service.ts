@@ -1363,7 +1363,11 @@ export async function approveSqlGeneralCompanyMapping(
   }
 
   if (!confirmMultipleMapping) {
-    const otherMappingCount = await prisma.sqlGeneralCompanyMapping.count({ where: { companyId: targetCompanyId } });
+    // OTHER SQLGeneral sources only: a concurrent approval of this SAME pair
+    // committed after the `existing` read above is not a many-to-one mapping
+    // (its create then hits the unique key and the route re-evaluates it as
+    // an idempotent re-approval).
+    const otherMappingCount = await prisma.sqlGeneralCompanyMapping.count({ where: { companyId: targetCompanyId, NOT: { sqlGeneralCompanyId } } });
     if (otherMappingCount > 0) {
       return { ok: false, reason: `Company "${targetCompanyId}" already has ${otherMappingCount} other approved SQLGeneral mapping(s) — this would create a many-to-one mapping. Pass confirmMultipleMapping: true to proceed; this is allowed, but never created without explicit confirmation.` };
     }
@@ -1601,7 +1605,11 @@ export async function approveSqlGeneralDepartmentMapping(
   }
 
   if (!confirmMultipleMapping) {
-    const otherMappingCount = await prisma.sqlGeneralDepartmentMapping.count({ where: { departmentId: targetDepartmentId } });
+    // OTHER SQLGeneral sources only: a concurrent approval of this SAME pair
+    // committed after the `existing` read above is not a many-to-one mapping
+    // (its create then hits the unique key and the route re-evaluates it as
+    // an idempotent re-approval).
+    const otherMappingCount = await prisma.sqlGeneralDepartmentMapping.count({ where: { departmentId: targetDepartmentId, NOT: { sqlGeneralDepartmentId } } });
     if (otherMappingCount > 0) {
       return { ok: false, reason: `Department "${targetDepartmentId}" already has ${otherMappingCount} other approved SQLGeneral mapping(s) — this would create a many-to-one mapping. Pass confirmMultipleMapping: true to proceed; this is allowed, but never created without explicit confirmation.` };
     }

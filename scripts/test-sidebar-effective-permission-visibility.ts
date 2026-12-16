@@ -271,9 +271,12 @@ async function main() {
     const activitiesGanttPageSrc = fs.readFileSync("app/(main)/activities/gantt/page.tsx", "utf-8");
     const goalsPageSrc = fs.readFileSync("app/(main)/goals/page.tsx", "utf-8");
     const apiTicketsSrc = fs.readFileSync("app/api/tickets/route.ts", "utf-8");
-    check("15.20 Sidebar consumes navFlags.canViewTickets/Projects/Activities/Goals (not canManageProjects) for the top-level nav items", sidebarSrc.includes("navFlags.canViewTickets") && sidebarSrc.includes("navFlags.canViewProjects") && sidebarSrc.includes("navFlags.canViewActivities") && sidebarSrc.includes("navFlags.canViewGoals"));
+    // All Projects / My Projects use canViewProjectLists (= canViewProjects OR
+    // personal record-level access, owner-approved 2026-12-15) — still a
+    // getNavVisibilityFlags view flag, never canManageProjects.
+    check("15.20 Sidebar consumes navFlags.canViewTickets/ProjectLists/Activities/Goals (not canManageProjects) for the top-level nav items", sidebarSrc.includes("navFlags.canViewTickets") && sidebarSrc.includes('{ label: "All Projects", href: "/projects", visible: navFlags.canViewProjectLists }') && sidebarSrc.includes('{ label: "My Projects", href: "/my-projects", visible: navFlags.canViewProjectLists }') && sidebarSrc.includes("navFlags.canViewActivities") && sidebarSrc.includes("navFlags.canViewGoals"));
     check("15.20 app/(main)/tickets/page.tsx canView is sourced from getNavVisibilityFlags(...).canViewTickets", ticketsPageSrc.includes("navFlags.canViewTickets"));
-    check("15.20 app/(main)/projects/page.tsx canView is sourced from getNavVisibilityFlags(...).canViewProjects", projectsPageSrc.includes(".canViewProjects"));
+    check("15.20 app/(main)/projects/page.tsx canView is sourced from getNavVisibilityFlags(...).canViewProjectLists", projectsPageSrc.includes("const canView = projectsNavFlags.canViewProjectLists;"));
     // "canManageProjects(role)" still appears in an explanatory comment on
     // both pages (documenting what the old, now-removed gate used to do) —
     // checked here for an actual invocation only (a real call is followed
