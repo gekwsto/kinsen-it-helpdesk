@@ -281,7 +281,10 @@ async function main() {
     check("Activity inherits the Project's Department Belongs to", act.departmentId === B.id);
     check("Activity Workspaces are exactly the selection (no auto-copy of Project Workspaces)", act.implementationWorkspaces.length === 1 && act.implementationWorkspaces[0].departmentId === X.id);
     const mismatch = await activitiesPOST(req({ ...T, title: `MWS A mismatch ${RUN_ID}`, projectId, departmentId: Y.id, implementationWorkspaces: ws(X.id) }));
-    check("Project Activity with a different business Department -> 400", mismatch.status === 400);
+    // Owner-approved (Department management round): an explicit, active, different Belongs to is kept (Project unchanged).
+    const mismatchBody = await mismatch.json().catch(() => ({}));
+    if (mismatchBody?.id) activityIds.push(mismatchBody.id);
+    check("Project Activity with a different (active) business Department -> 201, kept as selected", mismatch.status === 201 && mismatchBody.departmentId === Y.id && mismatchBody.projectId === projectId);
 
     // Activity Workspaces are independent: removing X from the Project is
     // allowed even though an Activity is implemented by X, and that Activity
@@ -384,7 +387,8 @@ async function main() {
     const aScope = await buildActivityListWhere(pmBX.id, Role.USER, X.id);
     if (!("denied" in aScope)) {
       const rows = await prisma.projectActivity.findMany({ where: { AND: [aScope as any, { projectId }] }, select: { id: true } });
-      check("Explicit Workspace X activity list = Activities implemented by X", rows.length === 2);
+      const implementedByX = await prisma.projectActivity.count({ where: { projectId, implementationWorkspaces: { some: { departmentId: X.id } } } });
+      check("Explicit Workspace X activity list = Activities implemented by X", rows.length === implementedByX && implementedByX >= 2, `${rows.length} vs ${implementedByX}`);
     } else check("X activity scope resolved", false);
     const bScope = await buildActivityListWhere(pmB.id, Role.USER, B.id);
     if (!("denied" in bScope)) {

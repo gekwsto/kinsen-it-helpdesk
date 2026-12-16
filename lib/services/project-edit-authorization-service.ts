@@ -12,13 +12,15 @@
  *     by" Departments (perm@W), AND the user already has record access to
  *     the Project (hasProjectReadAccess — the existing read rule, unchanged).
  *
- * Protected operations stay on the owning Department only
- * (canManageProjectDepartments = project.edit@B): changing "Department
+ * Protected operations stay on the owning Department
+ * (canManageProjectDepartments = project.edit@B) — or, additionally, any
+ * normal editor who also holds project.department.manage at the Project's
+ * persisted Departments (canManageProjectDepartmentsViaPermission): changing "Department
  * Belongs to" (plus the existing destination rule, see
  * canChangeProjectBusinessDepartment), its business Sub-department, adding /
  * removing / re-sub-departmenting "Implemented by" Departments. Deleting stays
- * project.delete@B (canDeleteProject). Implementing-Department authority never
- * reaches them.
+ * project.delete@B (canDeleteProject). Implementing-Department project.edit
+ * alone never reaches them.
  *
  * Department ids are always read from the database by the caller (the
  * persisted Project / its implementation Workspace rows) — never from an
@@ -34,7 +36,7 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { hasProjectReadAccess } from "@/lib/services/pm-visibility-service";
-import { permAt, projectPermAt, type Actor } from "@/lib/services/workspace-authorization-service";
+import { permAt, projectPermAt, holdsDepartmentManagePermission, PROJECT_DEPARTMENT_MANAGE, type Actor } from "@/lib/services/workspace-authorization-service";
 import { getAccessibleDepartmentSummaries, hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
 import type { ProjectCollaborationDepartments } from "@/lib/project-collaboration-shared";
 
@@ -65,13 +67,35 @@ export async function canEditProject(a: Actor, p: ProjectEditRef, db?: Db): Prom
   return hasProjectReadAccess(a.userId, a.role, a.customRoleId ?? null, { id: p.id, departmentId: p.departmentId, projectRequestId: p.projectRequestId });
 }
 
-/** Loads the persisted associations and answers both questions at once (pages / GET). */
-export async function getProjectEditCapabilities(a: Actor, projectId: string): Promise<{ canEdit: boolean; canManageDepartments: boolean }> {
+/**
+ * The project.department.manage path (owner-approved, ADDITIONAL to
+ * canManageProjectDepartments): canEditProject (unchanged) AND
+ * project.department.manage held globally or Department-scoped in the
+ * Project's PERSISTED "Belongs to" or one of its persisted "Implemented by"
+ * Departments. On this path changing "Department Belongs to" needs nothing
+ * in the destination (no membership, no project.create, any Company, no
+ * project.scope.all) — the legacy path keeps its destination rule
+ * (canChangeProjectBusinessDepartment). Grants no read/edit by itself.
+ */
+export async function canManageProjectDepartmentsViaPermission(a: Actor, p: ProjectEditRef, db?: Db): Promise<boolean> {
+  if (!(await holdsDepartmentManagePermission(a, [p.departmentId, ...p.workspaceIds], PROJECT_DEPARTMENT_MANAGE, db))) return false;
+  return canEditProject(a, p, db);
+}
+
+/**
+ * Loads the persisted associations and answers the questions at once (pages /
+ * GET). canManageDepartments = either path (owning-Department project.edit,
+ * or canEdit + project.department.manage); canManageDepartmentsViaPermission
+ * tells the edit page that destination rights are not required.
+ */
+export async function getProjectEditCapabilities(a: Actor, projectId: string): Promise<{ canEdit: boolean; canManageDepartments: boolean; canManageDepartmentsViaPermission: boolean }> {
   const project = await prisma.project.findUnique({ where: { id: projectId }, select: { id: true, departmentId: true, projectRequestId: true, implementationWorkspaces: { select: { departmentId: true } } } });
-  if (!project) return { canEdit: false, canManageDepartments: false };
-  const canManageDepartments = await canManageProjectDepartments(a, project);
-  const canEdit = canManageDepartments || (await canEditProject(a, { id: project.id, departmentId: project.departmentId, projectRequestId: project.projectRequestId, workspaceIds: project.implementationWorkspaces.map((w) => w.departmentId) }));
-  return { canEdit, canManageDepartments };
+  if (!project) return { canEdit: false, canManageDepartments: false, canManageDepartmentsViaPermission: false };
+  const ref: ProjectEditRef = { id: project.id, departmentId: project.departmentId, projectRequestId: project.projectRequestId, workspaceIds: project.implementationWorkspaces.map((w) => w.departmentId) };
+  const legacyManage = await canManageProjectDepartments(a, project);
+  const canEdit = legacyManage || (await canEditProject(a, ref));
+  const viaPermission = canEdit && (await holdsDepartmentManagePermission(a, [ref.departmentId, ...ref.workspaceIds], PROJECT_DEPARTMENT_MANAGE));
+  return { canEdit, canManageDepartments: legacyManage || viaPermission, canManageDepartmentsViaPermission: viaPermission };
 }
 
 /**

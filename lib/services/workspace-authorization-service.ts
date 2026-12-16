@@ -48,6 +48,7 @@
 import type { Prisma, Role } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { hasEffectiveEntityPermission, hasEffectiveModulePermission, hasEffectiveProjectPermission } from "@/lib/services/department-scope-service";
+import { hasPermission } from "@/lib/permissions";
 import { activityLevelParticipantWhere } from "@/lib/services/participation-service";
 import { userHasAssignablePermissionForEntity } from "@/lib/services/assignment-eligibility-service";
 import { canTransferProjectToDepartment } from "@/lib/services/project-workspace-transfer-service";
@@ -172,6 +173,37 @@ export const canCreateActivityInDepartment = (a: Actor, departmentId: string | n
 export const canAddActivityWorkspace = (a: Actor, x: ActivityRef, _departmentId: string) => permAt(a, x.departmentId, "activity.edit");
 export const canRemoveActivityWorkspace = (a: Actor, x: ActivityRef, _departmentId: string) => permAt(a, x.departmentId, "activity.edit");
 export const canEditActivityWorkspaceSubDepartment = (a: Actor, x: ActivityRef, _departmentId: string) => permAt(a, x.departmentId, "activity.edit");
+
+// ─── Department management permissions (owner-approved) ─────────────────────
+//
+// project.department.manage / activity.department.manage: an ADDITIONAL path
+// to the protected Department-structure operations ("Department Belongs to"
+// and "Implemented by"), on top of the existing owning-Department rules
+// (which stay unchanged, destination checks included). The key counts when
+// granted on the user's GLOBAL role, or through a Department membership in
+// one of the record's OWN persisted Departments (Belongs to or any
+// Implemented by — read from the database by the caller, never from a
+// payload). Not a scope-covered key (lib/global-scope-permissions.ts), so no
+// scope.all is involved. It never authorizes anything by itself: every
+// caller combines it with the existing edit rule (canEditProject /
+// canEditActivity). On this path the destination Department needs nothing
+// (no membership, no create/edit there, any Company); it only has to be an
+// existing, ACTIVE Department (workspace-assignment-service validates).
+export const PROJECT_DEPARTMENT_MANAGE = "project.department.manage";
+export const ACTIVITY_DEPARTMENT_MANAGE = "activity.department.manage";
+
+/** Holds `key` globally, or Department-scoped in one of `departmentIds` (nulls ignored — a missing assignment never matches a membership). */
+export async function holdsDepartmentManagePermission(a: Actor, departmentIds: (string | null)[], key: string, db?: Db): Promise<boolean> {
+  if (await hasPermission(a.role, key, a.customRoleId ?? null, db)) return true;
+  for (const d of new Set(departmentIds.filter((x): x is string => !!x))) if (await permAt(a, d, key, db)) return true;
+  return false;
+}
+
+/** The Activity path: canEditActivity (unchanged) AND activity.department.manage at the Activity's OWN persisted Departments (never its Project's). */
+export async function canManageActivityDepartmentsViaPermission(a: Actor, x: ActivityRef, db?: Db): Promise<boolean> {
+  if (!(await holdsDepartmentManagePermission(a, [x.departmentId, ...x.workspaceIds], ACTIVITY_DEPARTMENT_MANAGE, db))) return false;
+  return canEditActivity(a, x);
+}
 
 /** Assigning `targetUserId`: the caller must hold activity.edit in an Activity Workspace where the target is activity.assignable. */
 export async function canAssignActivityUser(a: Actor, workspaceIds: string[], targetUserId: string): Promise<boolean> {

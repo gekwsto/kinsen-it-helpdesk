@@ -59,6 +59,10 @@ interface TaskSubTypeOption { id: string; name: string; cost: number | null }
  * exactly the "response mapping silently drops a field" failure class.
  */
 interface ActivityDetailResponse {
+  /** GET's Department management UI hints (PATCH re-checks). */
+  viewerCanChangeActivityBelongsTo?: boolean;
+  viewerCanChangeActivityImplementedBy?: boolean;
+  viewerCanManageActivityDepartmentsViaPermission?: boolean;
   error?: string;
   /** "Implemented by" (GET /api/activities/[id]). */
   implementationWorkspaces?: { departmentId: string; department: { id: string; name: string; isActive: boolean; company?: { name: string } | null }; subDepartment?: { id: string; name: string } | null }[];
@@ -114,7 +118,7 @@ interface ActivityDetailResponse {
 interface Props {
   id: string;
   /** "Department Belongs to" options — every active Department (server-resolved, same source as the Project forms). */
-  belongsToDepartments?: { id: string; name: string }[];
+  belongsToDepartments?: { id: string; name: string; companyName?: string | null }[];
 }
 
 export function ActivityEditClient({ id, belongsToDepartments = [] }: Props) {
@@ -145,9 +149,16 @@ export function ActivityEditClient({ id, belongsToDepartments = [] }: Props) {
   const [persistedWorkspaces, setPersistedWorkspaces] = useState<PersistedWorkspace[]>([]);
   const [implementedBy, setImplementedBy] = useState<string[]>([]);
   const [standaloneWorkspaceOptions, setStandaloneWorkspaceOptions] = useState<{ id: string; name: string; companyName?: string | null }[]>([]);
-  // "Department Belongs to" — editable only for a standalone Activity (a
-  // Project Activity inherits its Project's; PATCH enforces both rules).
+  // "Department Belongs to" — editable for a standalone Activity's editor
+  // (legacy rule), or for ANY Activity (standalone or Project) when the
+  // viewer holds activity.department.manage on it (GET's flags; PATCH
+  // enforces both). "Implemented by": activity.edit in the owning
+  // Department, or the same permission path.
   const [belongsToId, setBelongsToId] = useState("");
+  const [persistedProjectId, setPersistedProjectId] = useState("");
+  const [canChangeBelongsTo, setCanChangeBelongsTo] = useState(false);
+  const [canChangeImplementedBy, setCanChangeImplementedBy] = useState(false);
+  const [departmentsViaPermission, setDepartmentsViaPermission] = useState(false);
   const [persistedDepartment, setPersistedDepartment] = useState<{ id: string; name: string } | null>(null);
   // The current status' own label/color — kept selectable when the
   // department's enabled statuses are reloaded after a Belongs-to change.
@@ -237,6 +248,10 @@ export function ActivityEditClient({ id, belongsToDepartments = [] }: Props) {
           setSubDepartmentId(activity.subDepartmentId ?? "");
           setActivityDepartmentId(activity.departmentId ?? null);
           setBelongsToId(activity.departmentId ?? "");
+          setPersistedProjectId(activity.projectId ?? "");
+          setCanChangeBelongsTo(activity.viewerCanChangeActivityBelongsTo === true);
+          setCanChangeImplementedBy(activity.viewerCanChangeActivityImplementedBy === true);
+          setDepartmentsViaPermission(activity.viewerCanManageActivityDepartmentsViaPermission === true);
           setPersistedDepartment(activity.department ?? null);
           if (activity.status) setCurrentStatusDisplay({ status: activity.status, label: activity.statusLabel ?? activity.status, color: activity.statusColor ?? "#94a3b8" });
           const ws: PersistedWorkspace[] = (activity.implementationWorkspaces ?? []).map((w: any) => ({ departmentId: w.departmentId, subDepartmentId: w.subDepartment?.id ?? null, name: w.department.name, companyName: w.department.company?.name ?? null, inactive: !w.department.isActive }));
@@ -393,10 +408,32 @@ export function ActivityEditClient({ id, belongsToDepartments = [] }: Props) {
   // Every active Department (same as the Project forms) plus the current one
   // (kept displayable even if since deactivated).
   const belongsToOptions = [
-    ...(persistedDepartment && !belongsToDepartments.some((o) => o.id === persistedDepartment.id) ? [{ id: persistedDepartment.id, name: persistedDepartment.name }] : []),
+    ...(persistedDepartment && !belongsToDepartments.some((o) => o.id === persistedDepartment.id) ? [{ id: persistedDepartment.id, name: persistedDepartment.name, companyName: null }] : []),
     ...belongsToDepartments,
   ];
-  const belongsToChanged = !projectId && !!belongsToId && belongsToId !== (activityDepartmentId ?? "");
+  // The Belongs-to picker is offered for a standalone Activity, and — on the
+  // activity.department.manage path — for a Project Activity too, including
+  // while its Project is being changed in the same save (owner-approved):
+  // a newly selected Project's Department is the DEFAULT until the user picks
+  // one; an explicit pick is kept and sent, so the server keeps it instead of
+  // inheriting the destination Project's. Without the permission a Project
+  // move keeps the legacy inherit-the-Project rule (fixed display).
+  const [belongsToTouched, setBelongsToTouched] = useState(false);
+  const projectChangedInForm = projectId !== persistedProjectId;
+  const belongsToPickerShown = !projectId || departmentsViaPermission;
+  useEffect(() => {
+    if (!departmentsViaPermission || belongsToTouched) return;
+    if (!projectChangedInForm) {
+      if (belongsToId !== (activityDepartmentId ?? "")) setBelongsToId(activityDepartmentId ?? "");
+      return;
+    }
+    const d = selectedProject?.departmentId;
+    if (projectId && d && d !== belongsToId) setBelongsToId(d);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [departmentsViaPermission, belongsToTouched, projectChangedInForm, projectId, selectedProject?.departmentId]);
+  const belongsToChanged =
+    belongsToPickerShown && canChangeBelongsTo && !!belongsToId &&
+    (belongsToId !== (activityDepartmentId ?? "") || (departmentsViaPermission && projectChangedInForm && !!projectId));
   // Department-dependent data reloaded after a Belongs-to change (the
   // initial load above already fetched the persisted department's).
   useEffect(() => {
@@ -561,6 +598,14 @@ export function ActivityEditClient({ id, belongsToDepartments = [] }: Props) {
         const err = await res.json();
         throw new Error(err.error ?? "Failed to update activity");
       }
+      // Access is recalculated from the saved Departments: a Department change
+      // can remove the editor's only access path — say so and go to the list.
+      const stillVisible = await fetch(`/api/activities/${id}`, { cache: "no-store" }).then((r) => r.ok).catch(() => true);
+      if (!stillVisible) {
+        toast.success("Activity updated. You no longer have access to this activity after the department change.");
+        router.push("/activities");
+        return;
+      }
       toast.success("Activity updated");
       router.push(`/activities/${id}`);
     } catch (error: any) {
@@ -662,13 +707,19 @@ export function ActivityEditClient({ id, belongsToDepartments = [] }: Props) {
                 visually empty trailing cell. */}
             {/* Same layout/order as the Project forms: "Department Belongs
                 to" (one) then "Implemented by" (one or more) — independent. */}
-            {projectId ? (
+            {!belongsToPickerShown ? (
               <div className="space-y-2" data-testid="activity-belongs-to-field">
                 <Label>Department Belongs to</Label>
                 <div className="flex h-9 items-center rounded-md border bg-muted/40 px-3 text-sm" data-testid="activity-belongs-to-fixed">
-                  {selectedProject?.department?.name ?? (selectedProject?.departmentId === activityDepartmentId ? persistedDepartment?.name : null) ?? "The project's department"}
+                  {projectId === persistedProjectId
+                    ? persistedDepartment?.name ?? "The project's department"
+                    : selectedProject?.department?.name ?? (selectedProject?.departmentId === activityDepartmentId ? persistedDepartment?.name : null) ?? "The project's department"}
                 </div>
-                <p className="text-xs text-muted-foreground">The department to which this activity belongs — inherited from the selected project.</p>
+                <p className="text-xs text-muted-foreground">
+                  {projectId === persistedProjectId
+                    ? "The department to which this activity belongs. Changing it for a project activity requires the permission to manage activity departments."
+                    : "The department to which this activity belongs — inherited from the selected project."}
+                </p>
               </div>
             ) : (
               <div className="space-y-2" data-testid="activity-belongs-to-field">
@@ -678,14 +729,23 @@ export function ActivityEditClient({ id, belongsToDepartments = [] }: Props) {
                 <WorkspaceCombobox
                   id="activity-belongs-to"
                   workspaces={belongsToOptions}
+                  alwaysShowCompany
                   value={belongsToId}
-                  onChange={setBelongsToId}
+                  onChange={(v) => {
+                    setBelongsToId(v);
+                    setBelongsToTouched(true);
+                  }}
+                  disabled={saving || !canChangeBelongsTo}
                   placeholder="Select a department"
                   searchPlaceholder="Search departments…"
                   emptyText="No departments available."
                   noMatchText="No departments match your search."
                 />
-                <p className="text-xs text-muted-foreground">The department to which this activity belongs.</p>
+                <p className="text-xs text-muted-foreground">
+                  {canChangeBelongsTo
+                    ? "The department to which this activity belongs. Any active department of any company can be selected."
+                    : "The department to which this activity belongs. Changing it requires the permission to manage activity departments."}
+                </p>
               </div>
             )}
 
@@ -699,12 +759,17 @@ export function ActivityEditClient({ id, belongsToDepartments = [] }: Props) {
                 alwaysShowCompany
                 value={implementedBy}
                 onChange={setImplementedBy}
+                disabled={saving || !canChangeImplementedBy}
                 placeholder="Select departments"
                 invalid={implementedBy.length === 0}
                 aria-describedby="activity-implemented-by-help"
               />
               <p id="activity-implemented-by-help" className={implementedBy.length === 0 ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
-                {implementedBy.length === 0 ? "Select at least one implementing department." : "Select the department(s) responsible for implementing this activity."}
+                {implementedBy.length === 0
+                  ? "Select at least one implementing department."
+                  : canChangeImplementedBy
+                    ? "Select the department(s) responsible for implementing this activity. Any active department of any company can be selected."
+                    : "The department(s) responsible for implementing this activity. Changing them requires activity edit rights in the department this activity belongs to, or the permission to manage activity departments."}
               </p>
             </div>
 

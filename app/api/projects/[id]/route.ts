@@ -8,7 +8,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/permissions";
 import { hasEffectiveProjectPermission } from "@/lib/services/department-scope-service";
-import { canEditProject, canManageProjectDepartments, getProjectEditCapabilities } from "@/lib/services/project-edit-authorization-service";
+import { canEditProject, canManageProjectDepartments, canManageProjectDepartmentsViaPermission, getProjectEditCapabilities } from "@/lib/services/project-edit-authorization-service";
 import { canDeleteProject, canChangeProjectBusinessDepartment, canAddProjectWorkspace, canRemoveProjectWorkspace, canEditProjectWorkspaceSubDepartment, getProjectWorkspaceIds } from "@/lib/services/workspace-authorization-service";
 import { changeProjectBusinessDepartment, diffProjectWorkspaces, setProjectWorkspaces, auditActorFor, WorkspaceRuleError, previewProjectBusinessDepartmentChange, lockProject } from "@/lib/services/workspace-assignment-service";
 
@@ -202,7 +202,7 @@ export async function GET(
     // see canAddProjectWorkspace), re-checked on PATCH.
     const implementationOptions = canEditProject ? await listActiveDepartmentPickerOptions() : [];
 
-    return NextResponse.json({ ...(await withViewerActivityData(session.user.id, session.user.role, project)), isFacilitiesServicesWorkspace, facilitiesScorePercent, workspaceTransfer, implementationOptions, facilitiesServicesDepartmentId, viewerCanEditProject: editCapabilities.canEdit, viewerCanManageProjectDepartments: editCapabilities.canManageDepartments });
+    return NextResponse.json({ ...(await withViewerActivityData(session.user.id, session.user.role, project)), isFacilitiesServicesWorkspace, facilitiesScorePercent, workspaceTransfer, implementationOptions, facilitiesServicesDepartmentId, viewerCanEditProject: editCapabilities.canEdit, viewerCanManageProjectDepartments: editCapabilities.canManageDepartments, viewerCanManageProjectDepartmentsViaPermission: editCapabilities.canManageDepartmentsViaPermission });
   } catch {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
@@ -286,7 +286,14 @@ export async function PATCH(
     // Re-sending the CURRENT value (the edit form always does) is not a change.
     // (Changing Department Belongs to / Implemented by is guarded below.)
     const businessSubDepartmentChange = !businessDepartmentChange && data.subDepartmentId !== undefined && (data.subDepartmentId ?? null) !== (existing.subDepartmentId ?? null);
-    if (businessSubDepartmentChange && !(await canManageProjectDepartments(actorRef, projectRef))) {
+    // project.department.manage path (canManageProjectDepartmentsViaPermission):
+    // canEditProject + the key at the PERSISTED Departments. Additional to the
+    // owning-Department rule; on this path the destination needs nothing.
+    // Evaluated lazily, once, only for a request that changes a protected value.
+    let viaPermissionMemo: boolean | null = null;
+    const viaPermission = async () => (viaPermissionMemo ??= await canManageProjectDepartmentsViaPermission(actorRef, editRef));
+    const canManageDepartmentsAny = async () => (await canManageProjectDepartments(actorRef, projectRef)) || (await viaPermission());
+    if (businessSubDepartmentChange && !(await canManageDepartmentsAny())) {
       return NextResponse.json({ error: "Changing the sub-department of the department this project belongs to requires project edit rights in that department.", code: "forbidden_protected_field" }, { status: 403 });
     }
     // Protected: "Implemented by". An unchanged selection (same Departments and
@@ -296,7 +303,7 @@ export async function PATCH(
     if (data.implementationWorkspaces) {
       const { diff } = await diffProjectWorkspaces(prisma, id, data.implementationWorkspaces);
       const implementationChange = diff.added.length > 0 || diff.removed.length > 0 || diff.subDepartmentChanged.length > 0;
-      if (implementationChange && !(await canManageProjectDepartments(actorRef, projectRef))) {
+      if (implementationChange && !(await canManageDepartmentsAny())) {
         return NextResponse.json({ error: "Changing the implementing departments requires project edit rights in the department the project belongs to.", code: "forbidden_protected_field" }, { status: 403 });
       }
     }
@@ -346,7 +353,7 @@ export async function PATCH(
     // project.create — see canTransferProjectToDepartment in
     // lib/services/project-workspace-transfer-service.ts.
     if (businessDepartmentChange) {
-      if (!(await canChangeProjectBusinessDepartment(actorRef, projectRef, data.departmentId!))) {
+      if (!(await viaPermission()) && !(await canChangeProjectBusinessDepartment(actorRef, projectRef, data.departmentId!))) {
         return NextResponse.json({ error: "Changing the department this project belongs to requires project edit rights in its current department and project creation rights in the new one.", code: "forbidden_destination" }, { status: 403 });
       }
     }
@@ -697,15 +704,20 @@ export async function PATCH(
       // a pre-transaction read; a concurrent change or a permission revoked in
       // between must not slip through). Same centralized rules.
       const current = await tx.project.findUniqueOrThrow({ where: { id }, select: { departmentId: true } });
+      let lockedViaPermission = false;
       {
         const lockedRef = { id, departmentId: current.departmentId, workspaceIds: (await tx.projectImplementationWorkspace.findMany({ where: { projectId: id }, select: { departmentId: true } })).map((w) => w.departmentId) };
         if ((sharedFieldKeys.length > 0 || (!data.implementationWorkspaces && !businessDepartmentChange)) && !(await canEditProject(actorRef, { ...lockedRef, projectRequestId: existing.projectRequestId }, tx))) {
           throw new WorkspaceAuthorizationError("Editing this project requires project edit rights in the department it belongs to or in one of its implementing departments.");
         }
-        if (businessSubDepartmentChange && !(await canManageProjectDepartments(actorRef, lockedRef))) {
+        // project.department.manage path, re-evaluated against the CURRENT
+        // (locked, pre-change) associations — reused for "Implemented by" below.
+        lockedViaPermission = (businessSubDepartmentChange || businessDepartmentChange || !!requestedWorkspaces)
+          && (await canManageProjectDepartmentsViaPermission(actorRef, { ...lockedRef, projectRequestId: existing.projectRequestId }, tx));
+        if (businessSubDepartmentChange && !lockedViaPermission && !(await canManageProjectDepartments(actorRef, lockedRef))) {
           throw new WorkspaceAuthorizationError("Changing the sub-department of the department this project belongs to requires project edit rights in that department.");
         }
-        if (businessDepartmentChange && !(await canChangeProjectBusinessDepartment(actorRef, lockedRef, data.departmentId!))) {
+        if (businessDepartmentChange && !lockedViaPermission && !(await canChangeProjectBusinessDepartment(actorRef, lockedRef, data.departmentId!))) {
           throw new WorkspaceAuthorizationError("Changing the department this project belongs to requires project edit rights in its current department and project creation rights in the new one.");
         }
       }
@@ -774,9 +786,9 @@ export async function PATCH(
         const { diff } = await diffProjectWorkspaces(tx, id, requestedWorkspaces);
         const lockedIds = (await tx.projectImplementationWorkspace.findMany({ where: { projectId: id }, select: { departmentId: true } })).map((w) => w.departmentId);
         const lockedRef = { id, departmentId: current.departmentId, workspaceIds: lockedIds };
-        for (const a of diff.added) if (!(await canAddProjectWorkspace(actorRef, lockedRef, a.departmentId))) throw new WorkspaceAuthorizationError("Changing the implementing departments requires project edit rights in the department the project belongs to.");
-        for (const r of diff.removed) if (!(await canRemoveProjectWorkspace(actorRef, lockedRef, r))) throw new WorkspaceAuthorizationError("Changing the implementing departments requires project edit rights in the department the project belongs to.");
-        for (const c of diff.subDepartmentChanged) if (!(await canEditProjectWorkspaceSubDepartment(actorRef, lockedRef, c.departmentId))) throw new WorkspaceAuthorizationError("Changing an implementation sub-department requires project edit rights in the department the project belongs to.");
+        if (!lockedViaPermission) for (const a of diff.added) if (!(await canAddProjectWorkspace(actorRef, lockedRef, a.departmentId))) throw new WorkspaceAuthorizationError("Changing the implementing departments requires project edit rights in the department the project belongs to.");
+        if (!lockedViaPermission) for (const r of diff.removed) if (!(await canRemoveProjectWorkspace(actorRef, lockedRef, r))) throw new WorkspaceAuthorizationError("Changing the implementing departments requires project edit rights in the department the project belongs to.");
+        if (!lockedViaPermission) for (const c of diff.subDepartmentChanged) if (!(await canEditProjectWorkspaceSubDepartment(actorRef, lockedRef, c.departmentId))) throw new WorkspaceAuthorizationError("Changing an implementation sub-department requires project edit rights in the department the project belongs to.");
         await setProjectWorkspaces(tx, { id, title: updated.title }, requestedWorkspaces, actor);
       }
       // Reopen (terminal → non-terminal, configured flags): non-terminal

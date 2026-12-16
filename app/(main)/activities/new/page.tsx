@@ -6,7 +6,6 @@ import { prisma } from "@/lib/prisma";
 import { getModuleWorkspace } from "@/lib/services/workspace-service";
 import { buildProjectListWhere, canActOnEntity, getCreatableDepartmentOptions, getNavVisibilityFlags, hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
 import { ActivityNewForm } from "@/components/activities/activity-new-form";
-import { listProjectRequestDestinationDepartments } from "@/lib/services/project-request-service";
 
 export default async function NewActivityPage({
   searchParams,
@@ -61,11 +60,10 @@ export default async function NewActivityPage({
 
   const creatableDepartments = await getCreatableDepartmentOptions(session.user.id, session.user.role, "activity.create");
   // "Department Belongs to" options — every ACTIVE Department across all
-  // Companies, the SAME source as the Project forms
-  // (listProjectRequestDestinationDepartments: same-named departments carry
-  // "Name · Company"). Listing grants nothing: POST /api/activities still
-  // authorizes the chosen department (resolveDepartmentForCreate).
-  const belongsToOptions: { id: string; name: string }[] = await listProjectRequestDestinationDepartments();
+  // Companies ("Department · Company"). Any of them may be chosen by a user
+  // who can create Activities at all (owner-approved; POST /api/activities
+  // enforces): no destination membership / activity.create needed.
+  const belongsToOptions: { id: string; name: string; companyName?: string | null }[] = await listActiveDepartmentPickerOptions();
   // "Implemented by" — every ACTIVE Department of every Company, independent
   // of the user's memberships and of a parent Project's own Workspaces
   // (implementation needs no permission in the implementing Department).
@@ -134,9 +132,9 @@ export default async function NewActivityPage({
       editableDepartmentIds={editableDepartmentIds}
       projectCreateDepartmentIds={projectCreateDepartmentIds}
       projectEditDepartmentIds={projectEditDepartmentIds}
-      // Standalone Activities need activity.create in their own Department
-      // (unchanged rule); elsewhere the form requires a Project.
-      standaloneDepartmentIds={creatableDepartments.map((d) => d.id)}
+      // No standaloneDepartmentIds restriction: a user who can create
+      // Activities at all may create a standalone one in any active
+      // Department (owner-approved; POST /api/activities enforces).
     />
   );
 }

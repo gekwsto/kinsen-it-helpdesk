@@ -208,9 +208,11 @@ async function main() {
       const a = await prisma.projectActivity.findUniqueOrThrow({ where: { id } });
       check("B5. Belongs To P, linked to the Project, Implemented By D2", a.departmentId === P.id && a.projectId === project.id && JSON.stringify(await wsOf(id)) === JSON.stringify([D2.id]));
     }
-    // Standalone from the API with the same session is still refused (activity.create not held in P).
+    // Owner-approved (Department management round): activity.create held anywhere allows ANY active Belongs To for a standalone Activity too.
     const sa = await tp.request.post(`${BASE_URL}/api/activities`, { data: { title: `${T} standalone`, taskTypeId: taskType.id, departmentId: P.id, implementationWorkspaces: [{ departmentId: D2.id }] } });
-    check("B6. standalone in P with the same session → 403 (standalone rule unchanged)", sa.status() === 403, String(sa.status()));
+    const sab = await sa.json().catch(() => ({}));
+    if (sab?.id) ids.activities.push(sab.id);
+    check("B6. standalone in P with the same session (activity.create held in D2 only) → 201, Belongs To P", sa.status() === 201 && sab.departmentId === P.id, String(sa.status()));
     await tp.context().close();
 
     // ══════════ C. Denials via real sessions ══════════
@@ -224,7 +226,7 @@ async function main() {
     const nar = await na.request.post(`${BASE_URL}/api/activities`, { data: { title: `${T} noaccess`, taskTypeId: taskType.id, projectId: project.id, departmentId: P.id, implementationWorkspaces: [{ departmentId: D2.id }] } });
     const nab = await nar.json().catch(() => ({}));
     check("C2. activity.create but no Project access (header + body forged to P) → 403 forbidden_project", nar.status() === 403 && nab.code === "forbidden_project", `${nar.status()} ${JSON.stringify(nab)}`);
-    check("C3. nothing created by the refused requests", (await prisma.projectActivity.count({ where: { title: { in: [`${T} nocreate`, `${T} noaccess`, `${T} standalone`] } } })) === 0);
+    check("C3. nothing created by the refused requests", (await prisma.projectActivity.count({ where: { title: { in: [`${T} nocreate`, `${T} noaccess`] } } })) === 0);
     await na.context().close();
 
     // ══════════ D. Mobile + dark ══════════

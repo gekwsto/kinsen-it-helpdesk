@@ -164,6 +164,11 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
   // "Implemented by" (neither is ever derived from the other), same as Projects.
   const [belongsToId, setBelongsToId] = useState<string>(defaultDepartmentId ?? "");
   const [belongsToError, setBelongsToError] = useState<string | null>(null);
+  // An explicit "Department Belongs to" pick is never overwritten by a later
+  // Project selection (owner-approved: an Activity may belong to another
+  // Department than its Project). Until then a selected Project's own
+  // Department is the default.
+  const [belongsToTouched, setBelongsToTouched] = useState(false);
   // "Implemented by" — explicit, starts EMPTY (never copied from the
   // business Department or from all of the Project's Workspaces).
   const [implementedBy, setImplementedBy] = useState<string[]>([]);
@@ -260,18 +265,21 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
 
   // The Activity's business Department ("Department Belongs to"):
   //  - inline (Ticket flow): fixed to the caller's department, unchanged;
-  //  - standalone: the explicit Belongs-to selection (preselected from the
-  //    ?projectId= Project's own department). The Project list below only
-  //    offers Projects that belong to it, so a selected Project's department
-  //    always equals it — the inheritance rule POST /api/activities enforces.
-  //  - a SELECTED Project overrides both: a Project Activity always belongs
-  //    to the Project's own Department (POST /api/activities enforces), so
-  //    the Project selector is no longer scoped by Department — it offers
-  //    every Project the user may create Activities in (any Department /
-  //    Company, incl. Audience / request-origin Owner access).
+  //  - standalone: the explicit Belongs-to selection — any active Department
+  //    of any Company. A SELECTED Project's Department is only the DEFAULT
+  //    (until the user picks one); an explicit pick is kept and sent, and
+  //    POST /api/activities persists it (owner-approved: an Activity may
+  //    belong to another Department than its Project).
+  //  - The Project selector is not scoped by Department — it offers every
+  //    Project the user may create Activities in (any Department / Company,
+  //    incl. Audience / request-origin Owner access).
   const selectedProjectForDepartment = projectId ? projects.find((p) => p.id === projectId) ?? null : null;
-  const effectiveDepartmentId: string | null =
-    selectedProjectForDepartment?.departmentId ?? (inline ? departmentId : belongsToId || null);
+  // Inline (Ticket flow): unchanged — the selected Project's Department, else
+  // the Ticket's. Standalone: the explicit Belongs-to selection (defaulted
+  // from the selected Project until the user picks one; never overwritten).
+  const effectiveDepartmentId: string | null = inline
+    ? selectedProjectForDepartment?.departmentId ?? departmentId
+    : belongsToId || selectedProjectForDepartment?.departmentId || null;
   // "No project" is offered only where a STANDALONE Activity is allowed.
   const projectRequired = inline
     ? requireProject
@@ -356,10 +364,10 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
     companyName: p.companyName ?? null,
     detail: [p.department?.name, p.companyName].filter(Boolean).join(" · ") || null,
   });
-  // Standalone: a selected Project's Department becomes "Department Belongs
-  // to" (inherited, locked while the Project is selected).
+  // Standalone: a selected Project's Department becomes the DEFAULT
+  // "Department Belongs to" — still editable, and an explicit pick is kept.
   useEffect(() => {
-    if (!inline && selectedProjectForDepartment?.departmentId && selectedProjectForDepartment.departmentId !== belongsToId) {
+    if (!inline && !belongsToTouched && selectedProjectForDepartment?.departmentId && selectedProjectForDepartment.departmentId !== belongsToId) {
       setBelongsToId(selectedProjectForDepartment.departmentId);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -793,10 +801,11 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
                 <WorkspaceCombobox
                   id="activity-belongs-to"
                   workspaces={belongsToChoices}
+                  alwaysShowCompany
                   value={belongsToId}
-                  disabled={!!selectedProjectForDepartment}
                   onChange={(id) => {
                     setBelongsToId(id);
+                    setBelongsToTouched(true);
                     if (id) setBelongsToError(null);
                   }}
                   placeholder="Select a department"
@@ -806,9 +815,9 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
                 />
                 <p className={belongsToError ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
                   {belongsToError ??
-                    (selectedProjectForDepartment
-                      ? "Inherited from the selected project. Clear the project to choose another department."
-                      : "The department to which this activity belongs.")}
+                    (selectedProjectForDepartment && !belongsToTouched && belongsToId === selectedProjectForDepartment.departmentId
+                      ? "Defaults to the selected project's department. You can choose any active department of any company."
+                      : "The department to which this activity belongs. Any active department of any company can be selected.")}
                 </p>
               </div>
             )}
@@ -831,7 +840,7 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
                 aria-describedby="activity-implemented-by-help"
               />
               <p id="activity-implemented-by-help" className={implementedByError ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
-                {implementedByError ?? "Select the department(s) responsible for implementing this activity."}
+                {implementedByError ?? "Select the department(s) responsible for implementing this activity. Any active department of any company can be selected."}
               </p>
             </div>
 

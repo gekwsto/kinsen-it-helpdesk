@@ -213,6 +213,9 @@
     "test-department-inbound-email": {
       "mode": "standard"
     },
+    "test-department-manage-permissions": {
+      "mode": "isolated"
+    },
     "test-department-manager-scope": {
       "mode": "standard"
     },

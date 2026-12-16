@@ -135,7 +135,8 @@ async function main() {
     check("1c. the assignment granted pmB nothing in X or Y (no activity.create there)", "denied" in (await resolveDepartmentForCreate(pmB.id, Role.USER, X.id, "activity.create")) && "denied" in (await resolveDepartmentForCreate(pmB.id, Role.USER, Y.id, "activity.create")));
     as(pmX);
     const s1x = await created(await activitiesPOST(req({ ...T, title: `AIB S1x ${RUN_ID}`, departmentId: B.id, implementationWorkspaces: ws(X.id) })));
-    check("1d. activity.create only in the implementing X, Belongs to B → refused (403)", s1x.status === 403, String(s1x.status));
+    // Owner-approved (Department management round): activity.create held anywhere lets the creator choose any active Belongs to.
+    check("1d. activity.create only in the implementing X, Belongs to B → 201 (any active Belongs to), persisted B", s1x.status === 201 && s1x.body?.departmentId === B.id, String(s1x.status));
     as(viewerB);
     const s1v = await created(await activitiesPOST(req({ ...T, title: `AIB S1v ${RUN_ID}`, departmentId: B.id, implementationWorkspaces: ws(X.id) })));
     check("1e. viewer in B (no activity.create) → refused (403)", s1v.status === 403, String(s1v.status));

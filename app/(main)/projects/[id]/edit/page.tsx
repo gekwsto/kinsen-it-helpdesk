@@ -73,9 +73,10 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
   const [implementationOptions, setImplementationOptions] = useState<{ id: string; name: string; companyName?: string | null }[]>([]);
   const [facilitiesServicesDepartmentId, setFacilitiesServicesDepartmentId] = useState<string | null>(null);
   // Department Belongs to, its Sub-department and Implemented by are protected:
-  // editable only with project.edit in the department the project belongs to
-  // (GET's viewerCanManageProjectDepartments). An editor authorized through an
-  // implementing department sees them read-only. PATCH re-enforces this.
+  // editable with project.edit in the department the project belongs to, or
+  // by an editor who also holds project.department.manage at the project's
+  // own departments (GET's viewerCanManageProjectDepartments covers both).
+  // Anyone else sees them read-only. PATCH re-enforces this.
   const [canManageDepartments, setCanManageDepartments] = useState(false);
   const [businessChangePreview, setBusinessChangePreview] = useState<{ follow: { id: string; title: string; clearsSubDepartment: string | null; subDepartmentDepartmentId?: string | null }[]; kept: { id: string; title: string }[] } | null>(null);
   const workspacesChanged = selectedWorkspaceIds.slice().sort().join(",") !== persistedWorkspaces.map((w) => w.departmentId).sort().join(",");
@@ -586,6 +587,15 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
         const err = await res.json();
         throw new Error(err.error ?? "Failed to update project");
       }
+      // Access is recalculated from the saved Departments: a Department change
+      // can remove the editor's only access path — say so and go to the list
+      // instead of opening a Project the server will no longer show.
+      const stillVisible = await fetch(`/api/projects/${id}`, { cache: "no-store" }).then((r) => r.ok).catch(() => true);
+      if (!stillVisible) {
+        toast.success("Project updated. You no longer have access to this project after the department change.");
+        router.push("/projects");
+        return;
+      }
       toast.success("Project updated");
       router.push(`/projects/${id}`);
     } catch (error: any) {
@@ -656,8 +666,8 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
                 {workspaceChanged
                   ? `Changing from ${workspaceName(persistedDepartmentId)} — implementing departments are not changed. You'll confirm which activities follow before saving.`
                   : canManageDepartments
-                    ? "The department to which this project belongs."
-                    : "The department to which this project belongs. Only editors in this department can change it."}
+                    ? "The department to which this project belongs. Any active department of any company can be selected."
+                    : "The department to which this project belongs. Changing it requires project edit rights in this department, or the permission to manage project departments."}
               </p>
             </div>
 
@@ -680,8 +690,8 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
                 {selectedWorkspaceIds.length === 0
                   ? "Select at least one implementing department."
                   : canManageDepartments
-                    ? "Select the department(s) responsible for implementing this project."
-                    : "The department(s) responsible for implementing this project. Only editors in the department this project belongs to can change them."}
+                    ? "Select the department(s) responsible for implementing this project. Any active department of any company can be selected."
+                    : "The department(s) responsible for implementing this project. Changing them requires project edit rights in the department this project belongs to, or the permission to manage project departments."}
               </p>
             </div>
 

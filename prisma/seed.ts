@@ -41,6 +41,7 @@ const PERMISSIONS = [
   // delegable to a custom (GLOBAL-scope) role instead of hardcoded to
   // Role.ADMIN only.
   { key: "activity.dependency.manage", description: "Create and delete dependencies between activities", module: "activities" },
+  { key: "activity.department.manage", description: "Manage Department Belongs to and Implemented by assignments for Activities the user is authorized to edit.", module: "activities" },
   // Organization-wide SCOPE (lib/global-scope-permissions.ts): GLOBAL-role-only,
   // widens WHERE the role's own action keys apply, never WHAT it may do.
   { key: "activity.scope.all", description: "All Departments & Companies (Activities scope) — lets this global role use its own Activity permissions (view, create, edit, delete, assign, dependencies, Resource Planning) in every Department without membership. Grants no action by itself.", module: "activities" },
@@ -48,6 +49,7 @@ const PERMISSIONS = [
   { key: "project.view", description: "View projects", module: "projects" },
   { key: "project.create", description: "Create projects", module: "projects" },
   { key: "project.edit", description: "Edit projects", module: "projects" },
+  { key: "project.department.manage", description: "Manage Department Belongs to and Implemented by assignments for Projects the user is authorized to edit.", module: "projects" },
   { key: "project.delete", description: "Delete projects", module: "projects" },
   { key: "project.assignable", description: "Can be assigned to projects", module: "projects" },
   { key: "project.scope.all", description: "All Departments & Companies (Projects scope) — lets this global role use its own Project permissions (view, create, edit, delete) in every Department without membership. Grants no action by itself.", module: "projects" },
@@ -765,6 +767,8 @@ async function main() {
       "project.view.implementedBy",
       "activity.view.belongsTo",
       "activity.view.implementedBy",
+      "project.department.manage",
+      "activity.department.manage",
     ],
     DIRECTOR: ["organization.tree.view", "gantt.view"],
     // gantt.view backfill for every OTHER role that already had implicit

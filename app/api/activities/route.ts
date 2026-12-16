@@ -10,6 +10,7 @@ import { requireAuth, SessionExpiredError } from "@/lib/permissions";
 import {
   buildActivityListWhere,
   resolveDepartmentForCreate,
+  hasEffectiveModulePermission,
   departmentDenialMessage,
   departmentDenialStatus,
 } from "@/lib/services/department-scope-service";
@@ -132,15 +133,21 @@ export async function POST(req: NextRequest) {
           { status: 400 }
         );
       }
-      // A new Project Activity INHERITS the Project's "Department Belongs to".
-      if (data.departmentId && project.departmentId && data.departmentId !== project.departmentId) {
-        return NextResponse.json(
-          { error: "A project activity belongs to its project's department.", code: "invalid_business_department" },
-          { status: 400 }
-        );
+      // A new Project Activity INHERITS the Project's "Department Belongs to"
+      // by default; an EXPLICIT different selection (owner-approved) is kept —
+      // any ACTIVE Department of any Company, with no destination membership
+      // / activity.create (the authorization above is the whole gate). The
+      // Project itself is never modified.
+      if (data.departmentId && data.departmentId !== project.departmentId) {
+        const explicit = await prisma.department.findUnique({ where: { id: data.departmentId }, select: { isActive: true } });
+        if (!explicit?.isActive) {
+          return NextResponse.json({ error: "Select an active department this activity belongs to.", code: "department_inactive", field: "departmentId" }, { status: 409 });
+        }
+        inheritedBusinessDepartmentId = data.departmentId;
+      } else {
+        inheritedBusinessDepartmentId = project.departmentId;
       }
-      inheritedBusinessDepartmentId = project.departmentId;
-      effectiveRequestedDepartmentId = project.departmentId ?? undefined;
+      effectiveRequestedDepartmentId = inheritedBusinessDepartmentId ?? undefined;
       isRequestOriginProject = project.projectRequestId !== null;
     }
 
@@ -175,9 +182,23 @@ export async function POST(req: NextRequest) {
     // Business Department: inherited for Project Activities (authorized above
     // by canCreateActivityInProject); a standalone Activity keeps the existing
     // rule (activity.create in its own business Department).
-    const deptResolution = inheritedBusinessDepartmentId
+    let deptResolution: Awaited<ReturnType<typeof resolveDepartmentForCreate>> = inheritedBusinessDepartmentId
       ? { departmentId: inheritedBusinessDepartmentId }
       : await resolveDepartmentForCreate(session.user.id, session.user.role, effectiveRequestedDepartmentId, "activity.create");
+    // Standalone, EXPLICIT "Department Belongs to" outside the user's own
+    // activity.create Departments (owner-approved): any ACTIVE Department of
+    // any Company is accepted from a user who holds activity.create at all
+    // (globally or through any active membership — the same "held at all"
+    // rule as Project-linked creation). No destination membership,
+    // activity.create there, or activity.scope.all. Every other denial
+    // (inactive department, no activity.create anywhere) is unchanged.
+    if (!inheritedBusinessDepartmentId && data.departmentId && "denied" in deptResolution && deptResolution.denied === "invalid_department") {
+      const [explicit, holdsCreate] = await Promise.all([
+        prisma.department.findUnique({ where: { id: data.departmentId }, select: { isActive: true } }),
+        hasEffectiveModulePermission(session.user.id, session.user.role, session.user.customRoleId, "activity.create"),
+      ]);
+      if (holdsCreate && explicit?.isActive) deptResolution = { departmentId: data.departmentId };
+    }
     if ("denied" in deptResolution) {
       // No explicit "Department Belongs to" and no single resolvable one
       // (e.g. "All Workspaces" with several departments) — ask for the

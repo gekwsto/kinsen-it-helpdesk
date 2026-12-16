@@ -125,10 +125,10 @@ async function main() {
     await openEdit(page);
     const belongs = page.getByTestId("project-workspace-field");
     check("2a. Department Belongs to shows the persisted Department and is read-only", (await belongs.getByRole("combobox").innerText()).includes(OWN.name) && (await belongs.getByRole("combobox").isDisabled()));
-    check("2b. …with an explanation", (await belongs.innerText()).includes("Only editors in this department can change it"));
+    check("2b. …with an explanation", (await belongs.innerText()).includes("Changing it requires project edit rights in this department, or the permission to manage project departments."));
     const impl = page.getByTestId("project-implemented-by-field");
     check("2c. Implemented by shows IMPL and is read-only (no picker, chip not removable)", (await impl.innerText()).includes(IMPL.name) && (await page.locator("#project-implemented-by").isDisabled()) && (await impl.getByRole("button", { name: /^Remove / }).first().isDisabled()));
-    check("2d. …with an explanation", (await impl.innerText()).includes("Only editors in the department this project belongs to can change them"));
+    check("2d. …with an explanation", (await impl.innerText()).includes("Changing them requires project edit rights in the department this project belongs to, or the permission to manage project departments."));
     const sub = page.getByRole("combobox", { name: "Sub-Department" });
     check("2e. the Belongs to Sub-department is read-only", (await sub.count()) === 1 && (await sub.isDisabled()));
     await shot(page, "2-impl-editor-edit-page");

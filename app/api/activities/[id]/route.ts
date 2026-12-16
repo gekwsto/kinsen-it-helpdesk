@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { activityVisibleByReadRelationship, hasProjectReadAccess } from "@/lib/services/pm-visibility-service";
 import { isCostSnapshotFrozen, lockTaskSubTypeCostShared, reopenedActivityCost } from "@/lib/services/task-sub-type-cost-service";
 import { loadWorkingCalendar } from "@/lib/services/working-calendar-service";
-import { canEditActivity, canEditActivityCostDrivers, canAssignActivityUser, canAddActivityRelatedUser, canAddActivityWorkspace, canRemoveActivityWorkspace, canEditActivityWorkspaceSubDepartment, canViewActivity, canDeleteActivity, getActivityWorkspaceIds, canCreateActivityInDepartment } from "@/lib/services/workspace-authorization-service";
+import { canEditActivity, canEditActivityCostDrivers, canAssignActivityUser, canAddActivityRelatedUser, canAddActivityWorkspace, canRemoveActivityWorkspace, canEditActivityWorkspaceSubDepartment, canManageActivityDepartmentsViaPermission, canViewActivity, canDeleteActivity, getActivityWorkspaceIds, canCreateActivityInDepartment } from "@/lib/services/workspace-authorization-service";
 import { diffActivityWorkspaces, setActivityWorkspaces, linkActivityToProject, auditActorFor, WorkspaceRuleError, lockProject, lockActivity } from "@/lib/services/workspace-assignment-service";
 
 /** Thrown inside the PATCH transaction when a Workspace change isn't authorized (rolls everything back). */
@@ -135,6 +135,14 @@ export async function GET(
     // this is only ever a UI hint, shared by both controls since they need
     // the exact same permission.
     const canEditActivityFlag = await canEditActivity(viewerRef, activityAuthRef);
+    // Department management UI hints (PATCH re-checks): the
+    // activity.department.manage path (canEdit + the key at THIS Activity's
+    // own Departments), else the unchanged legacy rules — Implemented by:
+    // activity.edit in the owning Department; Belongs to: a standalone
+    // Activity's editor (destination re-checked on save).
+    const canManageDepartmentsViaPermission = canEditActivityFlag && (await canManageActivityDepartmentsViaPermission(viewerRef, activityAuthRef));
+    const viewerCanChangeImplementedBy = canManageDepartmentsViaPermission || (await canAddActivityWorkspace(viewerRef, activityAuthRef, ""));
+    const viewerCanChangeBelongsTo = canManageDepartmentsViaPermission || (!activity.projectId && canEditActivityFlag);
 
     // Lets the Activity detail client know whether to render the Delete
     // control without a second round-trip — DELETE /api/activities/[id]
@@ -172,7 +180,7 @@ export async function GET(
     const costSnapshotFrozen = await isCostSnapshotFrozen(prisma, { departmentId: activity.departmentId, status: activity.status, projectId: activity.projectId });
 
     const projectForViewer = projectRestricted ? { id: activity.project!.id, title: "Restricted project", projectRequestId: null, restricted: true } : activity.project;
-    return NextResponse.json({ ...activity, project: projectForViewer, readOnlyViaGrant: grantView, estimatedCost: estimatedCost.toString(), actualCost: actualCost.toString(), progress, progressConfigError, statusLabel: statusDisplay.label, statusColor: statusDisplay.color, canCreateProjectInDept, canEditActivity: canEditActivityFlag, canDeleteActivity: canDeleteActivityFlag, effectiveDepartmentId, costSnapshotFrozen });
+    return NextResponse.json({ ...activity, project: projectForViewer, readOnlyViaGrant: grantView, estimatedCost: estimatedCost.toString(), actualCost: actualCost.toString(), progress, progressConfigError, statusLabel: statusDisplay.label, statusColor: statusDisplay.color, canCreateProjectInDept, canEditActivity: canEditActivityFlag, canDeleteActivity: canDeleteActivityFlag, viewerCanManageActivityDepartmentsViaPermission: canManageDepartmentsViaPermission, viewerCanChangeActivityBelongsTo: viewerCanChangeBelongsTo, viewerCanChangeActivityImplementedBy: viewerCanChangeImplementedBy, effectiveDepartmentId, costSnapshotFrozen });
   } catch {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
@@ -283,12 +291,32 @@ export async function PATCH(
       }
     }
 
-    if (data.departmentId !== undefined && data.departmentId !== null && data.departmentId !== existing.departmentId) {
+    // activity.department.manage path (owner-approved, ADDITIONAL to the
+    // legacy rules below): canEditActivity + the key at the Activity's OWN
+    // persisted Departments. It lets "Department Belongs to" change for a
+    // standalone OR a Project Activity (which then differs from its Project —
+    // the Project is never modified), with no destination membership /
+    // activity.create there. Combined with a Project move in the same save
+    // (owner-approved): the Project move keeps ALL its own existing checks
+    // (destination Project, activity.create there, re-checked in the
+    // transaction) and the explicitly sent Belongs to — even the current one
+    // — is kept instead of inheriting the destination Project's. Without the
+    // permission a move keeps the legacy inherit-the-Project rule.
+    let businessChangeViaPermission = false;
+    const movingIntoProject = data.projectId !== undefined && data.projectId !== null && data.projectId !== existing.projectId;
+    const explicitDepartment = data.departmentId !== undefined && data.departmentId !== null;
+    const departmentDiffers = explicitDepartment && data.departmentId !== existing.departmentId;
+    if (departmentDiffers || (explicitDepartment && movingIntoProject)) {
+      // Always evaluated against the PERSISTED Activity (activityRef), before any mutation.
+      businessChangeViaPermission = await canManageActivityDepartmentsViaPermission(actorRef, activityRef);
+    }
+    if (departmentDiffers) {
       // A Project Activity's "Department Belongs to" is its Project's (it
       // follows a Project business-Department change; or a move to another
-      // Project). Only a standalone Activity's can be changed directly.
+      // Project). Only a standalone Activity's can be changed directly —
+      // unless through activity.department.manage (above).
       const stayingInProject = data.projectId === undefined ? !!existing.projectId : !!data.projectId;
-      if (stayingInProject) {
+      if (stayingInProject && !businessChangeViaPermission) {
         return NextResponse.json({ error: "A project activity belongs to its project's department.", code: "invalid_business_department" }, { status: 400 });
       }
       // An inactive (or unknown) department is never a new destination —
@@ -297,10 +325,11 @@ export async function PATCH(
       if (!target?.isActive) {
         return NextResponse.json({ error: "Select an active department this activity belongs to.", code: "department_inactive", field: "departmentId" }, { status: 409 });
       }
-      // Transfer authorization (unchanged): ADMIN, or an active membership
-      // with activity.create in the target department.
-      if (session.user.role !== Role.ADMIN) {
-        const targetMembership = await getMembership(session.user.id, data.departmentId);
+      // Transfer authorization (unchanged legacy path): ADMIN, or an active
+      // membership with activity.create in the target department. Not
+      // required on the activity.department.manage path.
+      if (session.user.role !== Role.ADMIN && !businessChangeViaPermission) {
+        const targetMembership = await getMembership(session.user.id, data.departmentId!);
         const allowed = targetMembership
           ? await hasDepartmentPermission(targetMembership.role, "activity.create", targetMembership.customRoleId)
           : false;
@@ -358,7 +387,8 @@ export async function PATCH(
       // business Department (its implementation Workspaces are kept —
       // independent of the Project's). Moving into ANOTHER Department needs
       // activity.create there, the same right as creating an Activity in it.
-      effectiveDepartmentId = targetProject.departmentId;
+      // activity.department.manage path: the explicit Belongs to is kept (validated above).
+      effectiveDepartmentId = businessChangeViaPermission ? data.departmentId! : targetProject.departmentId;
       if (targetProject.departmentId !== existing.departmentId && !(await canCreateActivityInDepartment(actorRef, targetProject.departmentId))) {
         return NextResponse.json({ error: "You can't move this activity into a project of a department where you can't create activities.", code: "forbidden_department", field: "projectId" }, { status: 403 });
       }
@@ -539,7 +569,9 @@ export async function PATCH(
 
     // Department changed but no explicit new sub-department was given — the
     // stale one (if any) can no longer be valid, so it's cleared.
-    const departmentChanging = !projectChanged && data.departmentId !== undefined && data.departmentId !== existing.departmentId;
+    // (Moving OUT to standalone on the activity.department.manage path behaves
+    // like a plain Belongs-to change: a now-incompatible sub-department is cleared.)
+    const departmentChanging = (!projectChanged || (businessChangeViaPermission && data.projectId === null)) && data.departmentId !== undefined && data.departmentId !== existing.departmentId;
     const clearStaleSubDepartment = departmentChanging && rest.subDepartmentId === undefined;
 
     // Progress is always derived from status (per this department's own
@@ -632,6 +664,9 @@ export async function PATCH(
         const curWs = (await tx.activityImplementationWorkspace.findMany({ where: { activityId: id }, select: { departmentId: true } })).map((w) => w.departmentId);
         const curRef = { id, departmentId: cur.departmentId, workspaceIds: curWs };
         if ((operationalKeys.length > 0 || touched.length === 0) && !(await canEditActivity(actorRef, curRef))) throw new WorkspaceAuthorizationError("Editing this activity requires activity edit rights in the department it belongs to or one of its implementing departments.");
+        // activity.department.manage path: re-authorized against the CURRENT
+        // (locked) Departments; a revoked grant or a concurrent change rolls back.
+        if (businessChangeViaPermission && !(await canManageActivityDepartmentsViaPermission(actorRef, curRef, tx))) throw new WorkspaceAuthorizationError("Changing the department this activity belongs to requires activity edit rights and the permission to manage activity departments.");
         // Moving into a Project of ANOTHER Department: re-check activity.create
         // there against the CURRENT rows (destination Project locked above,
         // Activity locked) — through this transaction's client, permissions
@@ -696,15 +731,16 @@ export async function PATCH(
         const { diff } = await diffActivityWorkspaces(tx, id, requestedWorkspaces);
         const lockedWorkspaceIds = (await tx.activityImplementationWorkspace.findMany({ where: { activityId: id }, select: { departmentId: true } })).map((w) => w.departmentId);
         const lockedRef = { id, departmentId: existing.departmentId, workspaceIds: lockedWorkspaceIds };
-        for (const a of diff.added) if (!(await canAddActivityWorkspace(actorRef, lockedRef, a.departmentId))) throw new WorkspaceAuthorizationError("Changing the implementing departments requires activity edit rights in the department the activity belongs to.");
-        for (const r of diff.removed) if (!(await canRemoveActivityWorkspace(actorRef, lockedRef, r))) throw new WorkspaceAuthorizationError("Changing the implementing departments requires activity edit rights in the department the activity belongs to.");
-        for (const c of diff.subDepartmentChanged) if (!(await canEditActivityWorkspaceSubDepartment(actorRef, lockedRef, c.departmentId))) throw new WorkspaceAuthorizationError("Changing an implementation sub-department requires activity edit rights in the department the activity belongs to.");
+        const lockedViaPermission = await canManageActivityDepartmentsViaPermission(actorRef, lockedRef, tx);
+        if (!lockedViaPermission) for (const a of diff.added) if (!(await canAddActivityWorkspace(actorRef, lockedRef, a.departmentId))) throw new WorkspaceAuthorizationError("Changing the implementing departments requires activity edit rights in the department the activity belongs to.");
+        if (!lockedViaPermission) for (const r of diff.removed) if (!(await canRemoveActivityWorkspace(actorRef, lockedRef, r))) throw new WorkspaceAuthorizationError("Changing the implementing departments requires activity edit rights in the department the activity belongs to.");
+        if (!lockedViaPermission) for (const c of diff.subDepartmentChanged) if (!(await canEditActivityWorkspaceSubDepartment(actorRef, lockedRef, c.departmentId))) throw new WorkspaceAuthorizationError("Changing an implementation sub-department requires activity edit rights in the department the activity belongs to.");
         await setActivityWorkspaces(tx, { id, title: data.title ?? (await tx.projectActivity.findUniqueOrThrow({ where: { id }, select: { title: true } })).title, projectId: projectChanged ? (data.projectId ?? null) : existing.projectId }, requestedWorkspaces, actor);
       }
       let linkedBusiness: { departmentId: string | null; subDepartmentId: string | null } | null = null;
       if (projectChanged && data.projectId) {
         const title = data.title ?? (await tx.projectActivity.findUniqueOrThrow({ where: { id }, select: { title: true } })).title;
-        linkedBusiness = await linkActivityToProject(tx, { id, title }, data.projectId, rest.subDepartmentId, actor);
+        linkedBusiness = await linkActivityToProject(tx, { id, title }, data.projectId, rest.subDepartmentId, actor, businessChangeViaPermission ? data.departmentId : undefined);
       }
       // Cost snapshot to write (undefined = leave it):
       //  - Sub Type removed → null;

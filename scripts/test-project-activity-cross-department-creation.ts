@@ -11,8 +11,9 @@
  *   membership in its Department/Company, the matching header Department,
  *   project.edit, activity.scope.all.
  *
- * Unchanged and re-asserted here: standalone creation (activity.create in
- * the Department it belongs to), edit/delete, Belongs To inheritance,
+ * Standalone creation (Department management round, owner-approved):
+ * activity.create held through any valid path allows ANY active Belongs To.
+ * Unchanged and re-asserted here: edit/delete, Belongs To inheritance (default),
  * Implemented By independence, calculations, realtime invalidations.
  *
  * Through the REAL routes/pages against the local database; synthetic
@@ -260,7 +261,8 @@ async function main() {
     check("3h. forged body claims (permissions/customRoleId/role/activeDepartmentId) ignored → still 403", d.status === 403, JSON.stringify(d));
     as(crossDept);
     d = await create({ ...T, title: `PACD forgeddept ${RUN_ID}`, projectId: manual.id, departmentId: D2.id, implementationWorkspaces: ws(D2.id) });
-    check("3i. forged departmentId differing from the Project's → 400 invalid_business_department", d.status === 400 && d.body.code === "invalid_business_department", JSON.stringify(d));
+    // Owner-approved (Department management round): an explicit ACTIVE Belongs to differing from the Project's is a legitimate selection, kept as chosen.
+    check("3i. explicit (active) departmentId differing from the Project's → 201, persisted as selected; Project unchanged", d.status === 201 && d.body.departmentId === D2.id && d.body.projectId === manual.id && (await prisma.project.findUniqueOrThrow({ where: { id: manual.id }, select: { departmentId: true } })).departmentId !== D2.id, JSON.stringify(d));
     d = await create({ ...T, title: `PACD missing ${RUN_ID}`, projectId: `missing-${RUN_ID}`, implementationWorkspaces: ws(D2.id) });
     check("3j. nonexistent Project → 404", d.status === 404, JSON.stringify(d));
     currentSession = null;
@@ -273,12 +275,14 @@ async function main() {
     console.log("\n=== 4. Standalone creation unchanged ===\n");
     as(crossDept);
     d = await create({ ...T, title: `PACD standalone P ${RUN_ID}`, departmentId: P.id, implementationWorkspaces: ws(D2.id) });
-    check("4a. standalone Belongs To P without activity.create@P → 403 (unchanged)", d.status === 403, JSON.stringify(d));
+    // Owner-approved (Department management round): any active Belongs to for a user holding activity.create through
+    // any valid path — no destination membership / activity.create / activity.scope.all.
+    check("4a. standalone Belongs To P without activity.create@P (held in D2) → 201, persisted P", d.status === 201 && d.body.departmentId === P.id, JSON.stringify(d));
     d = await create({ ...T, title: `PACD standalone D2 ${RUN_ID}`, departmentId: D2.id, implementationWorkspaces: ws(D2.id) });
     check("4b. standalone Belongs To D2 with activity.create@D2 → 201 (unchanged)", d.status === 201, JSON.stringify(d));
     as(globalUser);
     d = await create({ ...T, title: `PACD standalone global ${RUN_ID}`, departmentId: P.id, implementationWorkspaces: ws(P.id) });
-    check("4c. standalone in P with a plain global activity.create grant → 403 (unchanged: scope-covered key needs activity.scope.all)", d.status === 403, JSON.stringify(d));
+    check("4c. standalone in P with a plain global activity.create grant (no activity.scope.all) → 201, persisted P", d.status === 201 && d.body.departmentId === P.id, JSON.stringify(d));
 
     // ═══ 5. Edit/delete unchanged; visibility after creation ═══
     console.log("\n=== 5. Edit / delete unchanged; creator visibility ===\n");

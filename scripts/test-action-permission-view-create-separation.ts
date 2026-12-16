@@ -300,12 +300,16 @@ async function main() {
     check("20. app/(main)/tickets/new/page.tsx sources canCreate from getNavVisibilityFlags(...).canCreateTickets", ticketsNewSrc.includes(".canCreateTickets"));
 
     // ══════════════ Extra: "unauthenticated" and department-leakage sanity on the API layer ══════════════
-    console.log("\n=== Extra: cross-department leakage — create in a department the user has NO membership in must still 403 ═══\n");
+    // Owner-approved (Department management round): a user who can create Activities may choose ANY active
+    // Department as "Department Belongs to" — no membership / activity.create there. What must not leak is
+    // access: choosing a Department grants the creator no membership in it.
+    console.log("\n=== Extra: any active Belongs to for an activity.create holder — and no membership/access leak ═══\n");
     const otherDept = await makeDept("OtherDeptNoMembership");
     const activityLeakRes = await activitiesPOST(jsonReq("http://localhost/api/activities", { title: `Leak test ${RUN_ID}`, departmentId: otherDept.id, taskTypeId: taskType.id }));
-    check("Extra. POST /api/activities into an unrelated department (no membership there) -> 403 even though activity.create IS granted in the user's OWN department", activityLeakRes.status === 403);
-    const otherDeptActivityCount = await prisma.projectActivity.count({ where: { departmentId: otherDept.id } });
-    check("Extra. Zero Activity rows created in the unrelated department", otherDeptActivityCount === 0);
+    const leakBody = await activityLeakRes.json().catch(() => ({}));
+    if (leakBody?.id) activityIds.push(leakBody.id);
+    check("Extra. POST /api/activities with Belongs to an unrelated active department (no membership there) -> 201 (activity.create held in the user's OWN department)", activityLeakRes.status === 201 && leakBody.departmentId === otherDept.id);
+    check("Extra. …and the creator gained no membership in that department", (await prisma.departmentMembership.count({ where: { departmentId: otherDept.id } })) === 0);
   } finally {
     await prisma.projectActivity.deleteMany({ where: { id: { in: activityIds } } });
     await prisma.taskType.deleteMany({ where: { id: { in: fixtureTaskTypeIds } } }).catch(() => undefined);

@@ -183,9 +183,10 @@ async function main() {
     const okRow = okBody.id ? await prisma.projectActivity.findUnique({ where: { id: okBody.id }, select: { departmentId: true, projectId: true, subDepartmentId: true } }) : null;
     check("…persisted departmentId = B, standalone, sub-department kept", okRow?.departmentId === B.id && okRow?.projectId === null && okRow?.subDepartmentId === bSub.id, okRow);
 
+    // Owner-approved (Department management round): an activity.create holder may choose ANY active Department as Belongs to.
     const denied = await activitiesPOST(req({ ...base("ABD viewer Y"), departmentId: Y.id, implementationWorkspaces: ws(B.id) }));
-    await created(denied);
-    check("Belongs to Y (VIEWER only) -> 403 (unauthorized destination rejected)", denied.status === 403, denied.status);
+    const yBody = await created(denied);
+    check("Belongs to Y (VIEWER only, activity.create held elsewhere) -> 201, persisted Y", denied.status === 201 && yBody.departmentId === Y.id, { status: denied.status, e: yBody.error });
 
     const inactive = await activitiesPOST(req({ ...base("ABD inactive Z"), departmentId: Z.id, implementationWorkspaces: ws(B.id) }));
     await created(inactive);
@@ -239,7 +240,8 @@ async function main() {
     check("Project Activity with departmentId = Project's -> 201 (what the form sends)", same.status === 201 && sameBody.departmentId === B.id, { status: same.status, e: sameBody.error });
     const mismatch = await activitiesPOST(req({ ...base("ABD project mismatch"), projectId: project.id, departmentId: X.id, implementationWorkspaces: ws(X.id) }));
     const mismatchBody = await created(mismatch);
-    check("Project Activity with a different departmentId -> 400 invalid_business_department", mismatch.status === 400 && mismatchBody.code === "invalid_business_department", { status: mismatch.status, mismatchBody });
+    // Owner-approved (Department management round): an explicit, ACTIVE Belongs to different from the Project's is kept; the Project is not modified.
+    check("Project Activity with an explicit different (active) departmentId -> 201, persisted as selected; Project's Belongs to unchanged", mismatch.status === 201 && mismatchBody.departmentId === X.id && mismatchBody.projectId === project.id && (await prisma.project.findUniqueOrThrow({ where: { id: project.id }, select: { departmentId: true } })).departmentId === B.id, { status: mismatch.status, mismatchBody });
     const outside = await activitiesPOST(req({ ...base("ABD project outside"), projectId: project.id, implementationWorkspaces: ws(Y.id) }));
     await created(outside);
     check("Project Activity Implemented by a department outside the Project (no rights there) -> 201; Project Workspaces unchanged", outside.status === 201 && (await prisma.projectImplementationWorkspace.count({ where: { projectId: project.id, departmentId: Y.id } })) === 0, outside.status);
@@ -278,7 +280,7 @@ async function main() {
     as(pm);
     const projChange = await patch(inheritBody.id, { departmentId: X.id });
     const projChangeBody = await json(projChange);
-    check("Project Activity: change Belongs to -> 400 invalid_business_department", projChange.status === 400 && projChangeBody.code === "invalid_business_department", { status: projChange.status, projChangeBody });
+    check("Project Activity: change Belongs to WITHOUT activity.department.manage -> 400 invalid_business_department (legacy rule unchanged)", projChange.status === 400 && projChangeBody.code === "invalid_business_department", { status: projChange.status, projChangeBody });
     const unchanged = await patch(inheritBody.id, { title: `ABD project inherit renamed ${RUN_ID}` });
     check("Project Activity: unrelated edit (no departmentId) -> 200", unchanged.status === 200, unchanged.status);
   } finally {

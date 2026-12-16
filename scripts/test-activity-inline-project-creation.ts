@@ -189,9 +189,11 @@ async function main() {
     const crossLinkAttempt = await createActivityPOST(
       jsonReq("http://localhost/api/activities", { taskTypeId: fixtureTaskTypeId, title: `${TAG} Cross Attempt`, departmentId: deptA.id, projectId: crossProject.id })
     );
-    check("Creating a Department-A activity with a Department-B project -> rejected (not 201)", crossLinkAttempt.status !== 201, `got ${crossLinkAttempt.status}`);
+    // Owner-approved (Department management round): an Activity may belong to another Department than its Project.
     const crossBody = await crossLinkAttempt.json().catch(() => ({}));
-    check("...with an explicit different-department error", typeof crossBody.error === "string" && crossBody.error.toLowerCase().includes("department"));
+    if (crossBody?.id) activityIds.push(crossBody.id);
+    check("Creating a Department-A activity with a Department-B project -> 201, Belongs to A kept, linked to the project", crossLinkAttempt.status === 201 && crossBody.departmentId === deptA.id && crossBody.projectId === crossProject.id, `got ${crossLinkAttempt.status}`);
+    check("...and the Department-B project is not modified", (await prisma.project.findUniqueOrThrow({ where: { id: crossProject.id }, select: { departmentId: true } })).departmentId === deptB.id);
 
     // ── 9. Creating the Activity with the newly-created project's id links it ──
     console.log("\n9. Creating Activity with the newly-created project's id links it ===\n");

@@ -297,7 +297,13 @@ export async function linkActivityToProject(
   activity: { id: string; title: string },
   destinationProjectId: string,
   explicitBusinessSubDepartmentId: string | null | undefined,
-  actor: AuditActor
+  actor: AuditActor,
+  /**
+   * activity.department.manage path only (the caller authorizes it): keep this
+   * explicit, ACTIVE "Department Belongs to" instead of inheriting the
+   * destination Project's. Omitted → unchanged inherit rule.
+   */
+  explicitBusinessDepartmentId?: string | null
 ): Promise<{ departmentId: string | null; subDepartmentId: string | null }> {
   await lockProject(tx, destinationProjectId);
   await lockActivity(tx, activity.id);
@@ -305,25 +311,34 @@ export async function linkActivityToProject(
   if (!project) throw new WorkspaceRuleError("project_not_found", "Project not found.");
   // Historical import without "Department Belongs to": an Activity must never inherit a missing department.
   if (!project.departmentId) throw new WorkspaceRuleError("project_department_required", "Assign this project's Department Belongs to before linking activities to it.");
+  let businessDepartmentId: string = project.departmentId;
+  if (explicitBusinessDepartmentId) {
+    const explicit = await tx.department.findUnique({ where: { id: explicitBusinessDepartmentId }, select: { isActive: true, name: true } });
+    if (!explicit) throw new WorkspaceRuleError("unknown_department", "The selected department no longer exists.");
+    const current = await tx.projectActivity.findUniqueOrThrow({ where: { id: activity.id }, select: { departmentId: true } });
+    // Newly selected Departments must be active; keeping the current one is always allowed.
+    if (!explicit.isActive && current.departmentId !== explicitBusinessDepartmentId) throw new WorkspaceRuleError("inactive_department", `"${explicit.name}" is inactive.`);
+    businessDepartmentId = explicitBusinessDepartmentId;
+  }
   const a = await tx.projectActivity.findUniqueOrThrow({ where: { id: activity.id }, select: { departmentId: true, subDepartmentId: true, subDepartment: { select: { departmentId: true } } } });
   let subDepartmentId: string | null = a.subDepartmentId;
   if (explicitBusinessSubDepartmentId !== undefined) {
     subDepartmentId = explicitBusinessSubDepartmentId;
     if (subDepartmentId) {
       const s = await tx.subDepartment.findUnique({ where: { id: subDepartmentId }, select: { departmentId: true } });
-      if (!s || s.departmentId !== project.departmentId) throw new WorkspaceRuleError("invalid_implementation_sub_department", "The business sub-department must belong to the project's business department.");
+      if (!s || s.departmentId !== businessDepartmentId) throw new WorkspaceRuleError("invalid_implementation_sub_department", "The business sub-department must belong to the activity's business department.");
     }
-  } else if (a.subDepartment && a.subDepartment.departmentId !== project.departmentId) {
+  } else if (a.subDepartment && a.subDepartment.departmentId !== businessDepartmentId) {
     subDepartmentId = null;
   }
-  if (a.departmentId !== project.departmentId || subDepartmentId !== a.subDepartmentId) {
-    await tx.projectActivity.update({ where: { id: activity.id }, data: { departmentId: project.departmentId, subDepartmentId } });
-    await audit(tx, "ACTIVITY", activity.id, activity.title, a.departmentId !== project.departmentId ? "BUSINESS_DEPARTMENT_CHANGED" : "BUSINESS_SUBDEPARTMENT_CHANGED", actor,
+  if (a.departmentId !== businessDepartmentId || subDepartmentId !== a.subDepartmentId) {
+    await tx.projectActivity.update({ where: { id: activity.id }, data: { departmentId: businessDepartmentId, subDepartmentId } });
+    await audit(tx, "ACTIVITY", activity.id, activity.title, a.departmentId !== businessDepartmentId ? "BUSINESS_DEPARTMENT_CHANGED" : "BUSINESS_SUBDEPARTMENT_CHANGED", actor,
       { departmentId: a.departmentId, subDepartmentId: a.subDepartmentId },
-      { departmentId: project.departmentId, subDepartmentId },
-      { metadata: { linkedToProject: destinationProjectId } });
+      { departmentId: businessDepartmentId, subDepartmentId },
+      { metadata: { linkedToProject: destinationProjectId, ...(explicitBusinessDepartmentId ? { explicitBusinessDepartment: true } : {}) } });
   }
-  return { departmentId: project.departmentId, subDepartmentId };
+  return { departmentId: businessDepartmentId, subDepartmentId };
 }
 
 /** Durable actor snapshot for audit rows. */
