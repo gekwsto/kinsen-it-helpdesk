@@ -33,6 +33,7 @@ import { formatTicketNumber } from "@/lib/utils";
 import { StatusBadge, PriorityBadge, ColorBadge, SourceBadge } from "@/components/tickets/ticket-badge";
 import { TicketThread, type ThreadMessage } from "@/components/tickets/ticket-thread";
 import { TicketReplyForm } from "@/components/tickets/ticket-reply-form";
+import { KbTicketPanel } from "@/components/knowledge-base/kb-ticket-panel";
 import { TicketHistory } from "@/components/tickets/ticket-history";
 import { TicketActions } from "@/components/tickets/ticket-actions";
 import { TicketDepartmentEditor } from "@/components/tickets/ticket-department-editor";
@@ -220,6 +221,8 @@ export function TicketDetailClient({
   const [closedAt, setClosedAt] = useState<string | null>(initialClosedAt);
   const [cancelReasonId, setCancelReasonId] = useState<string | null>(initialCancelReasonId);
   const [resolutionTimeMinutes, setResolutionTimeMinutes] = useState<number | null>(initialResolutionTimeMinutes);
+  // Bumped on realtime Knowledge Base link/unlink events so the KB card refetches.
+  const [kbVersion, setKbVersion] = useState(0);
 
   // Delete ticket dialog
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -291,6 +294,7 @@ export function TicketDetailClient({
           // Ticket Merge: this ticket was just merged — re-render from the
           // server so it becomes read-only and shows the merge banner.
           if ((event.payload as { merge?: { merged?: boolean } } | null)?.merge?.merged) router.refresh();
+          if ((event.payload as { knowledgeBase?: string } | null)?.knowledgeBase) setKbVersion((v) => v + 1);
           break;
         }
       }
@@ -628,6 +632,9 @@ export function TicketDetailClient({
             canEditResolutionTime={canEditResolutionTime}
           />
         )}
+
+        {/* Knowledge Base: recommendations + explicit links (Ticket access enforced server-side). */}
+        <KbTicketPanel ticketId={ticketId} refreshKey={`${kbVersion}|${category?.id ?? ""}|${department?.id ?? ""}|${ticketTitle}|${ticketDescription.length}`} />
 
         {/* Ticket-level attachments (not linked to a specific message) */}
         {ticketAttachments.length > 0 && (

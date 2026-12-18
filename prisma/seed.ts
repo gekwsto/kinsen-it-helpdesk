@@ -49,6 +49,21 @@ const PERMISSIONS = [
   { key: "project.view", description: "View projects", module: "projects" },
   { key: "project.create", description: "Create projects", module: "projects" },
   { key: "project.edit", description: "Edit projects", module: "projects" },
+  // Knowledge Base management (docs/knowledge-base.md). Reading PUBLISHED
+  // content needs no permission at all (every active authenticated user).
+  // Granted to ADMIN only (NEW_PERMISSION_DEFAULT_GRANTS below); the owner
+  // enables them per role. manageCategories/import/viewAnalytics are
+  // GLOBAL-only (lib/global-scope-permissions.ts).
+  { key: "knowledgeBase.create", description: "Create Knowledge Base documents, articles and FAQs (drafts).", module: "knowledgeBase" },
+  { key: "knowledgeBase.edit", description: "Edit Knowledge Base drafts and create new versions of published items.", module: "knowledgeBase" },
+  { key: "knowledgeBase.review", description: "Review submitted Knowledge Base versions and return them for changes.", module: "knowledgeBase" },
+  { key: "knowledgeBase.publish", description: "Publish Knowledge Base versions.", module: "knowledgeBase" },
+  { key: "knowledgeBase.archive", description: "Archive and restore Knowledge Base items.", module: "knowledgeBase" },
+  { key: "knowledgeBase.manageCategories", description: "Manage the Knowledge Base category catalogue (global).", module: "knowledgeBase" },
+  { key: "knowledgeBase.manageMappings", description: "Manage Knowledge Base to Ticket Category associations.", module: "knowledgeBase" },
+  { key: "knowledgeBase.import", description: "Import Knowledge Base document collections (global).", module: "knowledgeBase" },
+  { key: "knowledgeBase.linkTicket", description: "Link and unlink Knowledge Base items to/from Tickets the user can access.", module: "knowledgeBase" },
+  { key: "knowledgeBase.viewAnalytics", description: "View Knowledge Base usage analytics (global).", module: "knowledgeBase" },
   { key: "project.department.manage", description: "Manage Department Belongs to and Implemented by assignments for Projects the user is authorized to edit.", module: "projects" },
   { key: "project.delete", description: "Delete projects", module: "projects" },
   { key: "project.assignable", description: "Can be assigned to projects", module: "projects" },
@@ -768,6 +783,8 @@ async function main() {
       "activity.view.belongsTo",
       "activity.view.implementedBy",
       "project.department.manage",
+      "knowledgeBase.create", "knowledgeBase.edit", "knowledgeBase.review", "knowledgeBase.publish", "knowledgeBase.archive",
+      "knowledgeBase.manageCategories", "knowledgeBase.manageMappings", "knowledgeBase.import", "knowledgeBase.linkTicket", "knowledgeBase.viewAnalytics",
       "activity.department.manage",
     ],
     DIRECTOR: ["organization.tree.view", "gantt.view"],

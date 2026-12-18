@@ -62,3 +62,5 @@ public/uploads/*
 # Generated browser-test artifacts (screenshots) — scripts/browser-artifacts.ts.
 # Narrow on purpose: other files under reports/ (tracked reference files) are unaffected.
 /reports/browser/
+# Knowledge Base import inbox (confidential archives; mounted read-only into the ops container)
+/kb-import/

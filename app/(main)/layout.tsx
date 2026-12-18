@@ -1,3 +1,4 @@
+import { getKbNavFlags } from "@/lib/knowledge-base/authz";
 import { redirect } from "next/navigation";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
@@ -34,13 +35,15 @@ export default async function MainLayout({
   // customRoleId (see lib/auth.ts), never the resolved persisted name, and
   // the Topbar's role badge must prefer that name over a static label (see
   // lib/services/global-role-options-service.ts's doc comment).
-  const [headerWorkspaces, navFlags, avatarUser] = await Promise.all([
+  const [headerWorkspaces, navFlags, avatarUser, kbFlags] = await Promise.all([
     // Header switcher: the membership workspace, plus (organization-wide
     // Project/Activity scope only) the every-Department module workspace —
     // the provider shows whichever the current page actually uses.
     getHeaderWorkspaces(session.user.id, session.user.role),
     getNavVisibilityFlags(session.user.id, session.user.role, session.user.customRoleId),
     prisma.user.findUnique({ where: { id: session.user.id }, select: { image: true, customRole: { select: { name: true } } } }),
+    // Knowledge Base management/authoring links only (browsing is universal).
+    getKbNavFlags({ id: session.user.id, role: session.user.role, customRoleId: session.user.customRoleId ?? null }).catch(() => ({ canManageKnowledgeBase: false, canAuthorKnowledgeBase: false })),
   ]);
 
   return (
@@ -60,7 +63,7 @@ export default async function MainLayout({
         <MobileSidebarProvider>
           <HelpGuideProvider>
             <div className="flex h-screen overflow-hidden bg-background">
-              <Sidebar userRole={session.user.role} navFlags={navFlags} />
+              <Sidebar userRole={session.user.role} navFlags={navFlags} kbFlags={kbFlags} />
               <div className="flex-1 flex flex-col overflow-hidden min-w-0">
                 <Topbar user={{ ...session.user, image: avatarUser?.image ?? null, roleName: avatarUser?.customRole?.name ?? null }} />
                 {/* position:relative makes main the containing block for absolutely-positioned

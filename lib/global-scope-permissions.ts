@@ -84,6 +84,11 @@ export const GLOBAL_ONLY_PERMISSION_KEYS: ReadonlySet<string> = new Set([
   "projectParent.manage",
   "projectStatus.manage",
   "activity.dependency.manage",
+  // Knowledge Base: the shared category catalogue, collection imports and
+  // analytics are organization-wide by nature (no owning Department).
+  "knowledgeBase.manageCategories",
+  "knowledgeBase.import",
+  "knowledgeBase.viewAnalytics",
   ...GLOBAL_SCOPE_PERMISSION_KEYS,
 ]);
 

@@ -25,6 +25,7 @@ import { uploadAttachmentFile } from "@/lib/attachment-upload-client";
 import { SimpleCommentBox } from "@/components/tickets/simple-comment-box";
 import { ProjectCreateDialog } from "@/components/projects/project-create-dialog";
 import { ActivityCreateDialog } from "@/components/activities/activity-create-dialog";
+import { KbTicketSuggestions } from "@/components/knowledge-base/kb-ticket-suggestions";
 
 /**
  * Pure decision logic (exported so it's the SAME function both the
@@ -555,6 +556,9 @@ export function CreateTicketForm({
             </CardContent>
           </Card>
 
+          {/* Knowledge Base suggestions — advisory only; never blocks submission. */}
+          <KbTicketSuggestions departmentId={selectedDepartmentId} ticketCategoryId={watch("categoryId")} title={watch("title")} description={watch("description")} />
+
           {/* Attachments */}
           <Card>
             <CardHeader className="pb-3">
@@ -671,7 +675,7 @@ export function CreateTicketForm({
               <div className="space-y-1.5">
                 <Label>Category</Label>
                 <Select value={watch("categoryId") ?? ""} onValueChange={(v) => setValue("categoryId", v)}>
-                  <SelectTrigger>
+                  <SelectTrigger data-testid="ticket-category">
                     <SelectValue placeholder="Select category…" />
                   </SelectTrigger>
                   <SelectContent>

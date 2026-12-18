@@ -10,3 +10,5 @@ Dockerfile
 docker-compose.yml
 ops-output
 dist
+# Knowledge Base import inbox (confidential archives; mounted read-only into the ops container)
+kb-import

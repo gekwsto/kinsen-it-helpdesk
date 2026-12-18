@@ -14,6 +14,7 @@ import {
   Plus,
   Clock,
   Merge,
+  BookOpen,
 } from "lucide-react";
 import { formatResolutionTime } from "@/lib/resolution-time";
 
@@ -47,6 +48,8 @@ const HISTORY_ICONS: Record<TicketHistoryType, React.ElementType> = {
   TICKET_MERGED: Merge,
   TICKETS_MERGED_IN: Merge,
   PARENT_LIFECYCLE_UPDATE: Merge,
+  KNOWLEDGE_BASE_LINKED: BookOpen,
+  KNOWLEDGE_BASE_UNLINKED: BookOpen,
 };
 
 const HISTORY_COLORS: Record<TicketHistoryType, string> = {
@@ -65,6 +68,8 @@ const HISTORY_COLORS: Record<TicketHistoryType, string> = {
   TICKET_MERGED: "bg-violet-100 dark:bg-violet-900/30 text-violet-700 dark:text-violet-300",
   TICKETS_MERGED_IN: "bg-violet-100 dark:bg-violet-900/30 text-violet-700 dark:text-violet-300",
   PARENT_LIFECYCLE_UPDATE: "bg-violet-100 dark:bg-violet-900/30 text-violet-700 dark:text-violet-300",
+  KNOWLEDGE_BASE_LINKED: "bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400",
+  KNOWLEDGE_BASE_UNLINKED: "bg-slate-100 dark:bg-gray-800 text-slate-700 dark:text-gray-300",
 };
 
 /** RESOLUTION_TIME_CHANGE stores raw minutes (NULL = not recorded) — shown formatted, including the NULL side. */

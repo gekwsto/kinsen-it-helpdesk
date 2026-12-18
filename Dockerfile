@@ -9,9 +9,11 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 RUN npx prisma generate
 RUN npm run build
-# Operational CLIs compiled to plain Node (dist/ops/*.cjs). Their only
-# non-builtin runtime dependency is @prisma/client, so they run in ANY image
-# stage with `node dist/ops/<tool>.cjs …` — no tsx / dev dependencies needed.
+# Operational CLIs compiled to plain Node (dist/ops/*.cjs) — no tsx / dev
+# dependencies needed: `node dist/ops/<tool>.cjs …`. Runtime dependencies
+# resolved from node_modules: @prisma/client (all tools) and pdfjs-dist
+# (kb-import.cjs — PDF text extraction; kept external so it loads exactly as
+# in the app). Both are present in the builder/ops and runner stages.
 RUN npm run ops:build
 
 # One-off operational tasks ONLY (prisma migrate deploy, the approval-gated

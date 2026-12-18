@@ -11,6 +11,7 @@ import { AttachmentDropzone, AttachmentFileIcon } from "@/components/attachments
 import { uploadAttachmentFile } from "@/lib/attachment-upload-client";
 import { cn } from "@/lib/utils";
 import type { ThreadMessage } from "./ticket-thread";
+import { KbReplyInsertButton } from "@/components/knowledge-base/kb-reply-insert";
 
 interface TicketReplyFormProps {
   ticketId: string;
@@ -186,7 +187,9 @@ export function TicketReplyForm({
         </div>
 
         {/* Toolbar */}
-        <div className="flex items-center justify-end px-3 py-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+          {/* Inserts title + canonical link into the text only; the reply is still sent by the agent. */}
+          <KbReplyInsertButton disabled={isSubmitting} onInsert={(text) => setBody((prev) => (prev.trim() ? `${prev.replace(/\s+$/, "")}\n\n${text}` : text))} />
           <Button
             type="submit"
             size="sm"

@@ -60,6 +60,11 @@ enum TicketHistoryType {
   TICKET_MERGED
   TICKETS_MERGED_IN
   PARENT_LIFECYCLE_UPDATE
+  // Knowledge Base: an item was explicitly linked to / unlinked from the
+  // ticket (newValue / oldValue = item title). Recommendations never write
+  // history.
+  KNOWLEDGE_BASE_LINKED
+  KNOWLEDGE_BASE_UNLINKED
 }
 
 enum AuthProvider {
@@ -420,6 +425,10 @@ model Department {
   // semantics), so this has zero effect on departments organized via
   // businessUnitId instead.
   @@unique([companyId, normalizedName])
+
+  // Knowledge Base items this Department maintains — management scope only,
+  // never a visibility restriction on published content.
+  knowledgeBaseOwnedItems KnowledgeBaseItem[] @relation("KnowledgeBaseOwningDepartment")
 }
 
 // Per-user, per-department standing. Decoupled from User.departmentId (which
@@ -1294,6 +1303,16 @@ model User {
   updatedAt DateTime @updatedAt
 
   @@index([managerId])
+
+  // Knowledge Base
+  knowledgeBaseItemsCreated     KnowledgeBaseItem[]        @relation("KnowledgeBaseItemCreatedBy")
+  knowledgeBaseItemsResponsible KnowledgeBaseItem[]        @relation("KnowledgeBaseItemResponsible")
+  knowledgeBaseVersionsAuthored KnowledgeBaseItemVersion[] @relation("KnowledgeBaseVersionAuthor")
+  knowledgeBaseFilesUploaded    KnowledgeBaseFile[]        @relation("KnowledgeBaseFileUploadedBy")
+  knowledgeBaseTicketLinks      KnowledgeBaseTicketLink[]  @relation("KnowledgeBaseTicketLinkedBy")
+  knowledgeBaseFeedback         KnowledgeBaseFeedback[]
+  knowledgeBaseAuditEntries     KnowledgeBaseAuditLog[]    @relation("KnowledgeBaseAuditActor")
+  knowledgeBaseImportRuns       KnowledgeBaseImportRun[]   @relation("KnowledgeBaseImportCreatedBy")
 }
 
 model Account {
@@ -1347,6 +1366,9 @@ model TicketCategory {
   departmentId        String
   tickets             Ticket[]
   integrationDefaults ExternalIntegration[] @relation("IntegrationDefaultCategory")
+  // Knowledge Base associations (by id — renaming this category never breaks them).
+  knowledgeBaseItemMappings     KnowledgeBaseItemTicketCategory[]
+  knowledgeBaseCategoryMappings KnowledgeBaseCategoryTicketCategory[]
   createdAt           DateTime              @default(now())
   updatedAt           DateTime              @updatedAt
 
@@ -1481,6 +1503,11 @@ model Ticket {
   // see acceptPendingTicket in lib/services/pending-ticket-service.ts. Never
   // set for WEB-created or directly-appended-reply tickets.
   pendingTicketOrigin PendingTicket?
+
+  // Knowledge Base: explicit links, and Knowledge Base drafts created from
+  // this ticket (source reference only — never grants access either way).
+  knowledgeBaseLinks       KnowledgeBaseTicketLink[]
+  knowledgeBaseSourceItems KnowledgeBaseItem[]       @relation("KnowledgeBaseSourceTicket")
 
   // Set only for source: API tickets — see POST /api/integrations/tickets
   // and lib/services/ticket-creation-service.ts. onDelete: Restrict
@@ -4044,4 +4071,455 @@ model ProjectManagementGrantAuditEvent {
 
   @@index([userId, createdAt])
   @@index([departmentId, createdAt])
+}
+
+
+// ─── Knowledge Base ─────────────────────────────────────────────────────────
+// See docs/knowledge-base.md. Published content is readable by EVERY active
+// authenticated user (no audience/Department restriction exists in this
+// model by design); owningDepartmentId is a MANAGEMENT scope only. Search
+// columns (tsvector) are maintained with raw SQL by
+// lib/knowledge-base/search-service.ts.
+
+enum KnowledgeBaseItemType {
+  DOCUMENT
+  ARTICLE
+  FAQ
+}
+
+enum KnowledgeBaseItemStatus {
+  DRAFT
+  IN_REVIEW
+  PUBLISHED
+  ARCHIVED
+}
+
+enum KnowledgeBaseVersionStatus {
+  DRAFT
+  IN_REVIEW
+  PUBLISHED
+  SUPERSEDED
+  DISCARDED
+}
+
+enum KnowledgeBaseExtractionStatus {
+  NOT_APPLICABLE
+  PENDING
+  SUCCEEDED
+  EMPTY
+  FAILED
+}
+
+enum KnowledgeBaseArticleKind {
+  HOW_TO
+  TROUBLESHOOTING
+  KNOWN_ISSUE
+  WORKAROUND
+  PROCEDURE
+  GENERAL
+}
+
+enum KnowledgeBaseFileKind {
+  DOCUMENT_PDF
+  ARTICLE_IMAGE
+  ARTICLE_ATTACHMENT
+}
+
+enum KnowledgeBaseImportStatus {
+  UPLOADED
+  PREVIEWING
+  PREVIEWED
+  APPLYING
+  COMPLETED
+  COMPLETED_WITH_ERRORS
+  FAILED
+  CANCELLED
+}
+
+enum KnowledgeBaseImportAction {
+  CREATE
+  SKIP_DUPLICATE
+  POTENTIAL_NEW_VERSION
+  CONFLICT
+  INVALID
+  IGNORED_METADATA
+}
+
+enum KnowledgeBaseImportOutcome {
+  PENDING
+  PROCESSING
+  CREATED
+  NEW_VERSION
+  SKIPPED
+  FAILED
+  NOT_APPLICABLE
+}
+
+model KnowledgeBaseCategory {
+  id          String                  @id @default(cuid())
+  name        String
+  // normalizeNameKey(name) — uniqueness per parent is enforced by the raw
+  // expression index "KnowledgeBaseCategory_parent_nameKey_key".
+  nameKey     String
+  description String?                 @db.Text
+  parentId    String?
+  parent      KnowledgeBaseCategory?  @relation("KnowledgeBaseCategoryTree", fields: [parentId], references: [id], onDelete: Restrict)
+  children    KnowledgeBaseCategory[] @relation("KnowledgeBaseCategoryTree")
+  sortOrder   Int                     @default(0)
+  isActive    Boolean                 @default(true)
+  icon        String?
+  createdAt   DateTime                @default(now())
+  updatedAt   DateTime                @updatedAt
+
+  items                  KnowledgeBaseItem[]
+  ticketCategoryMappings KnowledgeBaseCategoryTicketCategory[]
+
+  @@index([parentId, sortOrder])
+}
+
+model KnowledgeBaseItem {
+  id                 String                  @id @default(cuid())
+  type               KnowledgeBaseItemType
+  // Denormalized lifecycle state, maintained in the same transaction as every
+  // version transition (lib/knowledge-base/item-service.ts).
+  status             KnowledgeBaseItemStatus @default(DRAFT)
+  categoryId         String
+  category           KnowledgeBaseCategory   @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  owningDepartmentId String?
+  owningDepartment   Department?             @relation("KnowledgeBaseOwningDepartment", fields: [owningDepartmentId], references: [id], onDelete: SetNull)
+  responsibleUserId  String?
+  responsibleUser    User?                   @relation("KnowledgeBaseItemResponsible", fields: [responsibleUserId], references: [id], onDelete: SetNull)
+  createdById        String?
+  createdBy          User?                   @relation("KnowledgeBaseItemCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  // The ONE version ordinary users see. Swapped atomically on publish.
+  publishedVersionId String?                 @unique
+  publishedVersion   KnowledgeBaseItemVersion? @relation("KnowledgeBasePublishedVersion", fields: [publishedVersionId], references: [id], onDelete: Restrict)
+  firstPublishedAt   DateTime?
+  lastPublishedAt    DateTime?
+  archivedAt         DateTime?
+  archivedById       String?
+  lastReviewedAt     DateTime?
+  nextReviewAt       DateTime?
+  // Stable import identity ("zip:<normalized relative path>") — the
+  // idempotency key of lib/knowledge-base/import-service.ts.
+  sourceKey          String?                 @unique
+  sourceOriginalName String?
+  sourceTicketId     String?
+  sourceTicket       Ticket?                 @relation("KnowledgeBaseSourceTicket", fields: [sourceTicketId], references: [id], onDelete: SetNull)
+  createdAt          DateTime                @default(now())
+  updatedAt          DateTime                @updatedAt
+
+  versions               KnowledgeBaseItemVersion[] @relation("KnowledgeBaseItemVersions")
+  ticketCategoryMappings KnowledgeBaseItemTicketCategory[]
+  ticketLinks            KnowledgeBaseTicketLink[]
+  relatedItems           KnowledgeBaseRelatedItem[] @relation("KnowledgeBaseRelatedFrom")
+  relatedFrom            KnowledgeBaseRelatedItem[] @relation("KnowledgeBaseRelatedTo")
+  feedback               KnowledgeBaseFeedback[]
+  usageDaily             KnowledgeBaseUsageDaily[]
+  files                  KnowledgeBaseFile[]
+
+  @@index([status, categoryId])
+  @@index([owningDepartmentId])
+  @@index([createdById])
+  @@index([nextReviewAt])
+}
+
+model KnowledgeBaseItemVersion {
+  id               String                        @id @default(cuid())
+  itemId           String
+  item             KnowledgeBaseItem             @relation("KnowledgeBaseItemVersions", fields: [itemId], references: [id], onDelete: Cascade)
+  versionNumber    Int
+  // At most ONE open (DRAFT/IN_REVIEW) and ONE PUBLISHED version per item —
+  // raw partial unique indexes in the migration.
+  status           KnowledgeBaseVersionStatus    @default(DRAFT)
+  // FAQ: title = question, bodyHtml = answer.
+  title            String
+  summary          String?                       @db.Text
+  tags             String[]                      @default([])
+  keywords         String[]                      @default([])
+  // Sanitized server-side (lib/knowledge-base/sanitize.ts) before storage.
+  bodyHtml         String?                       @db.Text
+  bodyText         String?                       @db.Text
+  articleKind      KnowledgeBaseArticleKind?
+  fileId           String?
+  file             KnowledgeBaseFile?            @relation("KnowledgeBaseVersionDocument", fields: [fileId], references: [id], onDelete: Restrict)
+  pageCount        Int?
+  extractionStatus KnowledgeBaseExtractionStatus @default(NOT_APPLICABLE)
+  extractionError  String?
+  extractedAt      DateTime?
+  changeSummary    String?                       @db.Text
+  authorId         String?
+  author           User?                         @relation("KnowledgeBaseVersionAuthor", fields: [authorId], references: [id], onDelete: SetNull)
+  submittedAt      DateTime?
+  submittedById    String?
+  reviewDecision   String?
+  reviewNote       String?                       @db.Text
+  reviewedAt       DateTime?
+  reviewedById     String?
+  publishedAt      DateTime?
+  publishedById    String?
+  supersededAt     DateTime?
+  // Normalized title + tags + keywords (trigram typo tolerance).
+  searchTitleNorm  String?                       @db.Text
+  searchVector     Unsupported("tsvector")?
+  createdAt        DateTime                      @default(now())
+  updatedAt        DateTime                      @updatedAt
+
+  publishedFor KnowledgeBaseItem?             @relation("KnowledgeBasePublishedVersion")
+  pages        KnowledgeBaseDocumentPage[]
+  attachments  KnowledgeBaseVersionAttachment[]
+  ticketLinks  KnowledgeBaseTicketLink[]
+  feedback     KnowledgeBaseFeedback[]
+
+  @@unique([itemId, versionNumber])
+  @@index([itemId, status])
+  @@index([fileId])
+}
+
+model KnowledgeBaseFile {
+  id               String                @id @default(cuid())
+  kind             KnowledgeBaseFileKind
+  // Owning item (management scope + cleanup); a file is never shared
+  // between items.
+  itemId           String?
+  item             KnowledgeBaseItem?    @relation(fields: [itemId], references: [id], onDelete: SetNull)
+  // Server-generated path relative to <UPLOAD_DIR>/knowledge-base. Unique,
+  // immutable: a file is never overwritten or reused for other bytes.
+  storedPath       String                @unique
+  originalFilename String
+  mimeType         String
+  sizeBytes        Int
+  sha256           String
+  uploadedById     String?
+  uploadedBy       User?                 @relation("KnowledgeBaseFileUploadedBy", fields: [uploadedById], references: [id], onDelete: SetNull)
+  createdAt        DateTime              @default(now())
+
+  documentVersions KnowledgeBaseItemVersion[]       @relation("KnowledgeBaseVersionDocument")
+  versionLinks     KnowledgeBaseVersionAttachment[]
+
+  @@index([sha256])
+  @@index([itemId])
+}
+
+// Images/attachments a given (article/FAQ) version references — a file is
+// served to ordinary users only through the item's PUBLISHED version.
+model KnowledgeBaseVersionAttachment {
+  versionId String
+  version   KnowledgeBaseItemVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  fileId    String
+  file      KnowledgeBaseFile        @relation(fields: [fileId], references: [id], onDelete: Restrict)
+
+  @@id([versionId, fileId])
+  @@index([fileId])
+}
+
+model KnowledgeBaseDocumentPage {
+  id           String                   @id @default(cuid())
+  versionId    String
+  version      KnowledgeBaseItemVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  pageNumber   Int
+  text         String                   @db.Text
+  searchVector Unsupported("tsvector")?
+
+  @@unique([versionId, pageNumber])
+}
+
+model KnowledgeBaseItemTicketCategory {
+  itemId           String
+  item             KnowledgeBaseItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  ticketCategoryId String
+  ticketCategory   TicketCategory    @relation(fields: [ticketCategoryId], references: [id], onDelete: Cascade)
+  createdById      String?
+  createdAt        DateTime          @default(now())
+
+  @@id([itemId, ticketCategoryId])
+  @@index([ticketCategoryId])
+}
+
+model KnowledgeBaseCategoryTicketCategory {
+  categoryId           String
+  category             KnowledgeBaseCategory @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  ticketCategoryId     String
+  ticketCategory       TicketCategory        @relation(fields: [ticketCategoryId], references: [id], onDelete: Cascade)
+  // false: applies to items directly in this category only; true: also to
+  // items in every descendant sub-category.
+  includeSubcategories Boolean               @default(false)
+  createdById          String?
+  createdAt            DateTime              @default(now())
+
+  @@id([categoryId, ticketCategoryId])
+  @@index([ticketCategoryId])
+}
+
+model KnowledgeBaseTicketLink {
+  id         String                    @id @default(cuid())
+  ticketId   String
+  ticket     Ticket                    @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  itemId     String
+  item       KnowledgeBaseItem         @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  // The published version at link time (historical traceability only).
+  versionId  String?
+  version    KnowledgeBaseItemVersion? @relation(fields: [versionId], references: [id], onDelete: SetNull)
+  linkedById String?
+  linkedBy   User?                     @relation("KnowledgeBaseTicketLinkedBy", fields: [linkedById], references: [id], onDelete: SetNull)
+  createdAt  DateTime                  @default(now())
+
+  @@unique([ticketId, itemId])
+  @@index([itemId])
+}
+
+model KnowledgeBaseRelatedItem {
+  itemId        String
+  item          KnowledgeBaseItem @relation("KnowledgeBaseRelatedFrom", fields: [itemId], references: [id], onDelete: Cascade)
+  relatedItemId String
+  relatedItem   KnowledgeBaseItem @relation("KnowledgeBaseRelatedTo", fields: [relatedItemId], references: [id], onDelete: Cascade)
+  createdAt     DateTime          @default(now())
+
+  @@id([itemId, relatedItemId])
+  @@index([relatedItemId])
+}
+
+model KnowledgeBaseFeedback {
+  id        String                    @id @default(cuid())
+  itemId    String
+  item      KnowledgeBaseItem         @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User                      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  versionId String?
+  version   KnowledgeBaseItemVersion? @relation(fields: [versionId], references: [id], onDelete: SetNull)
+  helpful   Boolean
+  comment   String?                   @db.Text
+  createdAt DateTime                  @default(now())
+  updatedAt DateTime                  @updatedAt
+
+  @@unique([itemId, userId])
+}
+
+// Aggregated per-item daily counters — no user ids, no ticket text.
+model KnowledgeBaseUsageDaily {
+  itemId       String
+  item         KnowledgeBaseItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  day          DateTime          @db.Date
+  views        Int               @default(0)
+  uniqueViews  Int               @default(0)
+  downloads    Int               @default(0)
+  impressions  Int               @default(0)
+  clicks       Int               @default(0)
+  ticketLinks  Int               @default(0)
+  replyInserts Int               @default(0)
+  selfResolved Int               @default(0)
+
+  @@id([itemId, day])
+  @@index([day])
+}
+
+// Short-lived de-duplication marks (unique view / self-resolution per user
+// per day). Purged after 35 days; never reported.
+model KnowledgeBaseUsageMark {
+  itemId String
+  userId String
+  kind   String
+  day    DateTime @db.Date
+
+  @@id([itemId, userId, kind, day])
+  @@index([day])
+}
+
+// Standalone Knowledge Base search terms, aggregated per day — no user ids;
+// never fed from Ticket forms. Retained 180 days.
+model KnowledgeBaseSearchStat {
+  day         DateTime @db.Date
+  queryKey    String
+  searches    Int      @default(0)
+  zeroResults Int      @default(0)
+
+  @@id([day, queryKey])
+}
+
+model KnowledgeBaseSynonym {
+  id        String   @id @default(cuid())
+  term      String
+  termKey   String   @unique
+  synonyms  String[] @default([])
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model KnowledgeBaseAuditLog {
+  id         String   @id @default(cuid())
+  entityType String
+  entityId   String
+  itemId     String?
+  action     String
+  actorId    String?
+  actor      User?    @relation("KnowledgeBaseAuditActor", fields: [actorId], references: [id], onDelete: SetNull)
+  metadata   Json?
+  createdAt  DateTime @default(now())
+
+  @@index([itemId, createdAt])
+  @@index([entityType, entityId])
+  @@index([createdAt])
+}
+
+model KnowledgeBaseImportRun {
+  id               String                    @id @default(cuid())
+  status           KnowledgeBaseImportStatus @default(UPLOADED)
+  sourceFilename   String
+  sourceSha256     String
+  sourceSize       Int
+  // Relative to <UPLOAD_DIR>/knowledge-base; kept until the run finishes so
+  // an interrupted preview/apply can resume.
+  archivePath      String?
+  publishOnImport  Boolean                   @default(false)
+  createdById      String?
+  createdBy        User?                     @relation("KnowledgeBaseImportCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  appliedById      String?
+  summary          Json?
+  error            String?                   @db.Text
+  // Cooperative processing lease (see processImportRun).
+  leaseUntil       DateTime?
+  previewedAt      DateTime?
+  applyRequestedAt DateTime?
+  finishedAt       DateTime?
+  createdAt        DateTime                  @default(now())
+  updatedAt        DateTime                  @updatedAt
+
+  entries KnowledgeBaseImportEntry[]
+
+  @@index([sourceSha256])
+  @@index([createdAt])
+}
+
+model KnowledgeBaseImportEntry {
+  id                String                        @id @default(cuid())
+  runId             String
+  run               KnowledgeBaseImportRun        @relation(fields: [runId], references: [id], onDelete: Cascade)
+  entryIndex        Int
+  // NFC-normalized full path inside the archive + the raw name bytes (hex).
+  sourcePath        String
+  rawNameHex        String
+  wasDecomposed     Boolean                       @default(false)
+  relativePath      String?
+  fileName          String?
+  title             String?
+  categoryPath      String[]                      @default([])
+  proposedAction    KnowledgeBaseImportAction
+  mimeType          String?
+  sizeBytes         Int?
+  sha256            String?
+  pageCount         Int?
+  extractionStatus  KnowledgeBaseExtractionStatus @default(NOT_APPLICABLE)
+  extractionError   String?
+  matchItemId       String?
+  notes             String[]                      @default([])
+  validationErrors  String[]                      @default([])
+  confirmNewVersion Boolean                       @default(false)
+  outcome           KnowledgeBaseImportOutcome    @default(PENDING)
+  outcomeMessage    String?
+  itemId            String?
+  versionId         String?
+  processedAt       DateTime?
+
+  @@unique([runId, entryIndex])
+  @@index([runId, outcome])
 }

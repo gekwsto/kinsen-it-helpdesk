@@ -62,6 +62,13 @@ services:
       NODE_ENV: production
     volumes:
       - ./ops-output:/out
+      # Knowledge Base import CLI (dist/ops/kb-import.cjs): the SAME persistent
+      # uploads volume as the app (UPLOAD_DIR=./storage/uploads → /app/storage/uploads),
+      # so imported files are never written into this container's ephemeral
+      # layer (the CLI refuses to run unless this is a verified mount), and a
+      # read-only inbox for the archive to import (place it in ./kb-import on the host).
+      - ./uploads:/app/storage/uploads
+      - ./kb-import:/import:ro
     networks:
       - kinsen-helpdesk-net
 
