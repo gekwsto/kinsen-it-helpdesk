@@ -113,6 +113,13 @@ async function main() {
     // ── Fixtures ──
     const dept = await createDepartment({ name: `BV Attach Dept ${RUN_ID}`, slug: `bv-attach-${RUN_ID}` });
     cleanup.deptIds.push(dept.id);
+    // The Ticket's destination: an explicitly created, fully configured
+    // Department (createDepartment seeds its Ticket statuses/priorities) with
+    // its own Category — selected explicitly in the form below, never left to
+    // whatever Departments happen to exist locally.
+    const destDept = await createDepartment({ name: `BV Attach Support ${RUN_ID}`, slug: `bv-attach-support-${RUN_ID}` });
+    cleanup.deptIds.push(destDept.id);
+    const destCategory = await prisma.ticketCategory.create({ data: { name: `BV Attach Category ${RUN_ID}`, departmentId: destDept.id } });
     const perms = (await prisma.rolePermission.findMany({ where: { roleKey: "DEPARTMENT_ADMIN" }, select: { permission: { select: { key: true } } } })).map((r) => r.permission.key);
     const role = await prisma.customRole.create({ data: { key: `BV_ATTACH_${RUN_ID}`, name: `BV Attach ${RUN_ID}`, isBuiltIn: false, scope: "DEPARTMENT" as any, isActive: true } });
     cleanup.roleKey = role.key; cleanup.roleId = role.id;
@@ -249,6 +256,10 @@ async function main() {
     console.log("\n=== Ticket create (staged) and reply composer ===\n");
     await page.goto(`${BASE_URL}/tickets/new`);
     await page.waitForSelector(ZONE, { timeout: 30000 });
+    await page.getByTestId("ticket-destination-department").click();
+    await page.getByRole("option", { name: new RegExp(`BV Attach Support ${RUN_ID}`) }).click();
+    await page.getByTestId("ticket-category").click();
+    await page.getByRole("option", { name: destCategory.name }).click();
     await page.fill("#title", `BV Attach Ticket ${RUN_ID}`);
     await page.fill("#description", "Email files attached via drag and drop.");
     await drop(page, ZONE, [MIXED[0], MIXED[3]]);

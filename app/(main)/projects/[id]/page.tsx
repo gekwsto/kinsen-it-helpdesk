@@ -442,7 +442,11 @@ export default async function ProjectDetailPage({
     // lg:grid-cols-3 (Activities + a right-hand rail of Related Tickets/
     // Success Target/Linked Goals) distributes that width proportionally
     // on its own, nothing here needs to pre-guess a cap for it.
-    <div className="space-y-6">
+    // Mobile order (owner decision 2026-12-18): Overview → … → Activities →
+    // Related Tickets. Below lg the Overview grid and the right rail use
+    // `display: contents`, so their children join this flex column and
+    // Related Tickets is ordered after Activities; lg and up is unchanged.
+    <div className="flex flex-col gap-6">
       {/* Breadcrumb */}
       <div className="flex items-center gap-1.5 text-sm text-muted-foreground">
         <Link href="/projects" className="hover:text-foreground">
@@ -475,11 +479,10 @@ export default async function ProjectDetailPage({
           lg:col-span-2/1 ratio Activities/rail already used below this
           (now removed) grid, rather than inventing a new one. Below
           lg: (tablet and mobile) this single implicit column stacks the
-          two in DOM order — Overview, then the Related Tickets group —
-          exactly the required "Overview → Related Tickets → Activities"
-          order once Activities (now its own full-width block further
-          down the page) follows. */}
-      <div className="grid gap-6 lg:grid-cols-3">
+          two in DOM order on lg and up. Below lg this grid is
+          `display: contents` and Related Tickets moves after Activities
+          (see the order classes on the rail and the block after Activities). */}
+      <div className="contents lg:grid lg:gap-6 lg:grid-cols-3">
         <div className="lg:col-span-2">
           {/* Project Overview — a single card replacing the old
               "Project Details" + "Project Request Setup" side-by-side pair.
@@ -1069,7 +1072,8 @@ export default async function ProjectDetailPage({
           </Card>
         </div>
 
-        <div className="space-y-4">
+        <div className="contents lg:block lg:space-y-4">
+          <div className="order-1 lg:order-none">
           <ProjectRelatedTicketsCard
             projectId={project.id}
             projectTitle={project.title}
@@ -1077,7 +1081,10 @@ export default async function ProjectDetailPage({
             departmentId={project.departmentId}
             canLinkTickets={canLinkTickets}
           />
+          </div>
 
+          {(project.successTarget || project.yearlyGoals.length > 0) && (
+          <div className="space-y-4">
           {project.successTarget && (
             <Card>
               <CardHeader className="pb-3">
@@ -1125,6 +1132,8 @@ export default async function ProjectDetailPage({
                 })}
               </CardContent>
             </Card>
+          )}
+          </div>
           )}
         </div>
       </div>
@@ -1181,8 +1190,9 @@ export default async function ProjectDetailPage({
 
       {/* Full-width below — chronological/list content that can grow
           arbitrarily tall (a long note thread, many attachments), which
-          fits page width better than a narrower column. */}
-      <div className="space-y-4">
+          fits page width better than a narrower column. Ordered after
+          Related Tickets below lg (Related Tickets follows Activities). */}
+      <div className="space-y-4 order-2 lg:order-none">
         <EntityAttachments
           apiBasePath={`/api/projects/${project.id}`}
           initialAttachments={attachments.map((a) => ({ ...a, createdAt: a.createdAt.toISOString() }))}

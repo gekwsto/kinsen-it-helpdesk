@@ -106,7 +106,6 @@ async function main() {
     }).catch(() => {});
 
     const requestsPOST = (await import("@/app/api/project-requests/route")).POST;
-    const intermediateApprovalPOST = (await import("@/app/api/project-requests/[id]/intermediate-approval/route")).POST;
     const approvalPOST = (await import("@/app/api/project-requests/[id]/approval/route")).POST;
     const setupPOST = withImplementedBy("setup", (await import("@/app/api/project-requests/[id]/project/route")).POST);
     const activitiesPOST = withImplementedBy("activity", (await import("@/app/api/activities/route")).POST);
@@ -129,14 +128,19 @@ async function main() {
         teamConcerned: "Engineering",
         expectedBenefits: "Benefits text long enough for validation.",
         replacesExisting: false,
-        intermediateApproverIds: [admin.id],
+        // The admin submits this fixture request, so it cannot also be its own
+        // intermediate approver (rejected with "self_approver"). The opt-out
+        // available to every requester is used instead.
+        intermediateApproverIds: [],
+        skipIntermediateApproval: true,
         departmentId: dept.id,
       })
     );
     const submitted = await submitRes.json();
+    if (submitRes.status !== 201) throw new Error(`Fixture setup failed: request submission returned ${submitRes.status} ${JSON.stringify(submitted)}`);
     requestIds.push(submitted.id);
-    await intermediateApprovalPOST(jsonReq({ decision: "approve" }), { params: Promise.resolve({ id: submitted.id }) });
-    await approvalPOST(jsonReq({ decision: "approve", businessAssessment: "fixture" }), { params: Promise.resolve({ id: submitted.id }) });
+    const approveRes = await approvalPOST(jsonReq({ decision: "approve", businessAssessment: "fixture" }), { params: Promise.resolve({ id: submitted.id }) });
+    if (approveRes.status !== 200) throw new Error(`Fixture setup failed: final approval returned ${approveRes.status}`);
     const setupRes = await setupPOST(
       jsonReq({ title: `${TAG} request`, description: "fixture", ownerIds: [admin.id], expectedStartDate: "2026-01-01", expectedFinishDate: "2026-01-05", expenseTypeId: expenseType.id }),
       { params: Promise.resolve({ id: submitted.id }) }

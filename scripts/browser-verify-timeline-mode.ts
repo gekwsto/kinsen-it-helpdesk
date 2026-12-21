@@ -51,6 +51,13 @@ function check(label: string, ok: boolean, detail?: string) {
 const D = (s: string) => new Date(`${s}T00:00:00.000Z`);
 const same = (a: Date | null, b: Date | null) => (a?.getTime() ?? null) === (b?.getTime() ?? null);
 
+// Resource Planning PATCHes carry, besides the mode's own two date fields,
+// a `resourcePlanningMode` marker (added with the Out of Office conflict
+// check, commit 041c6d8) telling the server this is a Resource Planning move.
+// Assert exactly those keys and the marker's value — still proving no field
+// from the OTHER timeline mode is written.
+const rpBodyIs = (body: Record<string, unknown>, dateKeys: string[], mode: "expected" | "actual") =>
+  JSON.stringify(Object.keys(body).sort()) === JSON.stringify([...dateKeys, "resourcePlanningMode"].sort()) && body.resourcePlanningMode === mode;
 const isCanonical = (d: Date | null) => !!d && d.toISOString().endsWith("T00:00:00.000Z");
 
 async function login(browser: Browser, email: string, timezoneId?: string): Promise<Page> {
@@ -404,7 +411,7 @@ async function main() {
     res = await dragSaved(page, a3Bar, pxPerDay * 2, `/api/activities/${a3.id}`);
     const a3After = await prisma.projectActivity.findUniqueOrThrow({ where: { id: a3.id } });
     // Same canonical shift as the Gantt (lib/date-only.ts): exact UTC midnight.
-    check("RP drag sends ONLY Expected fields and persists Expected +2d (Jan 7–9 at exact UTC midnight)", res.ok() && JSON.stringify(Object.keys(res.request().postDataJSON()).sort()) === JSON.stringify(["expectedFinishDate", "expectedStartDate"]) && same(a3After.expectedStartDate, D("2027-01-07")) && same(a3After.expectedFinishDate, D("2027-01-09")), `${a3After.expectedStartDate?.toISOString()}`);
+    check("RP drag sends ONLY Expected fields and persists Expected +2d (Jan 7–9 at exact UTC midnight)", res.ok() && rpBodyIs(res.request().postDataJSON(), ["expectedFinishDate", "expectedStartDate"], "expected") && same(a3After.expectedStartDate, D("2027-01-07")) && same(a3After.expectedFinishDate, D("2027-01-09")), `${a3After.expectedStartDate?.toISOString()}`);
     check("...Actual dates unchanged", same(a3After.startDate, a3Before.startDate) && same(a3After.dueDate, a3Before.dueDate));
     await page.reload();
     await toggle.waitFor();
@@ -423,7 +430,7 @@ async function main() {
     const a1RpBefore = await prisma.projectActivity.findUniqueOrThrow({ where: { id: a1.id } });
     res = await dragSaved(page, a1RpBar, dayCellWidth, `/api/activities/${a1.id}`);
     const a1RpAfter = await prisma.projectActivity.findUniqueOrThrow({ where: { id: a1.id } });
-    check("RP Actual drag sends startDate/dueDate only, moves Actual +1 day, leaves Expected unchanged", res.ok() && JSON.stringify(Object.keys(res.request().postDataJSON()).sort()) === JSON.stringify(["dueDate", "startDate"]) && a1RpAfter.startDate!.toISOString() === shiftDateOnly(a1RpBefore.startDate!, 1) && isCanonical(a1RpAfter.dueDate) && same(a1RpAfter.expectedStartDate, a1RpBefore.expectedStartDate) && same(a1RpAfter.expectedFinishDate, a1RpBefore.expectedFinishDate), JSON.stringify(res.request().postDataJSON()));
+    check("RP Actual drag sends startDate/dueDate only, moves Actual +1 day, leaves Expected unchanged", res.ok() && rpBodyIs(res.request().postDataJSON(), ["dueDate", "startDate"], "actual") && a1RpAfter.startDate!.toISOString() === shiftDateOnly(a1RpBefore.startDate!, 1) && isCanonical(a1RpAfter.dueDate) && same(a1RpAfter.expectedStartDate, a1RpBefore.expectedStartDate) && same(a1RpAfter.expectedFinishDate, a1RpBefore.expectedFinishDate), JSON.stringify(res.request().postDataJSON()));
 
     console.log("\n=== Manual Expected Days survive date-only operations (request-origin Activity) ===\n");
     {

@@ -52,6 +52,7 @@ const MODULE_LABELS: Record<string, string> = {
   admin: "Administration",
   department: "Department",
   projectRequests: "Project Requests",
+  knowledgeBase: "Knowledge Base",
 };
 
 // Global-role-only permissions (GLOBAL_ONLY_PERMISSION_KEYS, shared with the

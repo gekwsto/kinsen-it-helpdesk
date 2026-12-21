@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
-import { useForm } from "react-hook-form";
+import { useForm, useWatch, type Control } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { toast } from "sonner";
@@ -26,6 +26,7 @@ import { SimpleCommentBox } from "@/components/tickets/simple-comment-box";
 import { ProjectCreateDialog } from "@/components/projects/project-create-dialog";
 import { ActivityCreateDialog } from "@/components/activities/activity-create-dialog";
 import { SHOW_SUBDEPARTMENT_SHARE_CHECKBOX } from "@/lib/ticket-sharing-ui";
+import { KbTicketSuggestions } from "@/components/knowledge-base/kb-ticket-suggestions";
 
 /**
  * Pure decision logic (exported so it's the SAME function both the
@@ -114,6 +115,17 @@ const createTicketFormSchema = createTicketSchema.extend({
   departmentId: z.string().min(1, "Department is required"),
 });
 type CreateTicketFormValues = z.infer<typeof createTicketFormSchema>;
+
+/**
+ * Feeds the typed title/description to the Knowledge Base suggestions.
+ * useWatch keeps the per-keystroke re-render inside this small component;
+ * watch() in the form body would re-render the whole Create Ticket form on
+ * every keystroke in those two fields.
+ */
+function KbSuggestionsForForm({ control, departmentId, ticketCategoryId }: { control: Control<CreateTicketFormValues>; departmentId?: string | null; ticketCategoryId?: string | null }) {
+  const [title, description] = useWatch({ control, name: ["title", "description"] });
+  return <KbTicketSuggestions departmentId={departmentId} ticketCategoryId={ticketCategoryId} title={title} description={description} />;
+}
 
 interface TicketFormProject {
   id: string;
@@ -210,6 +222,7 @@ export function CreateTicketForm({
     handleSubmit,
     setValue,
     watch,
+    control,
     formState: { errors },
   } = useForm<CreateTicketFormValues>({
     resolver: zodResolver(createTicketFormSchema),
@@ -556,6 +569,9 @@ export function CreateTicketForm({
             </CardContent>
           </Card>
 
+          {/* Knowledge Base suggestions — advisory only; never blocks submission. */}
+          <KbSuggestionsForForm control={control} departmentId={selectedDepartmentId} ticketCategoryId={watch("categoryId")} />
+
           {/* Attachments */}
           <Card>
             <CardHeader className="pb-3">
@@ -672,7 +688,7 @@ export function CreateTicketForm({
               <div className="space-y-1.5">
                 <Label>Category</Label>
                 <Select value={watch("categoryId") ?? ""} onValueChange={(v) => setValue("categoryId", v)}>
-                  <SelectTrigger>
+                  <SelectTrigger data-testid="ticket-category">
                     <SelectValue placeholder="Select category…" />
                   </SelectTrigger>
                   <SelectContent>

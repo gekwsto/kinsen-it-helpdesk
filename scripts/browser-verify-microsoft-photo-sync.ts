@@ -69,6 +69,22 @@ function check(label: string, condition: boolean) {
 }
 
 function attachConsoleAndNetworkCapture(page: Page, consoleErrors: string[], failedRequests: string[]) {
+  // A static `/_next/static/` script (mostly a <Link> viewport prefetch) that
+  // the browser aborts WHILE this test's own page.goto()/page.reload() is in
+  // progress was cancelled by the test's navigation — the same class as the
+  // aborted `_rsc=` prefetches below. Any other failure still counts.
+  let testNavigating = 0;
+  for (const m of ["goto", "reload"] as const) {
+    const original = (page[m] as (...a: unknown[]) => Promise<unknown>).bind(page);
+    (page as unknown as Record<string, unknown>)[m] = async (...args: unknown[]) => {
+      testNavigating++;
+      try {
+        return await original(...args);
+      } finally {
+        testNavigating--;
+      }
+    };
+  }
   page.on("console", (msg: ConsoleMessage) => {
     if (msg.type() === "error") consoleErrors.push(`[console] ${msg.text()}`);
   });
@@ -77,7 +93,9 @@ function attachConsoleAndNetworkCapture(page: Page, consoleErrors: string[], fai
     const isAborted = req.failure()?.errorText === "net::ERR_ABORTED";
     const isBenignAbortedPrefetch = isAborted && req.url().includes("_rsc=");
     const isBenignAbortedNotificationPoll = isAborted && req.url().includes("/api/notifications") && req.method() === "GET";
-    if (!isBenignAbortedPrefetch && !isBenignAbortedNotificationPoll) {
+    const isBenignAbortedByTestNavigation =
+      isAborted && testNavigating > 0 && new URL(req.url()).pathname.startsWith("/_next/static/") && req.resourceType() === "script";
+    if (!isBenignAbortedPrefetch && !isBenignAbortedNotificationPoll && !isBenignAbortedByTestNavigation) {
       failedRequests.push(`[requestfailed] ${req.method()} ${req.url()} — ${req.failure()?.errorText}`);
     }
   });
@@ -104,6 +122,19 @@ async function findRenderedImage(page: Page, srcPrefix: string): Promise<{ src: 
     if (!match) return null;
     return { src: match.getAttribute("src") || "", naturalWidth: match.naturalWidth, naturalHeight: match.naturalHeight };
   }, srcPrefix);
+}
+
+// The app keeps realtime streams open, so "networkidle" is never reached.
+// Wait instead for the specific image the next check reads to be present and
+// decoded (the check itself still decides pass/fail).
+async function waitForRenderedImage(page: Page, srcPrefix: string): Promise<void> {
+  await page
+    .waitForFunction(
+      (prefix) => Array.from(document.querySelectorAll("img")).some((img) => img.getAttribute("src")?.startsWith(prefix) && img.complete && img.naturalWidth > 0),
+      srcPrefix,
+      { timeout: 30000 }
+    )
+    .catch(() => {});
 }
 
 async function main() {
@@ -186,7 +217,7 @@ async function main() {
     await loginAsCredentials(page, photoUser.email, TEST_PASSWORD);
     check("Login redirected away from /login", !page.url().includes("/login"));
 
-    await page.waitForLoadState("networkidle");
+    await waitForRenderedImage(page, RED_PIXEL_PNG);
     const headerImage = await findRenderedImage(page, RED_PIXEL_PNG);
     check("Topbar/header shows the synced Microsoft photo (matching src)", headerImage !== null);
     check("The header photo actually decoded/rendered (naturalWidth > 0)", (headerImage?.naturalWidth ?? 0) > 0);
@@ -194,7 +225,7 @@ async function main() {
     // ── 2. Full refresh — persistence check ──
     console.log("\nFull page refresh — confirming the photo persists (not a stale/initials fallback)...\n");
     await page.reload();
-    await page.waitForLoadState("networkidle");
+    await waitForRenderedImage(page, RED_PIXEL_PNG);
     const headerImageAfterRefresh = await findRenderedImage(page, RED_PIXEL_PNG);
     check("Photo still shows the SAME Microsoft photo after a full refresh", headerImageAfterRefresh !== null && (headerImageAfterRefresh.naturalWidth ?? 0) > 0);
 
@@ -253,12 +284,13 @@ async function main() {
     check("Admin login redirected away from /login", !adminPage.url().includes("/login"));
 
     await adminPage.goto(`${BASE_URL}/admin/users`);
-    await adminPage.waitForLoadState("networkidle");
+    await adminPage.locator('input[placeholder*="Search" i]').first().waitFor({ timeout: 30000 }).catch(() => {});
     const searchBox = adminPage.locator('input[placeholder*="Search" i]').first();
     if (await searchBox.count() > 0) {
       await searchBox.fill(photoUser.email);
-      await adminPage.waitForTimeout(400);
     }
+    // The search is server-side; wait for the user's image instead of a fixed 400 ms.
+    await waitForRenderedImage(adminPage, RED_PIXEL_PNG);
     const usersPageImage = await findRenderedImage(adminPage, RED_PIXEL_PNG);
     check("Admin Users page shows the correct Microsoft-sourced photo for this user", usersPageImage !== null);
 
@@ -266,8 +298,8 @@ async function main() {
     console.log("\nChecking the MANUAL-avatar test user shows THEIR distinct photo, not the Microsoft one, on the Users page...\n");
     if (await searchBox.count() > 0) {
       await searchBox.fill(manualUser.email);
-      await adminPage.waitForTimeout(400);
     }
+    await waitForRenderedImage(adminPage, BLUE_PIXEL_PNG);
     const manualUserImage = await findRenderedImage(adminPage, BLUE_PIXEL_PNG);
     check("Manual-avatar user renders THEIR OWN distinct (blue) photo", manualUserImage !== null);
     if (await searchBox.count() > 0) await searchBox.fill("");

@@ -174,6 +174,31 @@ async function main() {
       if (res.status() >= 400 && !res.url().includes("/api/activities/") ) failedRequests.push(`${res.status()} ${res.url()}`);
     });
     const patchLog: { url: string; status: number; body: string }[] = [];
+    // Every PATCH the page ISSUES, with its outcome: a status once it
+    // responds, or the failure text if the browser dropped it. The timeline
+    // aborts a still-in-flight PATCH when a newer drag of the same activity
+    // fires (resource-timeline.tsx, activityAbortControllers), so under a
+    // slower server the superseded request legitimately never responds.
+    const patchRequests: { body: string; outcome: Promise<{ status?: number; failure?: string }> }[] = [];
+    page.on("request", (req) => {
+      if (req.method() !== "PATCH" || !req.url().includes("/api/activities/")) return;
+      patchRequests.push({
+        body: req.postData() ?? "",
+        outcome: new Promise((resolve) => {
+          const onFinished = async (r: typeof req) => {
+            if (r !== req) return;
+            page.off("requestfinished", onFinished); page.off("requestfailed", onFailed);
+            resolve({ status: (await r.response())?.status() });
+          };
+          const onFailed = (r: typeof req) => {
+            if (r !== req) return;
+            page.off("requestfinished", onFinished); page.off("requestfailed", onFailed);
+            resolve({ failure: r.failure()?.errorText ?? "failed" });
+          };
+          page.on("requestfinished", onFinished); page.on("requestfailed", onFailed);
+        }),
+      });
+    });
     page.on("response", async (res) => {
       if (res.request().method() === "PATCH" && res.url().includes("/api/activities/")) {
         patchLog.push({ url: res.url(), status: res.status(), body: res.request().postData() ?? "" });
@@ -308,19 +333,9 @@ async function main() {
     await prisma.projectActivity.update({ where: { id: sameRowActivity.id }, data: { startDate: monday, dueDate: wed } });
     await gotoBoard();
     before = patchLog.length;
+    const requestsBefore = patchRequests.length;
     // Second gesture starts right after the first drop, without waiting for
-    // its PATCH; then wait for both PATCH responses (event-driven).
-    const bothPatches = new Promise<void>((resolve) => {
-      let seen = 0;
-      const onResponse = (r: { url(): string; request(): { method(): string } }) => {
-        if (r.url().includes("/api/activities/") && r.request().method() === "PATCH" && ++seen === 2) {
-          page.off("response", onResponse);
-          resolve();
-        }
-      };
-      page.on("response", onResponse);
-      setTimeout(() => { page.off("response", onResponse); resolve(); }, 15000); // upper bound only — resolves as soon as both arrive
-    });
+    // its PATCH; then wait for both issued PATCHes to settle (event-driven).
     const sameRowBar = page.getByText("SameRow", { exact: false }).first();
     const leftBefore = await sameRowBar.evaluate((el) => el.getBoundingClientRect().left);
     await dragBar(page, page.getByText("SameRow", { exact: false }), { dxPx: 60, steps: 4, expect: "async" });
@@ -335,16 +350,34 @@ async function main() {
     );
     const firstPatchSettledBeforeSecondDrag = patchLog.length > before;
     await dragBar(page, page.getByText("SameRow", { exact: false }), { dxPx: 60, steps: 4, expect: "async" });
-    await bothPatches;
-    console.log(`  (first PATCH ${firstPatchSettledBeforeSecondDrag ? "had" : "had NOT"} responded when the second gesture started)`);
-    const rapidPatches = patchLog.slice(before);
-    check("Two rapid consecutive drags each fire their own PATCH (2 total)", rapidPatches.length === 2, rapidPatches);
-    check("Both rapid-drag PATCHes succeeded", rapidPatches.every((p) => p.status === 200));
+    // Bounded by the request count actually issued (the second drag's PATCH
+    // is issued synchronously on pointerup), then by each request's outcome.
+    // The page's "request" events reach this process asynchronously, so wait
+    // (event-driven, bounded) until the second drag's PATCH has been seen.
+    if (patchRequests.length < requestsBefore + 2) {
+      await new Promise<void>((resolve) => {
+        const onRequest = () => { if (patchRequests.length >= requestsBefore + 2) { page.off("request", onRequest); resolve(); } };
+        page.on("request", onRequest);
+        setTimeout(() => { page.off("request", onRequest); resolve(); }, 15000);
+      });
+    }
+    const rapidRequests = patchRequests.slice(requestsBefore);
+    const outcomes = await Promise.all(
+      rapidRequests.map((r) => Promise.race<{ status?: number; failure?: string }>([r.outcome, new Promise<{ status?: number; failure?: string }>((res) => setTimeout(() => res({ failure: "no outcome within 15s" }), 15000))]))
+    );
+    console.log(`  (first PATCH ${firstPatchSettledBeforeSecondDrag ? "had" : "had NOT"} responded when the second gesture started; outcomes: ${JSON.stringify(outcomes)})`);
+    check("Two rapid consecutive drags each fire their own PATCH (2 requests issued)", rapidRequests.length === 2, rapidRequests.map((r) => r.body));
+    check(
+      "The newer PATCH succeeded; the older one either succeeded or was aborted client-side as superseded (never an error status)",
+      outcomes.length === 2 && outcomes[1].status === 200 &&
+        (outcomes[0].status === 200 || (outcomes[0].status === undefined && /ERR_ABORTED|aborted/i.test(outcomes[0].failure ?? ""))),
+      outcomes
+    );
     const finalActivity = await prisma.projectActivity.findUnique({ where: { id: sameRowActivity.id }, select: { startDate: true } });
     // Both drags moved it forward: the second PATCH starts strictly after the
     // first (it compounded from the optimistic position), and the final DB
     // value is the second drag's — not reverted to only the first drag's.
-    const rapidStarts = rapidPatches.map((p) => new Date(JSON.parse(p.body).startDate as string).getTime());
+    const rapidStarts = rapidRequests.map((p) => new Date(JSON.parse(p.body).startDate as string).getTime());
     check(
       "Final DB state reflects BOTH drags compounding (not reverted to only the first drag's result)",
       rapidStarts.length === 2 && rapidStarts[0] > monday.getTime() && rapidStarts[1] > rapidStarts[0] &&

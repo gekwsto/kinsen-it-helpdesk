@@ -82,9 +82,11 @@ async function main() {
     check("Assigned import shows its Department and Workspace", (await page.getByTestId("project-belongs-to").innerText()).includes(`${TAG} Dept`) && (await page.getByTestId("project-implemented-by").innerText()).includes(`${TAG} Team`));
     v = await visit(page, `/projects/${bare.projectId}/edit`);
     check("Edit page renders for the unassigned import", v.status === 200 && !CRASH.test(v.text), v.text.slice(0, 200));
-    // Active workspace = the import's own Workspace: the workspace-less import is (correctly) not part of it.
-    await page.context().addCookies([{ name: "active_department_id", value: team.id, url: BASE_URL }]);
-    v = await visit(page, `/projects?search=${encodeURIComponent(TAG)}`);
+    // Scoped to the import's own Workspace: the workspace-less import is (correctly) not part of it.
+    // Since 9b0bfc8 the Project list no longer follows the header's active
+    // workspace (it is the union of every viewable Project); an explicit,
+    // permission-validated ?departmentId= is the list's own scoping control.
+    v = await visit(page, `/projects?departmentId=${team.id}&search=${encodeURIComponent(TAG)}`);
     check("Workspace-scoped list: shows the import implemented by it, not the Workspace-less one", !CRASH.test(v.text) && v.text.includes(`${TAG} Assigned`) && !v.text.includes(`${TAG} Unassigned`), v.text.slice(0, 300));
     await page.context().addCookies([{ name: "active_department_id", value: "ALL", url: BASE_URL }]);
     v = await visit(page, `/projects?search=${encodeURIComponent(TAG)}`);

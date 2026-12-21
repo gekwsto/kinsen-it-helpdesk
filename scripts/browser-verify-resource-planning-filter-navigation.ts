@@ -11,6 +11,9 @@
  *  R3  The final board reflects the filters (server-side narrowing).
  *  R4  Reset filters clears the data filters, keeps the department and the
  *      "Show eligible users" view option (unchanged contract).
+ *  K   Robustness (docs/known-issues.md KI-2): a single slow change
+ *      (repeated) settles on the selection, and an older navigation's late
+ *      response never overwrites the newer selection's board.
  *
  * The race is made deterministic test-side only: board RSC responses are
  * held ~4s (a slow network) so the later changes land while the first
@@ -124,6 +127,75 @@ async function main() {
     const u = new URL(page.url());
     check("R4. Reset filters clears status/priority, keeps department and 'Show eligible users'", u.searchParams.get("departmentId") === dept.id && u.searchParams.get("eligible") === "1" &&
       (await trig("rp-filter-status")) === "Any status" && (await trig("rp-filter-priority")) === "Any priority", { search: u.search, status: await trig("rp-filter-status"), priority: await trig("rp-filter-priority") });
+
+    console.log("\n=== K. Filter navigation robustness (KI-2) ===\n");
+    const SETTLE_MS = 20000; // pre-fix a lost render never settled at all
+    const settledRp = () => page.waitForFunction(() => {
+      const f = document.querySelector('[data-testid="rp-filters"]');
+      return !!f && f.getAttribute("aria-busy") !== "true" && !document.querySelector('[data-testid="rp-filters-updating"]');
+    }, null, { timeout: SETTLE_MS }).then(() => true).catch(() => false);
+    const isNavRsc = (r: { url(): string; headers(): Record<string, string> }) =>
+      r.url().includes("/projects/resource-planning?") && r.headers()["rsc"] === "1" && !r.headers()["next-router-prefetch"];
+    const holdNav = async (delays: number[]) => {
+      let n = 0;
+      await page.route("**/projects/resource-planning?**", async (route) => {
+        if (!isNavRsc(route.request())) return route.continue().catch(() => {});
+        const i = n++;
+        await new Promise((r) => setTimeout(r, delays[Math.min(i, delays.length - 1)]));
+        await route.continue().catch((e: Error) => { if (!/already handled/i.test(e.message)) throw e; });
+      });
+    };
+    const closedRp = () => page.waitForFunction(() => !document.querySelector('[role="listbox"]') && getComputedStyle(document.body).pointerEvents !== "none");
+    const startClean = async () => {
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      await page.goto(boardUrl);
+      await page.getByText(`BVRF TodoHigh ${RUN}`).first().waitFor({ timeout: 120000 });
+      await ready();
+    };
+    const boardState = async () => {
+      const text = await page.locator("main").innerText();
+      return { todoHigh: text.includes(`BVRF TodoHigh ${RUN}`), progLow: text.includes(`BVRF ProgLow ${RUN}`), status: await trig("rp-filter-status"), priority: await trig("rp-filter-priority") };
+    };
+
+    // K1 — single slow change, repeated: must settle on the selection.
+    for (let r = 0; r < 3; r++) {
+      await startClean();
+      await holdNav([2500]);
+      await pick("rp-filter-status", "In Progress");
+      const urlOk = await page.waitForURL((u) => u.searchParams.get("status") === "IN_PROGRESS", { timeout: SETTLE_MS }).then(() => true).catch(() => false);
+      const ok = await settledRp();
+      const st = await boardState();
+      check(`K1.${r + 1} single slow change settles: In Progress shown (ProgLow only), card not 'Updating…'`, urlOk && ok && st.status === "In Progress" && st.progLow && !st.todoHigh, { urlOk, ok, st });
+    }
+
+    // K3 — out-of-order responses: the older (status only) response is held
+    // longer than the newer (status + priority) one; it must not overwrite it.
+    await startClean();
+    const navDone: Promise<unknown>[] = [];
+    const onReq = (req: import("playwright").Request) => {
+      if (!isNavRsc(req)) return;
+      navDone.push(new Promise((res) => {
+        const off = (r: unknown) => { if (r === req) { page.off("requestfinished", off); page.off("requestfailed", off); res(null); } };
+        page.on("requestfinished", off); page.on("requestfailed", off);
+      }));
+    };
+    page.on("request", onReq);
+    await holdNav([5000, 300]);
+    await pick("rp-filter-status", "In Progress");
+    await closedRp();
+    await pick("rp-filter-priority", "High");
+    await page.waitForURL((u) => u.searchParams.get("status") === "IN_PROGRESS" && u.searchParams.get("priority") === "HIGH", { timeout: SETTLE_MS }).catch(() => {});
+    await Promise.race([Promise.all(navDone), new Promise((r) => setTimeout(r, SETTLE_MS))]);
+    page.off("request", onReq);
+    await page.evaluate(() => new Promise((r) => requestIdleCallback(() => requestIdleCallback(() => r(null)))));
+    const ok3 = await settledRp();
+    const st3 = await boardState();
+    const u3 = new URL(page.url());
+    check("K3a. both navigation responses arrived (older one last)", navDone.length >= 2, { requests: navDone.length });
+    check("K3b. out-of-order: newest selection (In Progress + High → no activity) still shown after the older response landed; settled",
+      ok3 && u3.searchParams.get("status") === "IN_PROGRESS" && u3.searchParams.get("priority") === "HIGH" && st3.status === "In Progress" && st3.priority === "High" && !st3.progLow && !st3.todoHigh,
+      { ok3, st3, search: u3.search });
+    await page.unrouteAll({ behavior: "ignoreErrors" });
   } finally {
     await browser.close();
     await prisma.projectActivity.deleteMany({ where: { projectId: project.id } }).catch(() => {});

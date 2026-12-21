@@ -141,3 +141,23 @@ input[type="number"] {
   margin-bottom: 0.75rem;
 }
 
+
+/* Knowledge Base article body (sanitized server-side HTML). */
+.kb-prose { line-height: 1.65; overflow-wrap: anywhere; }
+.kb-prose > * + * { margin-top: 0.75rem; }
+.kb-prose h1 { font-size: 1.5rem; font-weight: 700; margin-top: 1.5rem; }
+.kb-prose h2 { font-size: 1.25rem; font-weight: 700; margin-top: 1.25rem; }
+.kb-prose h3 { font-size: 1.1rem; font-weight: 600; margin-top: 1rem; }
+.kb-prose ul { list-style: disc; padding-left: 1.5rem; }
+.kb-prose ol { list-style: decimal; padding-left: 1.5rem; }
+.kb-prose li + li { margin-top: 0.25rem; }
+.kb-prose a { color: hsl(var(--primary)); text-decoration: underline; }
+.kb-prose img { max-width: 100%; height: auto; border-radius: 0.375rem; border: 1px solid hsl(var(--border)); }
+.kb-prose pre { background: hsl(var(--muted)); padding: 0.75rem 1rem; border-radius: 0.375rem; overflow-x: auto; font-size: 0.85rem; }
+.kb-prose code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; }
+.kb-prose :not(pre) > code { background: hsl(var(--muted)); padding: 0.1rem 0.3rem; border-radius: 0.25rem; }
+.kb-prose blockquote { border-left: 3px solid hsl(var(--border)); padding-left: 1rem; color: hsl(var(--muted-foreground)); }
+.kb-prose table { width: 100%; border-collapse: collapse; display: block; overflow-x: auto; }
+.kb-prose th, .kb-prose td { border: 1px solid hsl(var(--border)); padding: 0.4rem 0.6rem; text-align: left; vertical-align: top; }
+.kb-prose th { background: hsl(var(--muted)); font-weight: 600; }
+.kb-prose hr { border-color: hsl(var(--border)); }

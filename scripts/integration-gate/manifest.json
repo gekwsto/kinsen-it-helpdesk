@@ -1057,6 +1057,18 @@
     },
     "test-workspace-selector-search": {
       "mode": "standard"
+    },
+    "test-knowledge-base-core": {
+      "mode": "isolated"
+    },
+    "test-knowledge-base-import": {
+      "mode": "isolated"
+    },
+    "test-knowledge-base-import-cli": {
+      "mode": "isolated"
+    },
+    "test-knowledge-base-ticket-integration": {
+      "mode": "isolated"
     }
   }
 }

@@ -75,9 +75,19 @@ async function wheelScrollToBottom(page: Page, label: string) {
   for (let i = 0; i < 40; i++) {
     await page.mouse.wheel(0, 1600);
     await page.waitForTimeout(60);
-    const step = await page.evaluate(() => {
+    const step = await page.evaluate(({ x, y }) => {
       const main = document.querySelector("main");
+      // A wheel over a nested scroll container (e.g. the long people picker,
+      // max-h-48) scrolls THAT element first — normal browser scroll
+      // chaining. Record its position too, so a step that only moved the
+      // nested list is not mistaken for "main can't scroll any further".
+      let nested: number | null = null;
+      for (let n = document.elementFromPoint(x, y); n && n !== main; n = n.parentElement) {
+        const oy = getComputedStyle(n).overflowY;
+        if ((oy === "auto" || oy === "scroll") && n.scrollHeight > n.clientHeight) { nested = n.scrollTop; break; }
+      }
       return {
+        nested,
         win: window.scrollY,
         doc: document.documentElement.scrollTop,
         docScrollHeight: document.documentElement.scrollHeight,
@@ -85,7 +95,7 @@ async function wheelScrollToBottom(page: Page, label: string) {
         main: main?.scrollTop ?? null,
         mainScrollHeight: main?.scrollHeight ?? null,
       };
-    });
+    }, mainBox ?? { x: 0, y: 0 });
     console.log(`[${label}] wheel step ${i}:`, JSON.stringify(step));
     if (!capturedWindowScrollMoment && step.win !== 0) {
       capturedWindowScrollMoment = true;

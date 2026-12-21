@@ -23,6 +23,7 @@ import {
   PanelLeftOpen,
   BookOpen,
   FileText,
+  Library,
 } from "lucide-react";
 import { useState, useEffect } from "react";
 import type { NavVisibilityFlags } from "@/lib/services/department-scope-service";
@@ -54,6 +55,8 @@ interface NavItem {
 interface SidebarProps {
   userRole: Role;
   navFlags: NavVisibilityFlags;
+  /** Knowledge Base management links (lib/knowledge-base/authz.ts getKbNavFlags). Browsing is always visible. */
+  kbFlags?: { canManageKnowledgeBase: boolean; canAuthorKnowledgeBase: boolean };
 }
 
 // Shared sizing for every nav/footer row — one place to tune "comfortable
@@ -68,7 +71,7 @@ const NAV_ITEM_SIZE = "min-h-[44px] py-2.5 maxh-800:min-h-[40px] maxh-800:py-2 m
 const NAV_CHILD_SIZE = "min-h-[40px] py-2 maxh-800:min-h-[38px] maxh-800:py-1.5 maxh-700:min-h-[34px] maxh-700:py-1";
 const NAV_ICON_SIZE = "p-2.5 maxh-700:p-2";
 
-export function Sidebar({ userRole, navFlags }: SidebarProps) {
+export function Sidebar({ userRole, navFlags, kbFlags }: SidebarProps) {
   const [collapsed, setCollapsed] = useState(false);
   const [expandedItems, setExpandedItems] = useState<string[]>(["Tickets"]);
   // Help Guide is available to every user regardless of role/permissions —
@@ -164,6 +167,22 @@ export function Sidebar({ userRole, navFlags }: SidebarProps) {
         { label: "My Activities", href: "/my-activities", visible: navFlags.canViewActivities },
         { label: "Activity Gantt", href: "/activities/gantt", visible: navFlags.canViewActivityGantt },
         { label: "New Activity", href: "/activities/new", visible: navFlags.canCreateActivities },
+      ],
+    },
+    {
+      // Knowledge Base: browsing/search is available to EVERY signed-in user
+      // (no permission, Department or role condition — owner rule). Only the
+      // authoring/management links are permission-gated (server-computed
+      // kbFlags); every management page and API re-checks server-side.
+      label: "Knowledge Base",
+      href: "/knowledge-base",
+      icon: Library,
+      children: [
+        { label: "Knowledge Base Home", href: "/knowledge-base" },
+        { label: "Browse Articles", href: "/knowledge-base/browse" },
+        { label: "Frequently Asked Questions", href: "/knowledge-base/faq" },
+        { label: "My Articles", href: "/knowledge-base/mine", visible: kbFlags?.canAuthorKnowledgeBase ?? false },
+        { label: "Manage Knowledge Base", href: "/knowledge-base/manage", visible: kbFlags?.canManageKnowledgeBase ?? false },
       ],
     },
     {

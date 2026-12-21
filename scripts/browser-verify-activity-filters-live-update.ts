@@ -108,8 +108,13 @@ async function main() {
     check("Login redirected away from /login", !page.url().includes("/login"));
 
     console.log("\nNavigating to /activities?view=list (list view — easiest to assert row text against)...\n");
-    await page.goto(`${BASE_URL}/activities?view=list&pageSize=100`);
-    await page.waitForLoadState("networkidle");
+    // The list is scoped to the header's active workspace; open the fixture
+    // Department as an explicit scoped view (?departmentId=), as the Ticket
+    // list suites do, so the result does not depend on the admin's workspace.
+    await page.goto(`${BASE_URL}/activities?view=list&pageSize=100&departmentId=${dept.id}`);
+    // The page keeps realtime streams open, so "networkidle" is never reached;
+    // wait for the list content the checks below read.
+    await page.locator(`text=${overdueActivity.title}`).first().waitFor({ timeout: 30000 }).catch(() => {});
 
     // A marker that only survives client-side navigation — a hard page
     // reload/full navigation always re-evaluates the page script from
@@ -203,9 +208,9 @@ async function main() {
 
     console.log("\nBrowser back navigation restores the previous filter state...\n");
     await page.goBack();
-    await page.waitForLoadState("networkidle");
-    // React's commit of the new RSC payload can land a beat after
-    // "networkidle" — wait for the actual DOM content instead of a fixed
+    // React's commit of the new RSC payload is confirmed by the restored
+    // content ("networkidle" is never reached with open realtime streams) —
+    // wait for the actual DOM content instead of a fixed
     // delay, matching how every other step in this script already confirms
     // content, not just network state.
     await page.waitForFunction(

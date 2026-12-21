@@ -104,7 +104,9 @@ async function main() {
 
     console.log("\nNavigating to /admin/microsoft-mappings...\n");
     await page.goto(`${BASE_URL}/admin/microsoft-mappings`);
-    await page.waitForLoadState("networkidle");
+    // "networkidle" is never reached with the app's open realtime streams;
+    // wait for the seeded row the checks below read.
+    await page.locator("tr", { hasText: TITLE }).first().waitFor({ timeout: 30000 }).catch(() => {});
     check("Job Titles panel renders", (await page.locator("text=Job Titles — Auto-Discovery").count()) > 0);
 
     const row = page.locator("tr", { hasText: TITLE });
@@ -122,7 +124,14 @@ async function main() {
     // FIND-006: opening "Map" from a discovered Job Title auto-fills the
     // domain — the admin never types it (no domain input field exists at
     // all yet, per explicit scope: no domain-selector UI enabled today).
-    check("Domain is auto-filled (kinsen.gr) — admin never types it", (await page.locator("text=/Domain:\\s*kinsen\\.gr/").count()) > 0);
+    // With one allowed organization domain the dialog shows a fixed
+    // "Domain: kinsen.gr" badge; with several (kinsen.gr + saracakis.gr,
+    // lib/allowed-email-domains.ts) it shows a Domain picker. Either way the
+    // discovery domain must already be selected without the admin typing it.
+    const domainBadge = (await page.locator("text=/Domain:\\s*kinsen\\.gr/").count()) > 0;
+    const domainPicker = page.getByRole("dialog").locator("div.space-y-1\\.5", { has: page.getByText("Domain", { exact: true }) }).getByRole("combobox");
+    const pickerValue = (await domainPicker.count()) > 0 ? (await domainPicker.first().innerText()).trim() : "";
+    check("Domain is auto-filled (kinsen.gr) — admin never types it", domainBadge || pickerValue === "kinsen.gr");
 
     const dept = await prisma.department.findFirst({ where: { isActive: true }, select: { id: true, name: true } });
     check("A real active department exists to target", dept !== null);
@@ -151,7 +160,7 @@ async function main() {
 
     console.log("\nReloading to verify the row now shows Configured...\n");
     await page.reload();
-    await page.waitForLoadState("networkidle");
+    await page.locator("tr", { hasText: TITLE }).first().waitFor({ timeout: 30000 }).catch(() => {});
     const rowAfter = page.locator("tr", { hasText: TITLE });
     check("Row now shows 'Configured' after reload", (await rowAfter.locator("text=/Configured/").count()) > 0);
     check("'Map' quick action no longer shown for a configured title", (await rowAfter.locator('button:has-text("Map")').count()) === 0);

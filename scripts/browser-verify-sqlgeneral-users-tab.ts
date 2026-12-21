@@ -175,8 +175,13 @@ async function main() {
     const tick = await page.evaluate(async (auth) => (await fetch("/api/internal/sqlgeneral-user-sync/process", auth ? { headers: { Authorization: auth } } : undefined)).json(), workerAuth);
     check("6e. existing worker route drives the job (planning fails here: SQLGeneral not configured locally)", tick?.job?.outcome === "failed", tick?.job);
     await page.getByRole("dialog").getByRole("button", { name: "Refresh status" }).click();
-    await page.waitForTimeout(800);
-    check("6f. Refresh status: progress banner gone, failure reason shown", (await page.getByTestId("detail-progress").count()) === 0 && ((await page.getByTestId("run-detail").textContent()) ?? "").includes("SQLGeneral could not be read"));
+    await page.getByTestId("detail-progress").waitFor({ state: "detached", timeout: 15000 }).catch(() => undefined);
+    // Planning reads Microsoft Entra, then SQLGeneral; whichever source is
+    // unavailable in the test environment is the one named (in an isolated
+    // run Entra is deliberately unconfigured, so it fails first). Either way
+    // the reason must name the unreadable source — never a generic failure.
+    const detailText = (await page.getByTestId("run-detail").textContent()) ?? "";
+    check("6f. Refresh status: progress banner gone, failure reason shown (names the unreadable source)", (await page.getByTestId("detail-progress").count()) === 0 && /(SQLGeneral|Microsoft Entra) could not be read/.test(detailText), detailText.slice(-160));
     await page.keyboard.press("Escape");
     // A job interrupted mid-run and resumed shows its checkpointed progress in the history list.
     const resumed = await prisma.organizationSyncRun.create({
