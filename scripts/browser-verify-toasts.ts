@@ -78,7 +78,7 @@ async function main() {
     await Promise.all([page.waitForURL((u) => !u.pathname.includes("/login"), { timeout: 120000 }), page.click('button:has-text("Sign in as Admin")')]);
 
     const openParentDialog = async () => {
-      await page.goto(`${BASE}/admin/project-parents`);
+      await page.goto(`${BASE}/projects/project-parents`);
       await page.getByRole("button", { name: "New Project Parent" }).click();
       await page.getByRole("dialog").getByRole("button", { name: "Save" }).waitFor();
     };

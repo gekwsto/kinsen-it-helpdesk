@@ -102,11 +102,14 @@ async function main() {
     // 2. Typing the fixture ticket's title returns it.
     await page.fill('input[cmdk-input=""], input[type="text"]', `fixture ticket ${RUN_ID}`);
     await page.waitForTimeout(1200);
-    const ticketResultVisible = await page.isVisible(`text=${ticket.title}`);
+    // Results are asserted INSIDE the open palette dialog only: the dashboard behind it (e.g. Recent Tickets)
+    // can show the same title, and a page-wide text locator would match/click that hidden-behind-overlay copy.
+    const palette = page.getByRole("dialog");
+    const ticketResultVisible = await palette.getByText(ticket.title, { exact: true }).first().isVisible();
     check("Search returns the fixture ticket by title", ticketResultVisible);
 
     // 3. Clicking the result navigates and closes the dialog.
-    await page.click(`text=${ticket.title}`);
+    await palette.getByText(ticket.title, { exact: true }).first().click();
     await page.waitForURL((url) => url.pathname === `/tickets/${ticket.id}`, { timeout: 10000 });
     await page.waitForTimeout(400);
     check("Clicking a ticket result navigates to its detail page", page.url().includes(`/tickets/${ticket.id}`));
@@ -118,7 +121,7 @@ async function main() {
     await page.waitForTimeout(300);
     await page.fill('input[cmdk-input=""], input[type="text"]', `fixture project ${RUN_ID}`);
     await page.waitForTimeout(1200);
-    check("Search returns the fixture project by title", await page.isVisible(`text=${project.title}`));
+    check("Search returns the fixture project by title", await page.getByRole("dialog").getByText(project.title, { exact: true }).first().isVisible());
     await page.keyboard.press("Escape");
     await page.waitForTimeout(200);
     check("Escape closes the palette", !(await page.isVisible('[role="dialog"]')));

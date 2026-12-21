@@ -102,6 +102,18 @@ export async function getTicketFilterOptions(
   options: { statusWhere?: Record<string, unknown> } = {}
 ): Promise<TicketFilterOptionSets> {
   const departmentIds = await resolveScopeDepartmentIds(effectiveDepartmentId, userId, role);
+  return getTicketFilterOptionsForDepartments(departmentIds, options);
+}
+
+/**
+ * Same option sets as getTicketFilterOptions, for an explicit, already
+ * authorized list of department ids (e.g. /tickets/shared, whose scope is the
+ * user's eligible memberships rather than every department they may view).
+ */
+export async function getTicketFilterOptionsForDepartments(
+  departmentIds: string[],
+  options: { statusWhere?: Record<string, unknown> } = {}
+): Promise<TicketFilterOptionSets> {
   if (departmentIds.length === 0) return { statuses: [], priorities: [], categories: [] };
 
   const [statusRows, priorityRows, categoryRows] = await Promise.all([

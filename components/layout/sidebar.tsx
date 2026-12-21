@@ -95,6 +95,10 @@ export function Sidebar({ userRole, navFlags }: SidebarProps) {
     { label: "All Tickets", href: "/tickets", visible: navFlags.canViewAllTickets },
     { label: "Assigned to Me", href: "/tickets/assigned-to-me" },
     { label: "Created by Me", href: "/tickets/created-by-me" },
+    // Tickets explicitly shared (shareWithDepartment) with the user's eligible departments. Gated by the
+    // effective ticket.view grant (global role OR any active membership) — the same check the page itself
+    // enforces — so a create-only user never sees it; no extra permission.
+    { label: "Shared Tickets", href: "/tickets/shared", visible: navFlags.canViewTickets },
     { label: "Create Ticket", href: "/tickets/new", visible: navFlags.canCreateTickets },
     { label: "Pending Tickets", href: "/tickets/pending", visible: navFlags.canViewPendingTickets },
     // Same review capability as Pending Tickets — a rejected email request
@@ -136,13 +140,17 @@ export function Sidebar({ userRole, navFlags }: SidebarProps) {
       // Same "at least one visible child" rule as Tickets above
       // (Resource Planning is its own module permission, so a user holding
       // only resourcePlanning.view still reaches it through this section).
-      visible: navFlags.canViewProjectLists || navFlags.canCreateProjects || navFlags.canViewResourcePlanning,
+      // Project Parent (projectParent.manage) lives here too, so a user
+      // holding only that permission still reaches its page.
+      visible: navFlags.canViewProjectLists || navFlags.canCreateProjects || navFlags.canViewResourcePlanning || navFlags.canManageProjectParents,
       children: [
         { label: "All Projects", href: "/projects", visible: navFlags.canViewProjectLists },
         { label: "My Projects", href: "/my-projects", visible: navFlags.canViewProjectLists },
         { label: "New Project", href: "/projects/new", visible: navFlags.canCreateProjects },
         { label: "Project Gantt", href: "/projects/gantt", visible: navFlags.canViewProjectGantt },
         { label: "Resource Planning", href: "/projects/resource-planning", visible: navFlags.canViewResourcePlanning },
+        // Moved here from Administration; still gated only by projectParent.manage (the page and every API re-check it).
+        { label: "Project Parent", href: "/projects/project-parents", visible: navFlags.canManageProjectParents },
       ],
     },
     {
@@ -221,7 +229,6 @@ export function Sidebar({ userRole, navFlags }: SidebarProps) {
         navFlags.canManageProjectRequestTypes ||
         navFlags.canManageProjectExpenseTypes ||
         navFlags.canManageTaskTypes ||
-        navFlags.canManageProjectParents ||
         navFlags.canManageProjectStatuses,
       children: [
         { label: "Users", href: "/admin/users", roles: ["ADMIN"] as Role[] },
@@ -249,10 +256,9 @@ export function Sidebar({ userRole, navFlags }: SidebarProps) {
         { label: "Categories", href: "/admin/categories", roles: ["ADMIN"] as Role[] },
         { label: "Priorities", href: "/admin/priorities", roles: ["ADMIN"] as Role[] },
         { label: "Statuses", href: "/admin/statuses", roles: ["ADMIN"] as Role[] },
-        // Permission-gated (projectStatus.manage, GLOBAL-only), same pattern as Project Parent below.
+        // Permission-gated (projectStatus.manage, GLOBAL-only), same pattern as Task Types / Project Expense Types above.
         { label: "Project Statuses", href: "/admin/project-statuses", visible: navFlags.canManageProjectStatuses },
-        // Permission-gated (projectParent.manage), same pattern as Task Types / Project Expense Types above.
-        { label: "Project Parent", href: "/admin/project-parents", visible: navFlags.canManageProjectParents },
+        // "Project Parent" moved to the Projects section (/projects/project-parents).
         { label: "Cancel Reasons", href: "/admin/cancel-reasons", roles: ["ADMIN"] as Role[] },
         { label: "SLA", href: "/admin/sla", roles: ["ADMIN"] as Role[] },
         { label: "Working Days Calendar", href: "/admin/working-calendar", roles: ["ADMIN"] as Role[] },
@@ -346,12 +352,22 @@ export function Sidebar({ userRole, navFlags }: SidebarProps) {
         const isExpanded = expandedItems.includes(item.label);
         const active = isActive(item.href);
 
-        // Collapsed mode: all items are direct icon links
+        // Collapsed mode: all items are direct icon links. A section with
+        // children links to its own href only when that is one of its visible
+        // child pages; otherwise to its first visible child ("Administration"
+        // has no /admin index page, so linking there showed a 404). A section
+        // whose children are all hidden is not shown (same as expanded mode).
         if (isCollapsed) {
+          let collapsedHref = item.href;
+          if (hasChildren) {
+            const visibleChildren = item.children!.filter((c) => canAccess(c));
+            if (visibleChildren.length === 0) return null;
+            if (!visibleChildren.some((c) => c.href === item.href)) collapsedHref = visibleChildren[0].href;
+          }
           return (
             <Link
               key={item.href}
-              href={item.href}
+              href={collapsedHref}
               title={item.label}
               className={cn(
                 "flex items-center justify-center rounded-lg transition-colors",

@@ -1,7 +1,11 @@
 /**
  * Browser verification — Project Parent.
  *
- *  1. ADMIN-only navigation + page (non-admin: no nav item, redirected).
+ *  1. Navigation under Projects (/projects/project-parents): not under
+ *     Administration any more; /admin/project-parents redirects there;
+ *     non-holder: no nav item, redirected; a user holding ONLY
+ *     projectParent.manage (no project.view) sees Projects -> Project Parent
+ *     and can open the page.
  *  2. Admin CRUD: create, duplicate-name error, edit, search.
  *  3. Linked Projects: link across Workspaces (incl. manual), reassignment
  *     confirmation naming both Parents, unlink.
@@ -20,7 +24,7 @@ import { membershipFixture } from "./membership-test-fixture";
 import { chromium, type Page } from "playwright";
 import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/prisma";
-import { AuthProvider, Role, DepartmentRole, MembershipSource, ProjectStatus, ProjectRequestStatus } from "@prisma/client";
+import { AuthProvider, Role, DepartmentRole, MembershipSource, ProjectStatus, ProjectRequestStatus, RoleScope } from "@prisma/client";
 import { createDepartment } from "@/lib/services/department-service";
 
 const BASE = process.env.BASE_URL || "http://localhost:3000";
@@ -51,6 +55,20 @@ async function main() {
   const admin = await prisma.user.create({ data: { email: `bvpp-admin-${RUN_ID}@kinsen.gr`, name: "BVPP Admin", role: Role.ADMIN, authProvider: AuthProvider.CREDENTIALS, isActive: true, passwordHash: hash } });
   const pm = await prisma.user.create({ data: { email: `bvpp-pm-${RUN_ID}@kinsen.gr`, name: "BVPP PM", role: Role.USER, authProvider: AuthProvider.CREDENTIALS, isActive: true, passwordHash: hash } });
   await membershipFixture.create({ data: { userId: pm.id, departmentId: deptA.id, role: DepartmentRole.PROJECT_MANAGER, source: MembershipSource.MANUAL, isActive: true, isPrimary: true } });
+  // Test-only GLOBAL custom role holding ONLY projectParent.manage (no project.view) — own fixture, removed in finally.
+  const ppPerm = await prisma.permission.findUniqueOrThrow({ where: { key: "projectParent.manage" } });
+  const ppRole = await prisma.customRole.create({ data: { key: `bvpp-pponly-${RUN_ID}`, name: `${TAG} PP only`, isBuiltIn: false, scope: RoleScope.GLOBAL, isActive: true } });
+  await prisma.rolePermission.create({ data: { roleKey: ppRole.key, permissionId: ppPerm.id } });
+  const ppOnly = await prisma.user.create({ data: { email: `bvpp-pponly-${RUN_ID}@kinsen.gr`, name: "BVPP PP Only", role: Role.USER, customRoleId: ppRole.id, authProvider: AuthProvider.CREDENTIALS, isActive: true, passwordHash: hash } });
+  // Collapsed-sidebar fixtures: GLOBAL test-only roles holding only resourcePlanning.view, and resourcePlanning.view + projectParent.manage.
+  const rpPerm = await prisma.permission.findUniqueOrThrow({ where: { key: "resourcePlanning.view" } });
+  const rpRole = await prisma.customRole.create({ data: { key: `bvpp-rponly-${RUN_ID}`, name: `${TAG} RP only`, isBuiltIn: false, scope: RoleScope.GLOBAL, isActive: true } });
+  await prisma.rolePermission.create({ data: { roleKey: rpRole.key, permissionId: rpPerm.id } });
+  const rpPpRole = await prisma.customRole.create({ data: { key: `bvpp-rppp-${RUN_ID}`, name: `${TAG} RP + PP`, isBuiltIn: false, scope: RoleScope.GLOBAL, isActive: true } });
+  for (const perm of [rpPerm, ppPerm]) await prisma.rolePermission.create({ data: { roleKey: rpPpRole.key, permissionId: perm.id } });
+  const rpOnly = await prisma.user.create({ data: { email: `bvpp-rponly-${RUN_ID}@kinsen.gr`, name: "BVPP RP Only", role: Role.USER, customRoleId: rpRole.id, authProvider: AuthProvider.CREDENTIALS, isActive: true, passwordHash: hash } });
+  const rpPp = await prisma.user.create({ data: { email: `bvpp-rppp-${RUN_ID}@kinsen.gr`, name: "BVPP RP PP", role: Role.USER, customRoleId: rpPpRole.id, authProvider: AuthProvider.CREDENTIALS, isActive: true, passwordHash: hash } });
+  const allUserIds = [admin.id, pm.id, ppOnly.id, rpOnly.id, rpPp.id];
   const mkProject = async (deptId: string, t: string, fromRequest: boolean) => {
     const pr = fromRequest
       ? await prisma.projectRequest.create({ data: { title: `${TAG} ${t}`, description: "x", importance: 2, teamConcerned: "IT", expectedBenefits: "x", requesterId: admin.id, departmentId: deptId, status: ProjectRequestStatus.APPROVED } })
@@ -69,13 +87,94 @@ async function main() {
     await loginAs(page, admin.email);
 
     console.log("\n=== 1. Navigation + access ===\n");
-    await page.goto(`${BASE}/admin/project-parents`, { waitUntil: "domcontentloaded" });
+    await page.goto(`${BASE}/projects/project-parents`, { waitUntil: "domcontentloaded" });
     await page.getByRole("heading", { name: "Project Parent" }).waitFor({ timeout: 60000 });
     await settle(page);
-    // Sidebar groups are collapsed by default — expand Administration first.
-    await page.getByRole("button", { name: "Administration" }).first().click().catch(() => undefined);
-    await page.waitForTimeout(300);
-    check("1a. admin sees the 'Project Parent' nav item under Administration", (await page.locator('a[href="/admin/project-parents"]').count()) > 0);
+    // Sidebar groups start collapsed (except Tickets) — expand the one under test.
+    const nav = page.locator("aside nav").first();
+    const expand = async (scope: ReturnType<Page["locator"]>, label: string, probeHref: string) => {
+      if ((await scope.locator(`a[href="${probeHref}"]`).count()) === 0) await scope.getByRole("button", { name: label, exact: true }).click();
+      await scope.locator(`a[href="${probeHref}"]`).first().waitFor({ timeout: 10000 });
+    };
+    const projectsLinks = async (p: Page) => {
+      const n = p.locator("aside nav").first();
+      await expand(n, "Projects", "/projects/project-parents");
+      return (await n.locator('a[href^="/projects"], a[href="/my-projects"]').allInnerTexts()).map((t) => t.trim());
+    };
+    const order = await projectsLinks(page);
+    check("1a. Projects menu: All Projects, My Projects, New Project, Project Gantt, Resource Planning, Project Parent (in that order)",
+      JSON.stringify(order) === JSON.stringify(["All Projects", "My Projects", "New Project", "Project Gantt", "Resource Planning", "Project Parent"]), order);
+    const ppLink = nav.locator('a[href="/projects/project-parents"]');
+    check("1a. Project Parent is the active (highlighted) item on its page", (await ppLink.getAttribute("class"))?.includes("bg-sidebar-primary") === true && !((await nav.locator('a[href="/projects"]').getAttribute("class")) ?? "").includes("bg-sidebar-primary"));
+    await expand(nav, "Administration", "/admin/users");
+    check("1a. Administration no longer lists Project Parent", (await nav.locator('a[href="/admin/project-parents"]').count()) === 0 && (await nav.getByRole("link", { name: "Project Parent", exact: true }).count()) === 1);
+    await page.goto(`${BASE}/admin/project-parents`, { waitUntil: "domcontentloaded" });
+    await page.waitForURL((u) => u.pathname === "/projects/project-parents", { timeout: 30000 }).catch(() => undefined);
+    check("1d. legacy /admin/project-parents redirects to /projects/project-parents", new URL(page.url()).pathname === "/projects/project-parents", page.url());
+
+    // A user holding ONLY projectParent.manage (no project.view).
+    const octx = await browser.newContext({ viewport: { width: 1400, height: 900 } });
+    const opage = await octx.newPage();
+    await loginAs(opage, ppOnly.email);
+    await opage.goto(`${BASE}/projects/project-parents`, { waitUntil: "domcontentloaded" });
+    const opened = await opage.getByTestId("project-parent-table").waitFor({ timeout: 60000 }).then(() => true).catch(() => false);
+    const oLinks = await projectsLinks(opage);
+    check("1e. projectParent.manage-only user: page opens and Projects shows only Project Parent", opened && JSON.stringify(oLinks) === JSON.stringify(["Project Parent"]), { opened, oLinks, url: opage.url() });
+    await opage.goto(`${BASE}/projects`, { waitUntil: "domcontentloaded" });
+    await opage.waitForURL((u) => u.pathname !== "/projects", { timeout: 30000 }).catch(() => undefined);
+    check("1e. ...the permission grants no Project list access (/projects redirects away)", new URL(opage.url()).pathname !== "/projects", opage.url());
+    // Mobile drawer: same entry.
+    await opage.setViewportSize({ width: 390, height: 844 });
+    await opage.goto(`${BASE}/projects/project-parents`, { waitUntil: "domcontentloaded" });
+    await opage.getByTestId("project-parent-table").waitFor({ timeout: 60000 });
+    await opage.getByRole("button", { name: /open (menu|navigation|sidebar)/i }).first().click();
+    const drawer = opage.getByRole("dialog");
+    await drawer.waitFor({ timeout: 10000 });
+    await expand(drawer.locator("nav").first(), "Projects", "/projects/project-parents");
+    const drawerLink = drawer.locator('a[href="/projects/project-parents"]');
+    check("1f. mobile menu: Projects -> Project Parent present and active", (await drawerLink.count()) === 1 && ((await drawerLink.getAttribute("class")) ?? "").includes("bg-sidebar-primary"));
+    await octx.close();
+
+    // Collapsed desktop sidebar: the Projects icon goes to an accessible Projects page for each permission set.
+    const collapsedProjects = async (email: string, startPath: string) => {
+      const c = await browser.newContext({ viewport: { width: 1400, height: 900 } });
+      const p = await c.newPage();
+      await loginAs(p, email);
+      await p.goto(`${BASE}${startPath}`, { waitUntil: "domcontentloaded" });
+      await p.getByRole("button", { name: "Collapse sidebar" }).click();
+      const icon = p.locator('aside nav a[title="Projects"]');
+      await icon.waitFor({ timeout: 10000 });
+      const href = await icon.getAttribute("href");
+      await icon.click();
+      await p.waitForURL((u) => u.pathname === href, { timeout: 30000 }).catch(() => undefined);
+      await settle(p);
+      const landed = new URL(p.url()).pathname;
+      const active = ((await p.locator('aside nav a[title="Projects"]').getAttribute("class")) ?? "").includes("bg-sidebar-primary");
+      const expanded = await p.getByRole("button", { name: "Expand sidebar" }).count();
+      await c.close();
+      return { href, landed, active, expanded };
+    };
+    const cAdmin = await collapsedProjects(admin.email, "/dashboard");
+    check("1g. collapsed: user with All Projects access -> Projects icon goes to /projects", cAdmin.href === "/projects" && cAdmin.landed === "/projects" && cAdmin.active && cAdmin.expanded === 1, cAdmin);
+    const cPm = await collapsedProjects(pm.email, "/dashboard");
+    check("1g. collapsed: department Project Manager (project.view) -> /projects", cPm.href === "/projects" && cPm.landed === "/projects" && cPm.active, cPm);
+    const cPp = await collapsedProjects(ppOnly.email, "/dashboard");
+    check("1g. collapsed: projectParent.manage-only -> /projects/project-parents (no redirect away)", cPp.href === "/projects/project-parents" && cPp.landed === "/projects/project-parents" && cPp.active, cPp);
+    const cRp = await collapsedProjects(rpOnly.email, "/dashboard");
+    check("1g. collapsed: resourcePlanning.view-only -> /projects/resource-planning (no redirect away)", cRp.href === "/projects/resource-planning" && cRp.landed === "/projects/resource-planning" && cRp.active, cRp);
+    const cRpPp = await collapsedProjects(rpPp.email, "/dashboard");
+    check("1g. collapsed: Resource Planning + Project Parent -> first accessible in menu order (/projects/resource-planning)", cRpPp.href === "/projects/resource-planning" && cRpPp.landed === "/projects/resource-planning", cRpPp);
+    // Expanded menus are unchanged for these users (no access broadened).
+    const ectx = await browser.newContext({ viewport: { width: 1400, height: 900 } });
+    const epage = await ectx.newPage();
+    await loginAs(epage, rpOnly.email);
+    await epage.goto(`${BASE}/projects/resource-planning`, { waitUntil: "domcontentloaded" });
+    const eLinks = await (async () => { const n = epage.locator("aside nav").first(); await expand(n, "Projects", "/projects/resource-planning"); return (await n.locator('a[href^="/projects"], a[href="/my-projects"]').allInnerTexts()).map((t) => t.trim()); })();
+    check("1g. expanded menu unchanged: resourcePlanning-only user sees only Resource Planning", JSON.stringify(eLinks) === JSON.stringify(["Resource Planning"]), eLinks);
+    await epage.goto(`${BASE}/projects/project-parents`, { waitUntil: "domcontentloaded" });
+    await epage.waitForURL((u) => u.pathname !== "/projects/project-parents", { timeout: 30000 }).catch(() => undefined);
+    check("1g. ...and still cannot open Project Parent", new URL(epage.url()).pathname !== "/projects/project-parents", epage.url());
+    await ectx.close();
 
     console.log("\n=== 2. Admin CRUD ===\n");
     const createParent = async (name: string, description = "") => {
@@ -164,12 +263,17 @@ async function main() {
     const pctx = await browser.newContext({ viewport: { width: 1400, height: 900 } });
     const ppage = await pctx.newPage();
     await loginAs(ppage, pm.email);
+    await ppage.goto(`${BASE}/projects/project-parents`, { waitUntil: "domcontentloaded" });
+    await ppage.waitForURL((u) => u.pathname !== "/projects/project-parents", { timeout: 30000 }).catch(() => undefined);
+    check("1b. user without projectParent.manage is redirected away from the page", new URL(ppage.url()).pathname !== "/projects/project-parents", ppage.url());
     await ppage.goto(`${BASE}/admin/project-parents`, { waitUntil: "domcontentloaded" });
-    await ppage.waitForURL((u) => !u.pathname.startsWith("/admin/project-parents"), { timeout: 30000 }).catch(() => undefined);
-    check("1b. non-admin is redirected away from the admin page", !new URL(ppage.url()).pathname.startsWith("/admin/project-parents"), ppage.url());
-    await ppage.getByRole("button", { name: "Administration" }).first().click().catch(() => undefined);
-    await ppage.waitForTimeout(300);
-    check("1c. non-admin sees no 'Project Parent' nav item", (await ppage.locator('a[href="/admin/project-parents"]').count()) === 0);
+    await ppage.waitForURL((u) => !["/admin/project-parents", "/projects/project-parents"].includes(u.pathname), { timeout: 30000 }).catch(() => undefined);
+    check("1b. ...also via the legacy URL", !["/admin/project-parents", "/projects/project-parents"].includes(new URL(ppage.url()).pathname), ppage.url());
+    await ppage.goto(`${BASE}/projects`, { waitUntil: "domcontentloaded" });
+    await expand(ppage.locator("aside nav").first(), "Projects", "/my-projects");
+    const adminBtn = ppage.locator("aside nav").first().getByRole("button", { name: "Administration", exact: true });
+    if (await adminBtn.count()) await adminBtn.click();
+    check("1c. ...and sees no 'Project Parent' nav item anywhere (Projects expanded)", (await ppage.locator('a[href="/projects/project-parents"], a[href="/admin/project-parents"]').count()) === 0);
     const field = () => ppage.getByTestId("project-parent-field");
     await ppage.goto(`${BASE}/projects/${reqA.id}`, { waitUntil: "domcontentloaded" });
     await field().waitFor({ timeout: 60000 });
@@ -242,7 +346,7 @@ async function main() {
     const actx = await browser.newContext({ viewport: { width: 390, height: 844 } });
     const apage = await actx.newPage();
     await loginAs(apage, admin.email);
-    await apage.goto(`${BASE}/admin/project-parents`, { waitUntil: "domcontentloaded" });
+    await apage.goto(`${BASE}/projects/project-parents`, { waitUntil: "domcontentloaded" });
     await apage.getByTestId("project-parent-table").waitFor({ timeout: 60000 });
     await settle(apage);
     check("7c. mobile admin page: no horizontal page scroll", await noHScroll(apage));
@@ -261,9 +365,13 @@ async function main() {
     const reqIds = (await prisma.project.findMany({ where: { id: { in: projectIds } }, select: { projectRequestId: true } })).map((p) => p.projectRequestId).filter(Boolean) as string[];
     await prisma.project.deleteMany({ where: { id: { in: projectIds } } }).catch((e) => console.warn("cleanup projects", e.message));
     await prisma.projectRequest.deleteMany({ where: { id: { in: reqIds } } }).catch((e) => console.warn("cleanup requests", e.message));
-    await prisma.departmentMembership.deleteMany({ where: { userId: { in: [admin.id, pm.id] } } }).catch(() => {});
-    await prisma.notification.deleteMany({ where: { userId: { in: [admin.id, pm.id] } } }).catch(() => {});
-    await prisma.user.deleteMany({ where: { id: { in: [admin.id, pm.id] } } }).catch((e) => console.warn("cleanup users", e.message));
+    await prisma.departmentMembership.deleteMany({ where: { userId: { in: allUserIds } } }).catch(() => {});
+    await prisma.notification.deleteMany({ where: { userId: { in: allUserIds } } }).catch(() => {});
+    await prisma.user.deleteMany({ where: { id: { in: allUserIds } } }).catch((e) => console.warn("cleanup users", e.message));
+    for (const r of [ppRole, rpRole, rpPpRole]) {
+      await prisma.rolePermission.deleteMany({ where: { roleKey: r.key } }).catch(() => {});
+      await prisma.customRole.delete({ where: { id: r.id } }).catch((e) => console.warn("cleanup role", e.message));
+    }
     for (const t of ["ticketStatus", "ticketPriority", "ticketCategory"] as const) await (prisma as any)[t].deleteMany({ where: { departmentId: { in: [deptA.id, deptB.id] } } }).catch(() => {});
     await prisma.department.deleteMany({ where: { id: { in: [deptA.id, deptB.id] } } }).catch((e) => console.warn("cleanup depts", e.message));
     await prisma.$disconnect();

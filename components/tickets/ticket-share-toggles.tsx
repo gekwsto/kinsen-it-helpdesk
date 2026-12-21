@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { toast } from "sonner";
 import { Loader2 } from "lucide-react";
+import { SHOW_SUBDEPARTMENT_SHARE_CHECKBOX } from "@/lib/ticket-sharing-ui";
 
 interface TicketShareTogglesProps {
   ticketId: string;
@@ -49,7 +50,9 @@ export function TicketShareToggles({
     }
   };
 
-  if (!canShareDepartment && !canShareSubDepartment) return null;
+  // Sub-department checkbox is temporarily hidden UI-side only — see lib/ticket-sharing-ui.ts.
+  const showSubDepartmentShare = SHOW_SUBDEPARTMENT_SHARE_CHECKBOX && canShareSubDepartment;
+  if (!canShareDepartment && !showSubDepartmentShare) return null;
 
   return (
     <div className="space-y-2">
@@ -66,7 +69,7 @@ export function TicketShareToggles({
           {saving === "shareWithDepartment" && <Loader2 className="h-3 w-3 animate-spin text-muted-foreground" />}
         </label>
       )}
-      {canShareSubDepartment && (
+      {showSubDepartmentShare && (
         <label className={`flex items-center gap-2 ${hasSubDepartment ? "cursor-pointer" : "cursor-not-allowed opacity-60"}`}>
           <input
             type="checkbox"
@@ -79,7 +82,7 @@ export function TicketShareToggles({
           {saving === "shareWithSubDepartment" && <Loader2 className="h-3 w-3 animate-spin text-muted-foreground" />}
         </label>
       )}
-      {canShareSubDepartment && !hasSubDepartment && (
+      {showSubDepartmentShare && !hasSubDepartment && (
         <p className="text-xs text-muted-foreground pl-6">Select a subdepartment before sharing with it.</p>
       )}
     </div>

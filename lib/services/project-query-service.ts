@@ -87,6 +87,23 @@ export async function getProjectMemberOptions(scopeWhere: Record<string, unknown
   });
 }
 
+/**
+ * Requester filter-dropdown options — the ACTUAL requesters of the Project
+ * Requests that Projects inside `scopeWhere` originated from (Project ->
+ * ProjectRequest -> requester). Same scoping, dedup and inactive-user rule as
+ * getProjectOwnerOptions: a requester is offered only when at least one
+ * Project the viewer may see came from their request, so the list never
+ * reveals people attached only to inaccessible Projects. Manual/historical
+ * Projects without a recorded requester contribute nothing.
+ */
+export async function getProjectRequesterOptions(scopeWhere: Record<string, unknown>): Promise<PersonFilterOption[]> {
+  return prisma.user.findMany({
+    where: { projectRequestsSubmitted: { some: { project: { is: scopeWhere as any } } } },
+    select: { id: true, name: true },
+    orderBy: { name: "asc" },
+  });
+}
+
 /** Case-insensitive title/description search — the only free-text fields Project has (no code/reference or customer field exists on the model). */
 export function buildProjectSearchCondition(search: string): Record<string, unknown> {
   return {
@@ -242,6 +259,8 @@ export interface ProjectListFilterParams {
   origin?: string;
   ownerId?: string;
   memberId?: string;
+  /** Requester of the originating Project Request (Project -> ProjectRequest -> requesterId); never the owner/creator. */
+  requesterId?: string;
   /** Implementation sub-department WITHIN the selected Workspace (the ProjectImplementationWorkspace association's own sub-department). */
   subDepartmentId?: string;
   /** "Department" (Belongs to) filter — business ownership; independent of the Workspace scope and only ever narrows already-authorized rows. */
@@ -345,6 +364,8 @@ export async function buildProjectListQuery(
   // "Owner" filter matches primary owners AND co-owners.
   if (params.ownerId) andConditions.push(buildProjectOwnedByWhere(params.ownerId));
   if (params.memberId) andConditions.push({ members: { some: { id: params.memberId } } });
+  // Only narrows the already-authorized scope above — an id outside it simply matches nothing.
+  if (params.requesterId) andConditions.push({ projectRequest: { is: { requesterId: params.requesterId } } });
 
   // Origin — canonical source of truth is Project.projectRequestId, never
   // inferred from title/members/owner count/anything else.

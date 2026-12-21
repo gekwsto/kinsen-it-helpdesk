@@ -59,7 +59,8 @@ async function main() {
   const { NextRequest } = await import("next/server");
   const { Role, AuthProvider, DepartmentRole, MembershipSource, ProjectStatus, ProjectRequestStatus, RoleScope } = await import("@prisma/client");
   const { getNavVisibilityFlags } = await import("@/lib/services/department-scope-service");
-  const { default: ProjectParentsAdminPage } = await import("@/app/(main)/admin/project-parents/page");
+  const { default: ProjectParentsAdminPage } = await import("@/app/(main)/projects/project-parents/page");
+  const { default: LegacyAdminProjectParentsPage } = await import("@/app/(main)/admin/project-parents/page");
   const { createDepartment } = await import("@/lib/services/department-service");
   const adminList = await import("@/app/api/admin/project-parents/route");
   const adminOne = await import("@/app/api/admin/project-parents/[id]/route");
@@ -165,9 +166,15 @@ async function main() {
     check("A4. ...and list / delete through the Admin API", gList.status === 200 && gDel.status === 200);
     const flags = await getNavVisibilityFlags(ppManager.id, Role.USER, globalRole.id);
     check("A5. 'Project Parent' menu flag on for that user", flags.canManageProjectParents === true);
+    // The Projects sidebar section shows whenever this flag is on (components/layout/sidebar.tsx);
+    // this user holds NO project.view at all.
+    check("A5. ...the user holds only projectParent.manage (no Project list access)", flags.canViewProjectLists === false && flags.canViewProjects === false, { lists: flags.canViewProjectLists, view: flags.canViewProjects });
     let pageRedirect: string | null = null;
     try { await ProjectParentsAdminPage(); } catch (e: any) { pageRedirect = e?.digest ?? "error"; }
-    check("A6. Administration -> Project Parent page renders for that user (no redirect)", pageRedirect === null, pageRedirect);
+    check("A6. Projects -> Project Parent page (/projects/project-parents) renders for that user (no redirect)", pageRedirect === null, pageRedirect);
+    let legacyRedirect: string | null = null;
+    try { LegacyAdminProjectParentsPage(); } catch (e: any) { legacyRedirect = e?.digest ?? "error"; }
+    check("A6. legacy /admin/project-parents redirects to /projects/project-parents", typeof legacyRedirect === "string" && legacyRedirect.startsWith("NEXT_REDIRECT") && legacyRedirect.includes("/projects/project-parents"), legacyRedirect);
     currentSession = { user: { id: deptHolder.id, role: Role.USER, customRoleId: null } };
     gRes = await create(`${TAG} Dept Attempt`);
     check("A7. a DEPARTMENT-scoped role holding the key does NOT grant it (global-only) -> 403", gRes.status === 403);

@@ -25,6 +25,7 @@ import { uploadAttachmentFile } from "@/lib/attachment-upload-client";
 import { SimpleCommentBox } from "@/components/tickets/simple-comment-box";
 import { ProjectCreateDialog } from "@/components/projects/project-create-dialog";
 import { ActivityCreateDialog } from "@/components/activities/activity-create-dialog";
+import { SHOW_SUBDEPARTMENT_SHARE_CHECKBOX } from "@/lib/ticket-sharing-ui";
 
 /**
  * Pure decision logic (exported so it's the SAME function both the
@@ -741,18 +742,23 @@ export function CreateTicketForm({
                   />
                   <span className="text-sm">Share with my department</span>
                 </label>
-                <label className={`flex items-center gap-2 ${watch("subDepartmentId") ? "cursor-pointer" : "cursor-not-allowed opacity-60"}`}>
-                  <input
-                    type="checkbox"
-                    className="h-4 w-4 rounded"
-                    checked={watch("shareWithSubDepartment") ?? false}
-                    disabled={!watch("subDepartmentId")}
-                    onChange={(e) => setValue("shareWithSubDepartment", e.target.checked)}
-                  />
-                  <span className="text-sm">Share with my sub-department</span>
-                </label>
-                {!watch("subDepartmentId") && (
-                  <p className="text-xs text-muted-foreground pl-6">Select a subdepartment before sharing with it.</p>
+                {/* Temporarily hidden (UI only) — see lib/ticket-sharing-ui.ts. The form value keeps its default and the API still accepts it. */}
+                {SHOW_SUBDEPARTMENT_SHARE_CHECKBOX && (
+                  <>
+                    <label className={`flex items-center gap-2 ${watch("subDepartmentId") ? "cursor-pointer" : "cursor-not-allowed opacity-60"}`}>
+                      <input
+                        type="checkbox"
+                        className="h-4 w-4 rounded"
+                        checked={watch("shareWithSubDepartment") ?? false}
+                        disabled={!watch("subDepartmentId")}
+                        onChange={(e) => setValue("shareWithSubDepartment", e.target.checked)}
+                      />
+                      <span className="text-sm">Share with my sub-department</span>
+                    </label>
+                    {!watch("subDepartmentId") && (
+                      <p className="text-xs text-muted-foreground pl-6">Select a subdepartment before sharing with it.</p>
+                    )}
+                  </>
                 )}
               </div>
 

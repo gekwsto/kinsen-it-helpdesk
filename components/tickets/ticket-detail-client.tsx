@@ -37,6 +37,7 @@ import { TicketHistory } from "@/components/tickets/ticket-history";
 import { TicketActions } from "@/components/tickets/ticket-actions";
 import { TicketDepartmentEditor } from "@/components/tickets/ticket-department-editor";
 import { TicketShareToggles } from "@/components/tickets/ticket-share-toggles";
+import { SHOW_SUBDEPARTMENT_SHARE_CHECKBOX } from "@/lib/ticket-sharing-ui";
 import { ResolutionTimeDialog } from "@/components/tickets/resolution-time-dialog";
 import { isResolutionStatus } from "@/lib/resolution-time";
 import { useTicketRealtime } from "@/hooks/use-ticket-realtime";
@@ -823,7 +824,8 @@ export function TicketDetailClient({
                 )}
               </>
             )}
-            {(canShareDepartment || canShareSubDepartment) && (
+            {/* Sub-department sharing checkbox temporarily hidden (UI only) — see lib/ticket-sharing-ui.ts; no empty section/separator when it is the only option. */}
+            {(canShareDepartment || (SHOW_SUBDEPARTMENT_SHARE_CHECKBOX && canShareSubDepartment)) && (
               <>
                 <Separator />
                 <TicketShareToggles

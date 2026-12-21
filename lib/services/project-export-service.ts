@@ -134,6 +134,8 @@ export interface ProjectExportRow {
   workspaceNames?: string[];
   owners: string[];
   members: string[];
+  /** Actual requester of the originating Project Request; null/absent for manual or historical Projects without one. */
+  requester?: string | null;
   activitiesCount: number;
   progress: number;
   overdue: boolean;
@@ -207,6 +209,7 @@ export async function buildProjectsListWorkbook(rows: ProjectExportRow[]): Promi
     { header: "Implemented by", key: "workspaceNames", width: 28 },
     { header: "Owner(s)", key: "owners", width: 30 },
     { header: "Members", key: "members", width: 30 },
+    { header: "Requester", key: "requester", width: 24 },
     { header: "Activities", key: "activitiesCount", width: 11 },
     { header: "Progress (%)", key: "progress", width: 12 },
     { header: "Overdue", key: "overdue", width: 10 },
@@ -245,6 +248,7 @@ export async function buildProjectsListWorkbook(rows: ProjectExportRow[]): Promi
         workspaceNames: r.workspaceNames && r.workspaceNames.length > 0 ? r.workspaceNames.join(", ") : "—",
         owners: r.owners.length > 0 ? r.owners.join(", ") : "—",
         members: r.members.length > 0 ? r.members.join(", ") : "—",
+        requester: r.requester ?? "—",
         activitiesCount: r.activitiesCount,
         progress: r.progress,
         overdue: r.overdue ? "Yes" : "No",

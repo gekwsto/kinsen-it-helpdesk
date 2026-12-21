@@ -67,7 +67,7 @@ export interface ProjectListItem {
   expectedStartDate: Date | null;
   expectedFinishDate: Date | null;
   /** The originating Project Request, if this Project was created through that flow. Preview-only. */
-  projectRequest: { id: string; title: string } | null;
+  projectRequest: { id: string; title: string; requester?: { id: string; name: string | null; image: string | null } | null } | null;
   /** Canonical creation timestamp — Project.createdAt, never a derived/approximated date. */
   createdAt: Date;
   /**
@@ -136,6 +136,7 @@ export function ProjectList({ projects, defaultView = "grid" }: ProjectListProps
               <SortableTableHead sortKey="startDate">Date range</SortableTableHead>
               <TableHead>Owners</TableHead>
               <TableHead>Members</TableHead>
+              <TableHead>Requester</TableHead>
               <TableHead>Activities</TableHead>
               <SortableTableHead sortKey="createdAt">Created</SortableTableHead>
               <TableHead className="w-24"></TableHead>
@@ -218,6 +219,21 @@ export function ProjectList({ projects, defaultView = "grid" }: ProjectListProps
                     </MemberPreview>
                   ) : (
                     <span className="text-xs text-muted-foreground">No members</span>
+                  )}
+                </TableCell>
+                <TableCell data-testid="project-requester-cell">
+                  {/* Actual requester of the originating Project Request — never the owner/creator; "—" for manual/historical Projects without one. */}
+                  {project.projectRequest?.requester ? (
+                    <MemberPreview members={[project.projectRequest.requester]} label="Requester">
+                      <div className="flex items-center gap-1">
+                        <Avatar className="h-6 w-6 ring-2 ring-background">
+                          <AvatarImage src={project.projectRequest.requester.image ?? undefined} />
+                          <AvatarFallback className="text-[9px]">{getInitials(project.projectRequest.requester.name)}</AvatarFallback>
+                        </Avatar>
+                      </div>
+                    </MemberPreview>
+                  ) : (
+                    <span className="text-xs text-muted-foreground">—</span>
                   )}
                 </TableCell>
                 <TableCell className="text-sm text-muted-foreground">{project._count.activities}</TableCell>

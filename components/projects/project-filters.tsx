@@ -40,6 +40,8 @@ export interface ProjectFilterOptions {
   owners: { id: string; name: string | null }[];
   /** Distinct Project.members across the same scope — see getProjectMemberOptions. */
   members: { id: string; name: string | null }[];
+  /** Distinct actual requesters (Project -> ProjectRequest -> requester) across the same scope — see getProjectRequesterOptions. */
+  requesters: { id: string; name: string | null }[];
   /** Configured Project Statuses (global, display order; inactive ones included — Projects may still use them). Filters via `?statusId=`. */
   statuses: { id: string; label: string; color: string; isActive: boolean }[];
 }
@@ -71,6 +73,7 @@ export function ProjectFilters({ options }: ProjectFiltersProps) {
       searchParams.get("priority") ||
       searchParams.get("ownerId") ||
       searchParams.get("memberId") ||
+      searchParams.get("requesterId") ||
       searchParams.get("departmentId") ||
       searchParams.get("subDepartmentId") ||
       searchParams.get("belongsToDepartmentId") ||
@@ -125,7 +128,7 @@ export function ProjectFilters({ options }: ProjectFiltersProps) {
   // every Department change, whether narrowing to a specific department or
   // clearing back to "Any department".
   const handleDepartmentSelect = (value: string) => {
-    push({ departmentId: value === "all" ? null : value, subDepartmentId: null, ownerId: null, memberId: null });
+    push({ departmentId: value === "all" ? null : value, subDepartmentId: null, ownerId: null, memberId: null, requesterId: null });
   };
 
   const [subDepartments, setSubDepartments] = useState<{ id: string; name: string }[]>([]);
@@ -162,6 +165,7 @@ export function ProjectFilters({ options }: ProjectFiltersProps) {
     get("origin"),
     get("ownerId"),
     get("memberId"),
+    get("requesterId"),
     get("departmentId"),
     get("subDepartmentId"),
     get("belongsToDepartmentId"),
@@ -326,6 +330,22 @@ export function ProjectFilters({ options }: ProjectFiltersProps) {
                 <SelectContent>
                   <SelectItem value="all">Any member</SelectItem>
                   {options.members.map((u) => (
+                    <SelectItem key={u.id} value={u.id}>{u.name ?? u.id}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            {/* Requester — the actual requester of the originating Project Request */}
+            <div className="space-y-1" data-testid="filter-requester">
+              <Label className="text-xs text-muted-foreground">Requester</Label>
+              <Select value={get("requesterId") || "all"} onValueChange={(v) => handleSelect("requesterId", v)}>
+                <SelectTrigger className="h-8 text-xs" aria-label="Requester">
+                  <SelectValue placeholder="Any requester" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">Any requester</SelectItem>
+                  {options.requesters.map((u) => (
                     <SelectItem key={u.id} value={u.id}>{u.name ?? u.id}</SelectItem>
                   ))}
                 </SelectContent>

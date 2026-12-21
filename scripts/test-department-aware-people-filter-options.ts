@@ -98,7 +98,7 @@ async function main() {
 
   check("6/10. Neither new option function filters on isActive — a historical/inactive user stays eligible as long as they're still attached to a visible entity", !/isActive/.test(projectQuerySrc.slice(projectQuerySrc.indexOf("getProjectOwnerOptions"))) && !/isActive/.test(activityQuerySrc.slice(activityQuerySrc.indexOf("getActivityAssigneeOptions"))));
 
-  check("17. Each option function is exactly ONE prisma.user.findMany call — no per-row loop, no second query", (projectQuerySrc.match(/prisma\.user\.findMany/g) ?? []).length === 2 && (activityQuerySrc.match(/prisma\.user\.findMany/g) ?? []).length === 1);
+  check("17. Each option function is exactly ONE prisma.user.findMany call — no per-row loop, no second query", (projectQuerySrc.match(/prisma\.user\.findMany/g) ?? []).length === 3 /* Owner, Member, Requester (owner-approved 2026-12-21) */ && (activityQuerySrc.match(/prisma\.user\.findMany/g) ?? []).length === 1);
   check("17. The Projects page's own option fetches are plain awaited promises inside the SAME Promise.all as the main list query — not a request-per-dropdown-item loop", /getProjectOwnerOptions\(scope/.test(projectsPageSrc) && /getProjectMemberOptions\(scope/.test(projectsPageSrc));
   check("17. Same for the Activities page's assignee options", /getActivityAssigneeOptions\(scope/.test(activitiesPageSrc));
   check("Neither page fetches the full User table (no bare prisma.user.findMany() without a relation-based where)", !/prisma\.user\.findMany\(\{\s*where:\s*\{\s*role/.test(projectsPageSrc) && !/prisma\.user\.findMany\(\{\s*where:\s*\{\s*role/.test(activitiesPageSrc));
@@ -117,6 +117,7 @@ async function main() {
   check("Projects: handleDepartmentSelect clears ownerId", /ownerId:\s*null/.test(projectDeptHandler));
   check("Projects: handleDepartmentSelect clears memberId", /memberId:\s*null/.test(projectDeptHandler));
   check("Projects: handleDepartmentSelect still clears subDepartmentId too (pre-existing, unchanged)", /subDepartmentId:\s*null/.test(projectDeptHandler));
+  check("Projects: handleDepartmentSelect also clears requesterId (Requester filter, same Department-scoped options rule)", /requesterId:\s*null/.test(projectDeptHandler));
   const activityDeptHandler = activityFiltersSrc.slice(activityFiltersSrc.indexOf("const handleDepartmentSelect"), activityFiltersSrc.indexOf("};", activityFiltersSrc.indexOf("const handleDepartmentSelect")));
   check("Activities: handleDepartmentSelect clears assignedUserId", /assignedUserId:\s*null/.test(activityDeptHandler));
   check("Activities: handleDepartmentSelect still clears subDepartmentId too", /subDepartmentId:\s*null/.test(activityDeptHandler));
@@ -129,7 +130,8 @@ async function main() {
 
   console.log("\n=== 19. No new filter control was added ===\n");
   // Multi-Workspace (approved): the single Department filter became two independent filters — "Department" (Belongs to) and "Workspace" (Implemented by) — so each list gains exactly ONE labeled control.
-  check("ProjectFilters has exactly the expected controls — Owner/Member/Department (Belongs to)/Workspace/Status/Priority/Workspace Sub-Department/date ranges (12 labeled fields)", (projectFiltersSrc.match(/<Label className="text-xs text-muted-foreground"/g) ?? []).length === 12);
+  // + Requester (owner-approved 2026-12-21, right after Member).
+  check("ProjectFilters has exactly the expected controls — Owner/Member/Requester/Department (Belongs to)/Workspace/Status/Priority/Workspace Sub-Department/date ranges (13 labeled fields)", (projectFiltersSrc.match(/<Label className="text-xs text-muted-foreground"/g) ?? []).length === 13);
   check("ActivityFilters has exactly the expected controls (10 labeled fields: + Workspace beside Department)", (activityFiltersSrc.match(/<Label className="text-xs text-muted-foreground"/g) ?? []).length === 10);
 
   // ══════════════════════ SECTION B — real pages, real DB ══════════════════════

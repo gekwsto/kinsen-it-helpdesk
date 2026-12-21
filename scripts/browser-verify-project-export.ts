@@ -178,7 +178,7 @@ async function main() {
     const unfilteredHeaders = unfilteredSheet!.getRow(1).values as unknown[];
     check(
       "5. Header row has the expected readable columns",
-      ["Title", "Status", "Priority", "Origin", "Implemented by", "Owner(s)", "Members", "Activities", "Progress (%)", "Overdue", "Expected Start", "Expected Finish", "Start Date", "Due Date", "Created", "Description"].every((h) =>
+      ["Title", "Status", "Priority", "Origin", "Implemented by", "Owner(s)", "Members", "Requester", "Activities", "Progress (%)", "Overdue", "Expected Start", "Expected Finish", "Start Date", "Due Date", "Created", "Description"].every((h) =>
         unfilteredHeaders.includes(h)
       )
     );
@@ -191,8 +191,10 @@ async function main() {
     let startDateCell: ExcelJS.Cell | undefined;
     unfilteredSheet!.eachRow((row, rowNumber) => {
       if (rowNumber === 1) return;
-      if (row.getCell(1).value === manualProject.title) startDateCell = row.getCell(14); // Multi-Workspace: + "Implemented by" column after "Department"
+      // Located by header (not a fixed index) — columns were added before it over time (Implemented by, Requester).
+      if (row.getCell(1).value === manualProject.title) startDateCell = row.getCell(unfilteredHeaders.indexOf("Start Date"));
     });
+    check("5b. Requester sits between Members and Activities", unfilteredHeaders.indexOf("Requester") === unfilteredHeaders.indexOf("Members") + 1 && unfilteredHeaders.indexOf("Activities") === unfilteredHeaders.indexOf("Requester") + 1);
     check(
       "9. Manual Project's Start Date cell is a real Date value with a date number format",
       startDateCell?.value instanceof Date && typeof startDateCell?.numFmt === "string" && startDateCell.numFmt === "dd/mm/yyyy"

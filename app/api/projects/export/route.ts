@@ -49,6 +49,7 @@ export async function GET(request: NextRequest) {
     origin: searchParams.get("origin") ?? undefined,
     ownerId: searchParams.get("ownerId") ?? undefined,
     memberId: searchParams.get("memberId") ?? undefined,
+    requesterId: searchParams.get("requesterId") ?? undefined,
     subDepartmentId: searchParams.get("subDepartmentId") ?? undefined,
     belongsToDepartmentId: searchParams.get("belongsToDepartmentId") ?? undefined,
     startDateAfter: searchParams.get("startDateAfter") ?? undefined,
@@ -92,6 +93,8 @@ export async function GET(request: NextRequest) {
       department: { select: { id: true, name: true } },
       implementationWorkspaces: { select: { departmentId: true, department: { select: { name: true } } }, orderBy: { department: { name: "asc" } } },
       members: { select: { id: true, name: true } },
+      // Actual requester of the originating Project Request (null for manual/historical Projects).
+      projectRequest: { select: { requester: { select: { name: true } } } },
       _count: { select: { activities: { where: viewableActivityWhere } } },
     },
   });
@@ -121,6 +124,7 @@ export async function GET(request: NextRequest) {
       workspaceNames: p.implementationWorkspaces.map((w) => w.department.name),
       owners: Array.from(ownerNames),
       members: p.members.map((m) => m.name).filter((n): n is string => !!n),
+      requester: p.projectRequest?.requester?.name ?? null,
       activitiesCount: p._count.activities,
       progress: p.progress,
       overdue: isProjectOverdue(p.endDate, resolveProjectTerminal(terminalConfigs, p.departmentId, p.status), now),

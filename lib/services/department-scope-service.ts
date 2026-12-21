@@ -417,6 +417,49 @@ export async function buildTicketListWhere(
 }
 
 /**
+ * Departments whose explicitly shared tickets (`shareWithDepartment`) the
+ * personal "Shared Tickets" list shows — the union of the user's ACTIVE
+ * memberships in ACTIVE departments (getUserDepartmentMemberships), never the
+ * header's active workspace. A membership qualifies when its effective role
+ * (custom role authoritative) grants ticket.view — exactly the membership
+ * canViewTicket step 3 requires before step 4's shareWithDepartment widening,
+ * so every ticket listed is one the detail page lets the user open.
+ *
+ * ADMIN/DIRECTOR are deliberately scoped to their own memberships here too
+ * (owner decision: this is a personal "shared with MY departments" view);
+ * their unrestricted All Tickets access is untouched. They can already open
+ * any ticket (canViewTicket step 1), so membership alone qualifies.
+ */
+export async function getSharedTicketDepartmentIds(userId: string, role: Role): Promise<string[]> {
+  const memberships = await getUserDepartmentMemberships(userId);
+  const ids = new Set<string>();
+  for (const m of memberships) {
+    if (canViewAllDepartments(role) || (await hasDepartmentPermission(m.role, "ticket.view", m.customRoleId))) ids.add(m.departmentId);
+  }
+  return Array.from(ids);
+}
+
+/**
+ * Base where-clause for /tickets/shared: real Ticket rows (never
+ * PendingTicket) with shareWithDepartment = true in one of
+ * getSharedTicketDepartmentIds — any status, no open/closed exclusion.
+ * Department-level sharing only: a ticket shared solely via
+ * shareWithSubDepartment is not included. Legacy rows (departmentId null)
+ * never match. An explicit `requestedDepartmentId` can only NARROW the scope:
+ * one outside it yields no rows, never a wider set.
+ */
+export async function buildSharedTicketsWhere(
+  userId: string,
+  role: Role,
+  requestedDepartmentId?: string | null
+): Promise<Record<string, unknown>> {
+  const eligible = await getSharedTicketDepartmentIds(userId, role);
+  const scoped = requestedDepartmentId ? eligible.filter((id) => id === requestedDepartmentId) : eligible;
+  if (scoped.length === 0) return NO_MATCH_WHERE;
+  return { shareWithDepartment: true, departmentId: { in: scoped } };
+}
+
+/**
  * Ticket-specific view gate for a single already-fetched ticket (GET
  * /api/tickets/[id], the ticket detail page) — mirrors buildTicketListWhere's
  * full-view/own-only split (see splitTicketViewScope) so a direct URL/API

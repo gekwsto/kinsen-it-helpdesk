@@ -19,6 +19,7 @@ import {
   buildProjectListQuery,
   getProjectOwnerOptions,
   getProjectMemberOptions,
+  getProjectRequesterOptions,
   type ProjectListFilterParams,
 } from "@/lib/services/project-query-service";
 import { parsePageParam, parsePageSizeParam, computePagination, isOutOfRange } from "@/lib/pagination";
@@ -133,7 +134,7 @@ export default async function ProjectsPage({
   // is a composed service call, not one, and would break at runtime there).
   // Activity counts include only Activities this viewer may see (project-activity-visibility-service).
   const viewableActivityWhere = await getViewableActivityWhere(session.user.id, session.user.role);
-  const [[projects, totalCount], departments, owners, members, projectStatuses] = await Promise.all([
+  const [[projects, totalCount], departments, owners, members, requesters, projectStatuses] = await Promise.all([
     prisma.$transaction([
       prisma.project.findMany({
         where,
@@ -164,7 +165,10 @@ export default async function ProjectsPage({
           // Cheap nullable to-one relation — lets the list preview link
           // back to the originating Project Request without a second
           // fetch; null for every manual Project.
-          projectRequest: { select: { id: true, title: true } },
+          // requester: the ACTUAL requester of the originating Request
+          // (shown in the list's Requester column). Only the requester's
+          // display fields — nothing else of the Request is read here.
+          projectRequest: { select: { id: true, title: true, requester: { select: { id: true, name: true, image: true } } } },
           _count: { select: { activities: { where: viewableActivityWhere } } },
         },
       }),
@@ -185,6 +189,7 @@ export default async function ProjectsPage({
     // OTHER filters change — only Department narrows them, per spec.
     getProjectOwnerOptions(scope),
     getProjectMemberOptions(scope),
+    getProjectRequesterOptions(scope),
     listProjectStatusDefinitions(),
   ]);
 
@@ -265,7 +270,7 @@ export default async function ProjectsPage({
         </div>
       </div>
 
-      <ProjectFilters options={{ departments, owners, members, statuses: projectStatuses }} />
+      <ProjectFilters options={{ departments, owners, members, requesters, statuses: projectStatuses }} />
 
       {projects.length === 0 ? (
         <div className="text-center py-20">

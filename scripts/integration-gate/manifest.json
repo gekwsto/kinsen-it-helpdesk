@@ -631,6 +631,9 @@
     "test-project-list-department-scope": {
       "mode": "standard"
     },
+    "test-project-list-requester": {
+      "mode": "standard"
+    },
     "test-project-list-realtime-invalidation": {
       "mode": "isolated"
     },
@@ -990,6 +993,9 @@
       "reason": "Backfills/rewrites ticket resolution data across all tickets."
     },
     "test-ticket-sharing-visibility": {
+      "mode": "standard"
+    },
+    "test-shared-tickets": {
       "mode": "standard"
     },
     "test-ticket-status-filter-determinism": {
