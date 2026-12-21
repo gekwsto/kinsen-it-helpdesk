@@ -30,7 +30,7 @@ const ticketSelect = {
   requesterId: true,
   assignedAgentId: true,
   shareWithDepartment: true,
-  shareWithSubDepartment: true,
+  shareWithSubDepartment: true, sharedWithDepartmentId: true,
   categoryId: true,
   mergedIntoId: true,
   cancelReasonId: true,

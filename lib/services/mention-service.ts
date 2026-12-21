@@ -71,6 +71,7 @@ interface TicketViewContext {
   assignedAgentId: string | null;
   shareWithDepartment: boolean;
   shareWithSubDepartment: boolean;
+  sharedWithDepartmentId: string | null;
 }
 
 const GLOBAL_ROLE_ENUM_VALUES = new Set<string>(Object.values(Role));
@@ -132,7 +133,7 @@ async function loadTicketContext(ticketId: string): Promise<TicketViewContext | 
       requesterId: true,
       assignedAgentId: true,
       shareWithDepartment: true,
-      shareWithSubDepartment: true,
+      shareWithSubDepartment: true, sharedWithDepartmentId: true,
     },
   });
 }

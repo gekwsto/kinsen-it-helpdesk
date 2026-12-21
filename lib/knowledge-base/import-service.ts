@@ -31,12 +31,15 @@ import { hasPermission } from "@/lib/permissions";
 import { type KbActor, KB_PERMISSION, hasKbGlobal } from "@/lib/knowledge-base/authz";
 import { walkZipArchive, ZipArchiveError, DEFAULT_ZIP_LIMITS, type ZipEntryInfo } from "@/lib/knowledge-base/zip-reader";
 import { extractPdfText, looksLikePdf } from "@/lib/knowledge-base/pdf-extract";
-import { storeKbFile, resolveKbPath, streamImportArchive, copyImportArchive, deleteImportArchive } from "@/lib/knowledge-base/storage";
+import { storeKbFile, resolveKbPath, streamImportArchive, copyImportArchive, deleteImportArchive, KbStorageError } from "@/lib/knowledge-base/storage";
 import { indexVersion } from "@/lib/knowledge-base/search-service";
 import { KbError, kbAudit } from "@/lib/knowledge-base/item-service";
 import { cleanDisplayName, normalizeNameKey, versionFamilyKey } from "@/lib/knowledge-base/text-normalize";
 
-export const MAX_IMPORT_ARCHIVE_BYTES = 300 * 1024 * 1024;
+import { MAX_BROWSER_IMPORT_ARCHIVE_BYTES, MAX_CLI_IMPORT_ARCHIVE_BYTES, browserImportTooLargeMessage } from "@/lib/knowledge-base/import-limits";
+
+/** CLI / file-based import limit (unchanged). Browser uploads use MAX_BROWSER_IMPORT_ARCHIVE_BYTES. */
+export const MAX_IMPORT_ARCHIVE_BYTES = MAX_CLI_IMPORT_ARCHIVE_BYTES;
 const LEASE_MS = 120_000;
 
 async function requireImporter(actor: KbActor) {
@@ -49,15 +52,30 @@ async function newRun(actor: KbActor, sourceFilename: string) {
   return prisma.knowledgeBaseImportRun.create({ data: { sourceFilename: cleanDisplayName(sourceFilename).slice(0, 255) || "archive.zip", sourceSha256: "", sourceSize: 0, createdById: actor.id } });
 }
 
-export async function createImportRunFromStream(actor: KbActor, body: AsyncIterable<Uint8Array>, sourceFilename: string) {
+/**
+ * Browser upload. The body has passed through middleware, so it is capped at
+ * MAX_BROWSER_IMPORT_ARCHIVE_BYTES (below the middleware limit — see
+ * import-limits.ts). When the client declared a Content-Length, the received
+ * byte count must match it exactly.
+ */
+export async function createImportRunFromStream(actor: KbActor, body: AsyncIterable<Uint8Array>, sourceFilename: string, opts: { declaredBytes?: number | null } = {}) {
   await requireImporter(actor);
   const run = await newRun(actor, sourceFilename);
+  let storedPath: string | null = null;
   try {
-    const stored = await streamImportArchive(body, run.id, MAX_IMPORT_ARCHIVE_BYTES);
+    const stored = await streamImportArchive(body, run.id, MAX_BROWSER_IMPORT_ARCHIVE_BYTES).catch((err) => {
+      if (err instanceof KbStorageError && err.statusCode === 413) throw new KbError("too_large", browserImportTooLargeMessage(opts.declaredBytes), 413);
+      throw err;
+    });
+    storedPath = stored.storedPath;
+    if (opts.declaredBytes && stored.sizeBytes !== opts.declaredBytes) {
+      throw new KbError("upload_incomplete", `The upload was incomplete: received ${stored.sizeBytes} of ${opts.declaredBytes} bytes. Please try again.`, 400);
+    }
     const updated = await prisma.knowledgeBaseImportRun.update({ where: { id: run.id }, data: { archivePath: stored.storedPath, sourceSha256: stored.sha256, sourceSize: stored.sizeBytes } });
     await kbAudit(prisma, { entityType: "import", entityId: run.id, action: "import_uploaded", actorId: actor.id, metadata: { sourceFilename, size: stored.sizeBytes, sha256: stored.sha256 } });
     return updated;
   } catch (err) {
+    if (storedPath) await deleteImportArchive(storedPath).catch(() => undefined);
     await prisma.knowledgeBaseImportRun.delete({ where: { id: run.id } }).catch(() => undefined);
     throw err;
   }

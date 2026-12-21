@@ -72,6 +72,55 @@ async function main() {
     check("unauthenticated upload → 401", (await up(null, archive1)).status === 401);
     check("non-.zip name → 422", (await up(importer, archive1, "kb.rar")).status === 422);
     check("requester list imports → 403", (await call(requester, importsRoute.GET, "/api/knowledge-base/manage/imports")).status === 403);
+
+    // ── browser upload size limits (middleware body limit) ─────────────────
+    section("browser upload size limits");
+    {
+      const lim = await import("@/lib/knowledge-base/import-limits");
+      const { deleteImportArchive } = await import("@/lib/knowledge-base/storage");
+      const MiB = 1024 * 1024;
+      const cfg = fs.readFileSync(path.join(process.cwd(), "next.config.ts"), "utf8");
+      check("L1. next.config.ts keeps middlewareClientMaxBodySize \"100mb\" and serverActions 10mb", /middlewareClientMaxBodySize:\s*"100mb"/.test(cfg) && /bodySizeLimit:\s*"10mb"/.test(cfg));
+      check("L2. limits: middleware 100 MB, browser 95 MB (below it), CLI unchanged at 300 MB",
+        lim.MIDDLEWARE_CLIENT_MAX_BODY_BYTES === 100 * MiB && lim.MAX_BROWSER_IMPORT_ARCHIVE_BYTES === 95 * MiB && lim.MAX_BROWSER_IMPORT_ARCHIVE_BYTES < lim.MIDDLEWARE_CLIENT_MAX_BODY_BYTES && svc.MAX_IMPORT_ARCHIVE_BYTES === 300 * MiB && lim.MAX_CLI_IMPORT_ARCHIVE_BYTES === 300 * MiB);
+      const importsDir = path.join(kbRootDir(), "imports");
+      const archiveFiles = () => (fs.existsSync(importsDir) ? fs.readdirSync(importsDir).sort().join("|") : "");
+      const runsBefore = await prisma.knowledgeBaseImportRun.count();
+      const filesBefore = archiveFiles();
+      const noLeftovers = async () => (await prisma.knowledgeBaseImportRun.count()) === runsBefore && archiveFiles() === filesBefore;
+      const raw = (u: U, buf: Buffer, headers: Record<string, string>) => call(u, importsRoute.POST, `/api/knowledge-base/manage/imports?filename=big.zip`, { method: "POST", raw: new Uint8Array(buf) as any, headers: { "content-type": "application/zip", ...headers } });
+
+      const r1 = await raw(importer, Buffer.alloc(1024), { "content-length": String(lim.MAX_BROWSER_IMPORT_ARCHIVE_BYTES + 1) });
+      check("L3. declared Content-Length above 95 MB → 413 too_large before reading the body", r1.status === 413 && r1.body?.error?.code === "too_large" || (r1.status === 413 && JSON.stringify(r1.body).includes("too_large")), r1);
+      check("L4. 413 message states the browser limit and points to the CLI", /95 MB/.test(JSON.stringify(r1.body)) && /command-line import/.test(JSON.stringify(r1.body)), r1.body);
+      check("L5. ...no import run or archive file left behind", await noLeftovers());
+
+      // What middleware leaves after truncation: exactly the middleware limit, no usable Content-Length.
+      const truncated = Buffer.alloc(lim.MIDDLEWARE_CLIENT_MAX_BODY_BYTES);
+      const r2 = await raw(importer, truncated, {});
+      check("L6. a body truncated at the 100 MB middleware limit (no Content-Length) → 413, never a corrupt-ZIP preview", r2.status === 413 && /command-line import/.test(JSON.stringify(r2.body)), r2.status);
+      const r2b = await raw(importer, Buffer.alloc(lim.MAX_BROWSER_IMPORT_ARCHIVE_BYTES + 1), {});
+      check("L7. received body one byte over 95 MB → 413 (actual body is checked, not only the header)", r2b.status === 413, r2b.status);
+      check("L8. ...no import run or archive file left behind", await noLeftovers());
+
+      const r3 = await raw(importer, Buffer.alloc(1000), { "content-length": "2000" });
+      check("L9. received bytes ≠ declared Content-Length → 400 upload_incomplete", r3.status === 400 && JSON.stringify(r3.body).includes("upload_incomplete"), r3);
+      check("L10. ...no import run or archive file left behind", await noLeftovers());
+
+      const exact = Buffer.alloc(lim.MAX_BROWSER_IMPORT_ARCHIVE_BYTES);
+      const r4 = await raw(importer, exact, { "content-length": String(exact.length) });
+      const run4 = r4.body?.id ? await prisma.knowledgeBaseImportRun.findUnique({ where: { id: r4.body.id } }) : null;
+      check("L11. exactly 95 MB is accepted (201) and stored in full", r4.status === 201 && run4?.sourceSize === exact.length, { status: r4.status, size: run4?.sourceSize });
+      if (run4) { await deleteImportArchive(run4.archivePath).catch(() => undefined); await prisma.knowledgeBaseImportRun.delete({ where: { id: run4.id } }); }
+
+      const bigPath = writeZip("big-cli.zip", Buffer.alloc(lim.MAX_BROWSER_IMPORT_ARCHIVE_BYTES + 1 * MiB));
+      const run5 = await svc.createImportRunFromFile(admin, bigPath, "big-cli.zip").catch((e) => e);
+      check("L12. CLI/file import still accepts an archive above the browser limit (300 MB cap unchanged)", !(run5 instanceof Error) && run5.sourceSize === lim.MAX_BROWSER_IMPORT_ARCHIVE_BYTES + 1 * MiB, run5 instanceof Error ? run5.message : run5.sourceSize);
+      if (!(run5 instanceof Error)) { await deleteImportArchive(run5.archivePath).catch(() => undefined); await prisma.knowledgeBaseImportRun.delete({ where: { id: run5.id } }); }
+      fs.rmSync(bigPath, { force: true });
+      check("L13. size-limit checks left no runs or archive files", await noLeftovers());
+    }
+
     const itemsBefore = await prisma.knowledgeBaseItem.count();
 
     // ── preview ────────────────────────────────────────────────────────────

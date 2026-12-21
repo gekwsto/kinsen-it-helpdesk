@@ -26,6 +26,8 @@ import { SimpleCommentBox } from "@/components/tickets/simple-comment-box";
 import { ProjectCreateDialog } from "@/components/projects/project-create-dialog";
 import { ActivityCreateDialog } from "@/components/activities/activity-create-dialog";
 import { SHOW_SUBDEPARTMENT_SHARE_CHECKBOX } from "@/lib/ticket-sharing-ui";
+import type { ShareDepartmentChoices } from "@/lib/services/ticket-share-department-service";
+import { ShareDepartmentPicker } from "@/components/tickets/share-department-picker";
 import { KbTicketSuggestions } from "@/components/knowledge-base/kb-ticket-suggestions";
 
 /**
@@ -186,6 +188,8 @@ interface CreateTicketFormProps {
   projectEditDepartmentIds: string[];
   /** Same, for activity.edit / the inline "+ New Activity" dialog. */
   activityEditDepartmentIds: string[];
+  /** The current user's own active Departments for "Share with my department" (never the destination list) — see ticket-share-department-service.ts. */
+  shareDepartmentChoices?: ShareDepartmentChoices;
 }
 
 export function CreateTicketForm({
@@ -200,6 +204,7 @@ export function CreateTicketForm({
   canCreateProjectActivityAnywhere = false,
   projectEditDepartmentIds,
   activityEditDepartmentIds,
+  shareDepartmentChoices = { options: [], defaultId: null },
 }: CreateTicketFormProps) {
   const router = useRouter();
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -212,6 +217,7 @@ export function CreateTicketForm({
   const [files, setFiles] = useState<File[]>([]);
   const [pendingComments, setPendingComments] = useState<string[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState<string>("");
+  const [shareDepartmentError, setShareDepartmentError] = useState<string | null>(null);
   const [projects, setProjects] = useState<TicketFormProject[]>([]);
   const [activities, setActivities] = useState<TicketFormActivity[]>([]);
   const [projectDialogOpen, setProjectDialogOpen] = useState(false);
@@ -477,12 +483,19 @@ export function CreateTicketForm({
   };
 
   const onSubmit = async (data: CreateTicketFormValues) => {
+    // The sharing Department is only sent while sharing is on; with several
+    // Departments and no primary one the user must pick it (never guessed).
+    const payload = { ...data, shareDepartmentId: data.shareWithDepartment ? data.shareDepartmentId ?? shareDepartmentChoices.defaultId ?? undefined : undefined };
+    if (payload.shareWithDepartment && !payload.shareDepartmentId) {
+      setShareDepartmentError(shareDepartmentChoices.options.length === 0 ? "You have no active Department to share this ticket with." : "Select which of your Departments to share this ticket with.");
+      return;
+    }
     setIsSubmitting(true);
     try {
       const res = await fetch("/api/tickets", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(data),
+        body: JSON.stringify(payload),
       });
 
       if (!res.ok) {
@@ -754,10 +767,18 @@ export function CreateTicketForm({
                     type="checkbox"
                     className="h-4 w-4 rounded"
                     checked={watch("shareWithDepartment") ?? false}
-                    onChange={(e) => setValue("shareWithDepartment", e.target.checked)}
+                    disabled={shareDepartmentChoices.options.length === 0}
+                    onChange={(e) => { setValue("shareWithDepartment", e.target.checked); setShareDepartmentError(null); }}
                   />
                   <span className="text-sm">Share with my department</span>
                 </label>
+                <ShareDepartmentPicker
+                  choices={shareDepartmentChoices}
+                  active={!!watch("shareWithDepartment")}
+                  value={watch("shareDepartmentId") ?? null}
+                  onChange={(id) => { setValue("shareDepartmentId", id); setShareDepartmentError(null); }}
+                  error={shareDepartmentError}
+                />
                 {/* Temporarily hidden (UI only) — see lib/ticket-sharing-ui.ts. The form value keeps its default and the API still accepts it. */}
                 {SHOW_SUBDEPARTMENT_SHARE_CHECKBOX && (
                   <>

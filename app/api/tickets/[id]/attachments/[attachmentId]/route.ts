@@ -38,7 +38,7 @@ export async function GET(
         requesterId: true,
         assignedAgentId: true,
         shareWithDepartment: true,
-        shareWithSubDepartment: true,
+        shareWithSubDepartment: true, sharedWithDepartmentId: true,
       },
     });
     if (!ticket) return NextResponse.json({ error: "Not found" }, { status: 404 });

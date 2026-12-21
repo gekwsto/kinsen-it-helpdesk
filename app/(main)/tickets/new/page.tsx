@@ -7,6 +7,7 @@ import { getRestrictedOwnDepartmentIds } from "@/lib/services/own-department-tic
 import { listActiveDepartmentPickerOptions } from "@/lib/services/department-service";
 import { NoWorkspaceState, ChooseWorkspaceState } from "@/components/workspace/workspace-gate";
 import { CreateTicketForm } from "@/components/tickets/ticket-form";
+import { getShareDepartmentChoices } from "@/lib/services/ticket-share-department-service";
 import { redirect } from "next/navigation";
 import Link from "next/link";
 import { ChevronRight, TicketPlus, ShieldOff } from "lucide-react";
@@ -228,6 +229,7 @@ export default async function NewTicketPage() {
         canCreateProjectActivityAnywhere={canCreateProjectActivityAnywhere}
         projectEditDepartmentIds={projectEditDepartmentIds}
         activityEditDepartmentIds={activityEditDepartmentIds}
+        shareDepartmentChoices={await getShareDepartmentChoices(session.user.id)}
       />
     </div>
   );

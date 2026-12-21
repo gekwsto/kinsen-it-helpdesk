@@ -204,7 +204,7 @@ async function main() {
     if (existingTicket) {
       const ticketRow = await prisma.ticket.findUnique({
         where: { id: existingTicket.id },
-        select: { departmentId: true, subDepartmentId: true, requesterId: true, assignedAgentId: true, shareWithDepartment: true, shareWithSubDepartment: true },
+        select: { departmentId: true, subDepartmentId: true, requesterId: true, assignedAgentId: true, shareWithDepartment: true, shareWithSubDepartment: true, sharedWithDepartmentId: true },
       });
       const canView = ticketRow ? await canViewTicket(admin.id, Role.ADMIN, ticketRow) : false;
       check("ADMIN can still view the existing ticket in the inactive department", canView === true);

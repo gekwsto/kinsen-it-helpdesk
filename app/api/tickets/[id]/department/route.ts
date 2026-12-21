@@ -29,7 +29,7 @@ export async function PATCH(
         id: true,
         departmentId: true,
         subDepartmentId: true,
-        shareWithSubDepartment: true,
+        shareWithSubDepartment: true, sharedWithDepartmentId: true,
         shareWithDepartment: true,
         requesterId: true,
         assignedAgentId: true,

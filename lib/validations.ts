@@ -30,6 +30,9 @@ export const createTicketSchema = z.object({
   // allowed to set these on their own ticket (owner bypass), see
   // POST /api/tickets.
   shareWithDepartment: z.boolean().default(false),
+  // Only used when the requester has several active Departments and no
+  // unique primary one — see lib/services/ticket-share-department-service.ts.
+  shareDepartmentId: z.string().min(1).nullable().optional(),
   shareWithSubDepartment: z.boolean().default(false),
 });
 
@@ -150,6 +153,8 @@ export const updateTicketSchema = z.object({
   projectId: z.string().nullable().optional(),
   activityId: z.string().nullable().optional(),
   shareWithDepartment: z.boolean().optional(),
+  // Explicit pick when turning sharing on — see ticket-share-department-service.ts.
+  shareDepartmentId: z.string().min(1).nullable().optional(),
   shareWithSubDepartment: z.boolean().optional(),
 });
 

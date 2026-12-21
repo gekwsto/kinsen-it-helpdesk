@@ -346,7 +346,7 @@ async function main() {
       check("3j Project notes / export readable for a granted Project", (await status(projectNotes.GET(req(undefined, "GET"), ctx(P1.id)))) === 200 && (await status(projectExport.GET(req(undefined, "GET"), ctx(P1.id)))) === 200);
       check("3k Project export refused for a hidden Project", (await status(projectExport.GET(req(undefined, "GET"), ctx(P6.id)))) === 403);
       check("3l Activity notes readable / hidden accordingly", (await status(activityNotes.GET(req(undefined, "GET"), ctx(A1.id)))) === 200 && (await status(activityNotes.GET(req(undefined, "GET"), ctx(A2.id)))) === 403);
-      check("3m Tickets of a granted Department stay invisible", !(await canViewTicket(exec.id, exec.role, { departmentId: SE.id, subDepartmentId: null, requesterId: other.id, assignedAgentId: null, shareWithDepartment: true, shareWithSubDepartment: false })));
+      check("3m Tickets of a granted Department stay invisible", !(await canViewTicket(exec.id, exec.role, { departmentId: SE.id, subDepartmentId: null, requesterId: other.id, assignedAgentId: null, shareWithDepartment: true, shareWithSubDepartment: false, sharedWithDepartmentId: null })));
       const pr = await prisma.projectRequest.create({ data: { title: `PMV Req ${RUN_ID}`, departmentId: SE.id, requesterId: other.id, approverId: admin.id, status: "APPROVED", approvedAt: new Date("2026-11-01T10:00:00Z"), source: "STANDARD" } as any });
       ids.requests.push(pr.id);
       check("3n Project Requests of a granted Department stay invisible", !(await canViewProjectRequest(exec.id, exec.role, exec.customRoleId, pr)));

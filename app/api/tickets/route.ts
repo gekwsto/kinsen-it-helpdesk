@@ -17,6 +17,7 @@ import {
 import { getActiveWorkspace } from "@/lib/services/workspace-service";
 import { validateSubDepartmentInDepartment } from "@/lib/services/sub-department-service";
 import { createTicketAtomic } from "@/lib/services/ticket-creation-service";
+import { resolveShareDepartment } from "@/lib/services/ticket-share-department-service";
 import { isOwnDepartmentTicketCreationAllowed, OWN_DEPARTMENT_DENIAL_CODE, OWN_DEPARTMENT_DENIAL_MESSAGE } from "@/lib/services/own-department-ticket-rule";
 import { createTicketSchema } from "@/lib/validations";
 import { notifyRequesterCreated, notifyDepartmentOfNewTicket } from "@/lib/ticket-notification-service";
@@ -314,6 +315,16 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    // "Share with my department" → the requester's own Department, resolved
+    // here (never the destination department, never trusted blindly from
+    // the client — an explicit pick must be one of their memberships).
+    let sharedWithDepartmentId: string | null = null;
+    if (data.shareWithDepartment) {
+      const share = await resolveShareDepartment(session.user.id, data.shareDepartmentId);
+      if (!share.ok) return NextResponse.json({ error: share.error, code: share.code, options: share.options }, { status: share.status });
+      sharedWithDepartmentId = share.departmentId;
+    }
+
     const ticket = await createTicketAtomic(
       {
         title: data.title,
@@ -332,6 +343,7 @@ export async function POST(req: NextRequest) {
         // coerced server-side per "shareWithSubDepartment requires a
         // subDepartmentId", not just relying on the UI disabling the checkbox.
         shareWithDepartment: data.shareWithDepartment,
+        sharedWithDepartmentId,
         shareWithSubDepartment: data.subDepartmentId ? data.shareWithSubDepartment : false,
       },
       { changedById: session.user.id, description: "Ticket created" }

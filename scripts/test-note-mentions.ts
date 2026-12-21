@@ -367,7 +367,7 @@ async function main() {
 
       // Item 11: mentioning does not grant access — verify the DIRECT authorization check for the mentioned user is unaffected by the mention.
       const stillEligible = surface.name === "ticket"
-        ? await canViewTicket(eligible.id, Role.USER, { departmentId: deptA.id, subDepartmentId: null, requesterId: ticket.requesterId, assignedAgentId: null, shareWithDepartment: false, shareWithSubDepartment: false })
+        ? await canViewTicket(eligible.id, Role.USER, { departmentId: deptA.id, subDepartmentId: null, requesterId: ticket.requesterId, assignedAgentId: null, shareWithDepartment: false, shareWithSubDepartment: false, sharedWithDepartmentId: null })
         : await canActOnEntity(eligible.id, Role.USER, deptA.id, surface.name === "project" ? "project.view" : "activity.view");
       check(`${surface.name}: mentioned user's own view-eligibility is unchanged by being mentioned (still exactly what their real membership grants)`, stillEligible === true);
 
@@ -380,7 +380,7 @@ async function main() {
       check(`${surface.name}: zero persisted mention rows for the unauthorized id`, (await surface.countMentions(body2.id)) === 0);
       check(`${surface.name}: the unauthorized (outsider) user received NO notification`, (await getNotifications(outsider.id)).length === 0);
       const outsiderStillCannotView = surface.name === "ticket"
-        ? await canViewTicket(outsider.id, Role.USER, { departmentId: deptA.id, subDepartmentId: null, requesterId: ticket.requesterId, assignedAgentId: null, shareWithDepartment: false, shareWithSubDepartment: false })
+        ? await canViewTicket(outsider.id, Role.USER, { departmentId: deptA.id, subDepartmentId: null, requesterId: ticket.requesterId, assignedAgentId: null, shareWithDepartment: false, shareWithSubDepartment: false, sharedWithDepartmentId: null })
         : await canActOnEntity(outsider.id, Role.USER, deptA.id, surface.name === "project" ? "project.view" : "activity.view");
       check(`${surface.name}: the mention attempt did NOT grant the outsider entity access (item 11) — still false`, outsiderStillCannotView === false);
 
@@ -454,7 +454,7 @@ async function main() {
     // colleague's ticket, so they are not a mention target for it — and a
     // crafted mention neither notifies them nor grants access.
     console.log("\n--- OWN-ONLY MEMBER (ticket.view without ticket.view.all) ---\n");
-    const ticketShape = { departmentId: deptA.id, subDepartmentId: null, requesterId: ticket.requesterId, assignedAgentId: null, shareWithDepartment: false, shareWithSubDepartment: false };
+    const ticketShape = { departmentId: deptA.id, subDepartmentId: null, requesterId: ticket.requesterId, assignedAgentId: null, shareWithDepartment: false, shareWithSubDepartment: false, sharedWithDepartmentId: null };
     check("Own-only: cannot view a colleague's Dept A ticket (list-based policy)", !(await canViewTicket(ownOnly.id, Role.USER, ticketShape)));
     asUser(author.id, Role.USER, authorGlobalRole.id);
     const ownOnlySearch = await (await search("ticket", ticket.id, "Mention")).json();

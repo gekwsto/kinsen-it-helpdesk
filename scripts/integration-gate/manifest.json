@@ -998,6 +998,9 @@
     "test-shared-tickets": {
       "mode": "standard"
     },
+    "test-requester-department-sharing": {
+      "mode": "isolated"
+    },
     "test-ticket-status-filter-determinism": {
       "mode": "standard"
     },

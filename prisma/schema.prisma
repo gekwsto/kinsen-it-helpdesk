@@ -342,7 +342,7 @@ model BusinessUnit {
 }
 
 model Department {
-  id                                 String                            @id @default(cuid())
+  id                                 String                             @id @default(cuid())
   name                               String
   // Trim + collapse-whitespace + lowercase of `name` (see
   // lib/services/organization-normalization.ts's normalizeDepartmentName) —
@@ -353,16 +353,16 @@ model Department {
   // introduced it) — always populated going forward (createDepartment/
   // updateDepartment keep it in sync with `name`).
   normalizedName                     String?
-  slug                               String                            @unique
+  slug                               String                             @unique
   description                        String?
-  isActive                           Boolean                           @default(true)
+  isActive                           Boolean                            @default(true)
   // Inbound mail routing address for the Pending Tickets flow — see
   // PendingTicket below. Normalized lowercase/trim before save (see
   // setDepartmentInboundEmail in lib/services/department-service.ts).
   // Null = not configured; unique across departments so one address can never
   // be claimed by two departments at once.
-  inboundEmail                       String?                           @unique
-  businessUnit                       BusinessUnit?                     @relation(fields: [businessUnitId], references: [id])
+  inboundEmail                       String?                            @unique
+  businessUnit                       BusinessUnit?                      @relation(fields: [businessUnitId], references: [id])
   businessUnitId                     String?
   // Direct Company placement — used ONLY when there's no meaningful
   // BusinessUnit to nest under (always true for a Microsoft-sourced
@@ -370,7 +370,7 @@ model Department {
   // exclusive with `businessUnitId` in practice (never both set), though the
   // schema doesn't hard-enforce that — see organization-tree-service.ts for
   // how the two paths are rendered under the same Company node either way.
-  company                            Company?                          @relation("DepartmentDirectCompany", fields: [companyId], references: [id])
+  company                            Company?                           @relation("DepartmentDirectCompany", fields: [companyId], references: [id])
   companyId                          String?
   subDepartments                     SubDepartment[]
   users                              User[]
@@ -381,19 +381,20 @@ model Department {
   pmGrants                           ProjectManagementDepartmentGrant[]
   microsoftMappings                  MicrosoftDepartmentMapping[]
   tickets                            Ticket[]
+  sharedTickets                      Ticket[]                           @relation("TicketSharedWithDepartment")
   pendingTickets                     PendingTicket[]
   projects                           Project[]
   // Back-relation for the Organizational Audience extension — see
   // Project.audienceDepartments' own doc comment.
-  audienceOfProjects                 Project[]                         @relation("ProjectAudienceDepartments")
+  audienceOfProjects                 Project[]                          @relation("ProjectAudienceDepartments")
   // Back-relation for ProjectRequest.teamConcernedDepartments.
-  teamConcernedInProjectRequests     ProjectRequest[]                  @relation("ProjectRequestTeamConcerned")
+  teamConcernedInProjectRequests     ProjectRequest[]                   @relation("ProjectRequestTeamConcerned")
   activities                         ProjectActivity[]
   // Named to disambiguate from requesterDepartmentProjectRequests below —
   // two independent relations to ProjectRequest now exist (target
   // department vs. the requester's own department snapshot).
-  projectRequests                    ProjectRequest[]                  @relation("ProjectRequestTargetDepartment")
-  requesterDepartmentProjectRequests ProjectRequest[]                  @relation("ProjectRequestRequesterDepartment")
+  projectRequests                    ProjectRequest[]                   @relation("ProjectRequestTargetDepartment")
+  requesterDepartmentProjectRequests ProjectRequest[]                   @relation("ProjectRequestRequesterDepartment")
   // Multi-Workspace: this Department as an IMPLEMENTATION Workspace (see
   // ProjectImplementationWorkspace / ActivityImplementationWorkspace).
   projectImplementations             ProjectImplementationWorkspace[]
@@ -406,7 +407,7 @@ model Department {
   projectStatusConfigs               ProjectStatusConfig[]
   activityStatusConfigs              ActivityStatusConfig[]
   activityPriorityConfigs            ActivityPriorityConfig[]
-  externalIntegrations               ExternalIntegration[]             @relation("IntegrationDepartment")
+  externalIntegrations               ExternalIntegration[]              @relation("IntegrationDepartment")
   // Set only by SQLGeneral Organization Sync — see OrganizationNodeSource's
   // own doc comment and Company.importSource above (identical semantics).
   importSource                       OrganizationNodeSource?
@@ -416,8 +417,12 @@ model Department {
   // Department — see SqlGeneralDepartmentMapping's own doc comment. Never
   // implies this Department is SQLGeneral-owned.
   sqlGeneralMappings                 SqlGeneralDepartmentMapping[]
-  createdAt                          DateTime                          @default(now())
-  updatedAt                          DateTime                          @updatedAt
+  createdAt                          DateTime                           @default(now())
+  updatedAt                          DateTime                           @updatedAt
+
+  // Knowledge Base items this Department maintains — management scope only,
+  // never a visibility restriction on published content.
+  knowledgeBaseOwnedItems KnowledgeBaseItem[] @relation("KnowledgeBaseOwningDepartment")
 
   // Guards the direct-Company placement path only (companyId set,
   // businessUnitId null — always true for Microsoft Directory Sync). A
@@ -425,10 +430,6 @@ model Department {
   // semantics), so this has zero effect on departments organized via
   // businessUnitId instead.
   @@unique([companyId, normalizedName])
-
-  // Knowledge Base items this Department maintains — management scope only,
-  // never a visibility restriction on published content.
-  knowledgeBaseOwnedItems KnowledgeBaseItem[] @relation("KnowledgeBaseOwningDepartment")
 }
 
 // Per-user, per-department standing. Decoupled from User.departmentId (which
@@ -1302,8 +1303,6 @@ model User {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  @@index([managerId])
-
   // Knowledge Base
   knowledgeBaseItemsCreated     KnowledgeBaseItem[]        @relation("KnowledgeBaseItemCreatedBy")
   knowledgeBaseItemsResponsible KnowledgeBaseItem[]        @relation("KnowledgeBaseItemResponsible")
@@ -1313,6 +1312,8 @@ model User {
   knowledgeBaseFeedback         KnowledgeBaseFeedback[]
   knowledgeBaseAuditEntries     KnowledgeBaseAuditLog[]    @relation("KnowledgeBaseAuditActor")
   knowledgeBaseImportRuns       KnowledgeBaseImportRun[]   @relation("KnowledgeBaseImportCreatedBy")
+
+  @@index([managerId])
 }
 
 model Account {
@@ -1352,25 +1353,25 @@ model VerificationToken {
 // ─── Ticket Config Tables ─────────────────────────────────────────────────────
 
 model TicketCategory {
-  id                  String                @id @default(cuid())
-  name                String
-  description         String?
-  color               String                @default("#6366f1")
-  isActive            Boolean               @default(true)
+  id                            String                                @id @default(cuid())
+  name                          String
+  description                   String?
+  color                         String                                @default("#6366f1")
+  isActive                      Boolean                               @default(true)
   // Always owned by exactly one department — there is no more global/shared
   // category. See the 20260727_retire_global_config migration and
   // scripts/retire-global-config.ts for the one-time data migration that
   // moved every pre-existing global row into a department before this
   // column became required.
-  department          Department            @relation(fields: [departmentId], references: [id])
-  departmentId        String
-  tickets             Ticket[]
-  integrationDefaults ExternalIntegration[] @relation("IntegrationDefaultCategory")
+  department                    Department                            @relation(fields: [departmentId], references: [id])
+  departmentId                  String
+  tickets                       Ticket[]
+  integrationDefaults           ExternalIntegration[]                 @relation("IntegrationDefaultCategory")
   // Knowledge Base associations (by id — renaming this category never breaks them).
   knowledgeBaseItemMappings     KnowledgeBaseItemTicketCategory[]
   knowledgeBaseCategoryMappings KnowledgeBaseCategoryTicketCategory[]
-  createdAt           DateTime              @default(now())
-  updatedAt           DateTime              @updatedAt
+  createdAt                     DateTime                              @default(now())
+  updatedAt                     DateTime                              @updatedAt
 
   @@unique([departmentId, name])
 }
@@ -1484,8 +1485,19 @@ model Ticket {
   // into being visible to every active member of its Department/
   // SubDepartment too. Enforced centrally in buildTicketListWhere/
   // canViewTicket, never as a page-local filter.
-  shareWithDepartment    Boolean @default(false)
-  shareWithSubDepartment Boolean @default(false)
+  shareWithDepartment    Boolean     @default(false)
+  shareWithSubDepartment Boolean     @default(false)
+  // "Share with my department" audience: the REQUESTER's own Department,
+  // resolved server-side when sharing is turned on (never the destination
+  // departmentId above) and never changed by a transfer or a later change of
+  // the requester's memberships. NULL with shareWithDepartment = true marks a
+  // historical share made before this field existed: those keep the original
+  // destination-department rule until an owner-approved migration decides
+  // otherwise (see docs/ticket-sharing-requester-department.md). Restrict, not
+  // SetNull: deleting the Department must never silently turn a requester-
+  // department share back into a destination-department one.
+  sharedWithDepartment   Department? @relation("TicketSharedWithDepartment", fields: [sharedWithDepartmentId], references: [id], onDelete: Restrict)
+  sharedWithDepartmentId String?
 
   // Who last moved this ticket's Department/SubDepartment, and when — set
   // only by PATCH /api/tickets/[id]/department. Denormalized alongside the
@@ -1573,6 +1585,7 @@ model Ticket {
   @@index([activityId])
   @@index([shareWithDepartment])
   @@index([shareWithSubDepartment])
+  @@index([sharedWithDepartmentId, shareWithDepartment])
   @@index([departmentChangedById])
   @@index([integrationId])
   @@index([mergedIntoId])
@@ -3784,33 +3797,33 @@ enum DurationBackfillRunStatus {
 }
 
 model DurationBackfillRun {
-  id           String                    @id @default(cuid())
-  kind         String
-  status       DurationBackfillRunStatus @default(APPLIED)
-  appliedAt    DateTime                  @default(now())
-  rolledBackAt DateTime?
-  summary      Json
+  id                  String                    @id @default(cuid())
+  kind                String
+  status              DurationBackfillRunStatus @default(APPLIED)
+  appliedAt           DateTime                  @default(now())
+  rolledBackAt        DateTime?
+  summary             Json
   // v2 (working-days-v2) only — null for v1 runs. The approved dry-run plan
   // fingerprint the run was applied against, and the Working Days Calendar
   // state it was calculated with (stale-plan protection / audit).
   planFingerprint     String?
   calendarFingerprint String?
-  changes      DurationBackfillChange[]
+  changes             DurationBackfillChange[]
 }
 
 model DurationBackfillChange {
-  id            String              @id @default(cuid())
-  run           DurationBackfillRun @relation(fields: [runId], references: [id], onDelete: Cascade)
-  runId         String
-  entity        String
-  recordId      String
-  field         String
-  category      String
-  oldValue      Int?
-  newValue      Int?
-  oldOverridden Boolean?
-  newOverridden Boolean?
-  restoredAt    DateTime?
+  id              String              @id @default(cuid())
+  run             DurationBackfillRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+  runId           String
+  entity          String
+  recordId        String
+  field           String
+  category        String
+  oldValue        Int?
+  newValue        Int?
+  oldOverridden   Boolean?
+  newOverridden   Boolean?
+  restoredAt      DateTime?
   // v2 (working-days-v2) audit — null for v1 changes. The record's updatedAt
   // when the change was planned/written (the v2 writes never touch it; a
   // rollback requires it unchanged), the provenance evidence, and the
@@ -3818,9 +3831,9 @@ model DurationBackfillChange {
   // modified) and the derived cost before/after (snapshot × days).
   recordUpdatedAt DateTime?
   evidence        String?
-  unitCost        Decimal?  @db.Decimal(10, 2)
-  oldCost         Decimal?  @db.Decimal(14, 2)
-  newCost         Decimal?  @db.Decimal(14, 2)
+  unitCost        Decimal?            @db.Decimal(10, 2)
+  oldCost         Decimal?            @db.Decimal(14, 2)
+  newCost         Decimal?            @db.Decimal(14, 2)
   // v2 rollback guard — null for v1 changes. The record's guarded columns
   // (dates, completion, manual override flags, cost snapshot, updatedAt; as
   // Postgres text) when the change was written. The v2 rollback restores only
@@ -4073,7 +4086,6 @@ model ProjectManagementGrantAuditEvent {
   @@index([departmentId, createdAt])
 }
 
-
 // ─── Knowledge Base ─────────────────────────────────────────────────────────
 // See docs/knowledge-base.md. Published content is readable by EVERY active
 // authenticated user (no audience/Department restriction exists in this
@@ -4178,21 +4190,21 @@ model KnowledgeBaseCategory {
 }
 
 model KnowledgeBaseItem {
-  id                 String                  @id @default(cuid())
+  id                 String                    @id @default(cuid())
   type               KnowledgeBaseItemType
   // Denormalized lifecycle state, maintained in the same transaction as every
   // version transition (lib/knowledge-base/item-service.ts).
-  status             KnowledgeBaseItemStatus @default(DRAFT)
+  status             KnowledgeBaseItemStatus   @default(DRAFT)
   categoryId         String
-  category           KnowledgeBaseCategory   @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  category           KnowledgeBaseCategory     @relation(fields: [categoryId], references: [id], onDelete: Restrict)
   owningDepartmentId String?
-  owningDepartment   Department?             @relation("KnowledgeBaseOwningDepartment", fields: [owningDepartmentId], references: [id], onDelete: SetNull)
+  owningDepartment   Department?               @relation("KnowledgeBaseOwningDepartment", fields: [owningDepartmentId], references: [id], onDelete: SetNull)
   responsibleUserId  String?
-  responsibleUser    User?                   @relation("KnowledgeBaseItemResponsible", fields: [responsibleUserId], references: [id], onDelete: SetNull)
+  responsibleUser    User?                     @relation("KnowledgeBaseItemResponsible", fields: [responsibleUserId], references: [id], onDelete: SetNull)
   createdById        String?
-  createdBy          User?                   @relation("KnowledgeBaseItemCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdBy          User?                     @relation("KnowledgeBaseItemCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   // The ONE version ordinary users see. Swapped atomically on publish.
-  publishedVersionId String?                 @unique
+  publishedVersionId String?                   @unique
   publishedVersion   KnowledgeBaseItemVersion? @relation("KnowledgeBasePublishedVersion", fields: [publishedVersionId], references: [id], onDelete: Restrict)
   firstPublishedAt   DateTime?
   lastPublishedAt    DateTime?
@@ -4202,18 +4214,18 @@ model KnowledgeBaseItem {
   nextReviewAt       DateTime?
   // Stable import identity ("zip:<normalized relative path>") — the
   // idempotency key of lib/knowledge-base/import-service.ts.
-  sourceKey          String?                 @unique
+  sourceKey          String?                   @unique
   sourceOriginalName String?
   sourceTicketId     String?
-  sourceTicket       Ticket?                 @relation("KnowledgeBaseSourceTicket", fields: [sourceTicketId], references: [id], onDelete: SetNull)
-  createdAt          DateTime                @default(now())
-  updatedAt          DateTime                @updatedAt
+  sourceTicket       Ticket?                   @relation("KnowledgeBaseSourceTicket", fields: [sourceTicketId], references: [id], onDelete: SetNull)
+  createdAt          DateTime                  @default(now())
+  updatedAt          DateTime                  @updatedAt
 
-  versions               KnowledgeBaseItemVersion[] @relation("KnowledgeBaseItemVersions")
+  versions               KnowledgeBaseItemVersion[]        @relation("KnowledgeBaseItemVersions")
   ticketCategoryMappings KnowledgeBaseItemTicketCategory[]
   ticketLinks            KnowledgeBaseTicketLink[]
-  relatedItems           KnowledgeBaseRelatedItem[] @relation("KnowledgeBaseRelatedFrom")
-  relatedFrom            KnowledgeBaseRelatedItem[] @relation("KnowledgeBaseRelatedTo")
+  relatedItems           KnowledgeBaseRelatedItem[]        @relation("KnowledgeBaseRelatedFrom")
+  relatedFrom            KnowledgeBaseRelatedItem[]        @relation("KnowledgeBaseRelatedTo")
   feedback               KnowledgeBaseFeedback[]
   usageDaily             KnowledgeBaseUsageDaily[]
   files                  KnowledgeBaseFile[]
@@ -4265,7 +4277,7 @@ model KnowledgeBaseItemVersion {
   createdAt        DateTime                      @default(now())
   updatedAt        DateTime                      @updatedAt
 
-  publishedFor KnowledgeBaseItem?             @relation("KnowledgeBasePublishedVersion")
+  publishedFor KnowledgeBaseItem?               @relation("KnowledgeBasePublishedVersion")
   pages        KnowledgeBaseDocumentPage[]
   attachments  KnowledgeBaseVersionAttachment[]
   ticketLinks  KnowledgeBaseTicketLink[]

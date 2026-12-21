@@ -382,12 +382,20 @@ export async function buildTicketListWhere(
       base = {
         OR: [
           { departmentId: requestedDepartmentId, requesterId: userId },
-          { departmentId: requestedDepartmentId, shareWithDepartment: true },
+          // Historical destination-department share (sharedWithDepartmentId NULL) — unchanged rule.
+          { departmentId: requestedDepartmentId, shareWithDepartment: true, sharedWithDepartmentId: null },
           ...(shareSubDeptIds.length > 0
             ? [{ subDepartmentId: { in: shareSubDeptIds }, shareWithSubDepartment: true }]
             : []),
         ],
       };
+    }
+    // Requester-department shares of tickets addressed to this department,
+    // shared with a department the user is an eligible member of. The
+    // explicit department filter stays a DESTINATION filter; it never widens.
+    const shareSourceIds = [...fullView, ...ownOnly];
+    if (!isFull && shareSourceIds.length > 0) {
+      base = { OR: [base, { departmentId: requestedDepartmentId, shareWithDepartment: true, sharedWithDepartmentId: { in: shareSourceIds } }] };
     }
     if (legacyId !== requestedDepartmentId) return base;
 
@@ -404,12 +412,22 @@ export async function buildTicketListWhere(
   }
   if (ownOnly.length > 0) {
     orClauses.push({ departmentId: { in: ownOnly }, requesterId: userId });
-    orClauses.push({ departmentId: { in: ownOnly }, shareWithDepartment: true });
+    // Historical destination-department share (sharedWithDepartmentId NULL) — unchanged rule.
+    orClauses.push({ departmentId: { in: ownOnly }, shareWithDepartment: true, sharedWithDepartmentId: null });
     const shareSubDeptIds = await getUserShareEligibleSubDepartmentIds(userId, ownOnly);
     if (shareSubDeptIds.length > 0) {
       orClauses.push({ subDepartmentId: { in: shareSubDeptIds }, shareWithSubDepartment: true });
     }
     if (legacyId && ownOnly.includes(legacyId)) orClauses.push({ departmentId: null, requesterId: userId });
+  }
+
+  // "Share with my department": tickets (addressed to ANY department) that
+  // their requester shared with a department in which this user holds an
+  // active membership granting ticket.view — the same rule canViewTicket
+  // step 3 applies.
+  const shareSourceIds = [...fullView, ...ownOnly];
+  if (shareSourceIds.length > 0) {
+    orClauses.push({ shareWithDepartment: true, sharedWithDepartmentId: { in: shareSourceIds } });
   }
 
   if (orClauses.length === 0) return NO_MATCH_WHERE;
@@ -456,7 +474,17 @@ export async function buildSharedTicketsWhere(
   const eligible = await getSharedTicketDepartmentIds(userId, role);
   const scoped = requestedDepartmentId ? eligible.filter((id) => id === requestedDepartmentId) : eligible;
   if (scoped.length === 0) return NO_MATCH_WHERE;
-  return { shareWithDepartment: true, departmentId: { in: scoped } };
+  // "Shared with department D" means: the requester shared it with D
+  // (sharedWithDepartmentId = D), or — historical rows only — it was shared
+  // under the original rule and addressed to D. The Department filter
+  // narrows by that SHARING department.
+  return {
+    shareWithDepartment: true,
+    OR: [
+      { sharedWithDepartmentId: { in: scoped } },
+      { sharedWithDepartmentId: null, departmentId: { in: scoped } },
+    ],
+  };
 }
 
 /**
@@ -487,6 +515,8 @@ export async function canViewTicket(
     assignedAgentId?: string | null;
     shareWithDepartment: boolean;
     shareWithSubDepartment: boolean;
+    /** Required (not optional) so every caller must select it: a missing value would be read as a historical share. */
+    sharedWithDepartmentId: string | null;
   }
 ): Promise<boolean> {
   // 1. System-wide (Admin/Director).
@@ -497,6 +527,15 @@ export async function canViewTicket(
   // should still see their own assignment history).
   if (ticket.requesterId === userId) return true;
   if (ticket.assignedAgentId && ticket.assignedAgentId === userId) return true;
+
+  // 2b. "Share with my department" — the requester shared the ticket with
+  // their own Department (sharedWithDepartmentId), independent of where the
+  // ticket is addressed. Requires an active membership in that active
+  // Department whose effective role grants ticket.view. Read access only.
+  if (ticket.shareWithDepartment && ticket.sharedWithDepartmentId) {
+    const shareMembership = await getMembership(userId, ticket.sharedWithDepartmentId);
+    if (shareMembership && (await hasDepartmentPermission(shareMembership.role, "ticket.view", shareMembership.customRoleId))) return true;
+  }
 
   // 3. Department-wide permission — full-view tier only. Legacy
   // (departmentId: null) rows fall back to the default legacy department,
@@ -522,7 +561,9 @@ export async function canViewTicket(
   // own-only still means own-only there (see buildTicketListWhere).
   if (!ticket.departmentId) return false;
 
-  if (ticket.shareWithDepartment) return true;
+  // Historical share (made before sharedWithDepartmentId existed): original
+  // destination-department rule, unchanged.
+  if (ticket.shareWithDepartment && !ticket.sharedWithDepartmentId) return true;
   if (ticket.shareWithSubDepartment && ticket.subDepartmentId) {
     const subMembership = await getSubDepartmentMembership(userId, ticket.subDepartmentId);
     if (subMembership) return true;

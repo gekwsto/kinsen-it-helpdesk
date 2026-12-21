@@ -290,7 +290,7 @@ async function notifyDepartmentOfNewTicketImpl(params: { ticketId: string }): Pr
     where: { id: params.ticketId },
     select: {
       id: true, title: true, ticketNumber: true, departmentId: true, requesterId: true,
-      subDepartmentId: true, assignedAgentId: true, shareWithDepartment: true, shareWithSubDepartment: true,
+      subDepartmentId: true, assignedAgentId: true, shareWithDepartment: true, shareWithSubDepartment: true, sharedWithDepartmentId: true,
     },
   });
   // A ticket with no department (schema allows Ticket.departmentId to be

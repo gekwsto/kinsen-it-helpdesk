@@ -25,7 +25,7 @@ export async function GET(
     where: { id },
     select: {
       id: true, requesterId: true, assignedAgentId: true, departmentId: true, subDepartmentId: true,
-      shareWithDepartment: true, shareWithSubDepartment: true,
+      shareWithDepartment: true, shareWithSubDepartment: true, sharedWithDepartmentId: true,
     },
   });
 

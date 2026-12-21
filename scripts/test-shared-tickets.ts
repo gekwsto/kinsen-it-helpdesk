@@ -304,7 +304,7 @@ async function main() {
     check("H3. Create Ticket: sub-department checkbox + helper wrapped in the same constant",
       formSub > 0 && form.lastIndexOf("{SHOW_SUBDEPARTMENT_SHARE_CHECKBOX && (", formSub) > form.lastIndexOf("Share with my department", formSub));
     const schema = read("prisma/schema.prisma");
-    check("H4. schema still has Ticket.shareWithSubDepartment", /shareWithSubDepartment Boolean @default\(false\)/.test(schema));
+    check("H4. schema still has Ticket.shareWithSubDepartment", /shareWithSubDepartment\s+Boolean\s+@default\(false\)/.test(schema));
     check("H4. permission ticket.share.subdepartment still exists", !!(await prisma.permission.findUnique({ where: { key: "ticket.share.subdepartment" } })));
     const route = read("app/api/tickets/[id]/route.ts");
     check("H4. PATCH API still validates + authorizes shareWithSubDepartment",

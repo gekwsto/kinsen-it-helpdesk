@@ -471,7 +471,7 @@ p.MsoNormal, li.MsoNormal, div.MsoNormal
         ticketIds.push(result.ticket.id);
         const ticket = await prisma.ticket.findUnique({
           where: { id: result.ticket.id },
-          select: { departmentId: true, subDepartmentId: true, requesterId: true, assignedAgentId: true, shareWithDepartment: true, shareWithSubDepartment: true },
+          select: { departmentId: true, subDepartmentId: true, requesterId: true, assignedAgentId: true, shareWithDepartment: true, shareWithSubDepartment: true, sharedWithDepartmentId: true },
         });
         check("CASE G: the accepting agent's own department membership CAN view the ticket", ticket ? await canViewTicket(acceptingUser!.id, acceptingUser!.role, ticket) : false);
         check("CASE G: an unrelated user in a different department CANNOT view the ticket", ticket ? !(await canViewTicket(outsiderUser!.id, outsiderUser!.role, ticket)) : false);

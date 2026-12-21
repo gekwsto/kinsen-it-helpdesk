@@ -169,6 +169,7 @@ async function main() {
       assignedAgentId: t.assignedAgentId,
       shareWithDepartment: t.shareWithDepartment,
       shareWithSubDepartment: t.shareWithSubDepartment,
+      sharedWithDepartmentId: t.sharedWithDepartmentId,
     });
 
     console.log("\nTesting direct relationship — the requester can always view their own ticket...\n");

@@ -93,6 +93,7 @@ export interface MergeCandidate {
   assignedAgentId: string | null;
   shareWithDepartment: boolean;
   shareWithSubDepartment: boolean;
+  sharedWithDepartmentId: string | null;
   cancelReasonId: string | null;
   mergedIntoId: string | null;
   status: { name: string; isClosed: boolean; systemKey: string | null };
@@ -107,7 +108,7 @@ const CANDIDATE_SELECT = {
   requesterId: true,
   assignedAgentId: true,
   shareWithDepartment: true,
-  shareWithSubDepartment: true,
+  shareWithSubDepartment: true, sharedWithDepartmentId: true,
   cancelReasonId: true,
   mergedIntoId: true,
   status: { select: { name: true, isClosed: true, systemKey: true } },
@@ -346,7 +347,7 @@ export async function getVisibleMergedChildren(viewer: { userId: string; role: R
       requesterId: true,
       assignedAgentId: true,
       shareWithDepartment: true,
-      shareWithSubDepartment: true,
+      shareWithSubDepartment: true, sharedWithDepartmentId: true,
       mergedAt: true,
       requester: { select: { name: true, email: true } },
       mergedBy: { select: { name: true, email: true } },
@@ -378,7 +379,7 @@ export async function getMergedParentSummary(viewer: { userId: string; role: Rol
       requesterId: true,
       assignedAgentId: true,
       shareWithDepartment: true,
-      shareWithSubDepartment: true,
+      shareWithSubDepartment: true, sharedWithDepartmentId: true,
       status: { select: { name: true, color: true, isClosed: true } },
     },
   });

@@ -1,4 +1,5 @@
 import { auth } from "@/lib/auth";
+import { getShareDepartmentChoices } from "@/lib/services/ticket-share-department-service";
 import { prisma } from "@/lib/prisma";
 import { hasPermission } from "@/lib/permissions";
 import {
@@ -46,6 +47,7 @@ export default async function TicketDetailPage({
       priority: true,
       category: true,
       department: { select: { id: true, name: true } },
+      sharedWithDepartment: { select: { id: true, name: true, company: { select: { name: true } } } },
       subDepartment: { select: { id: true, name: true } },
       project: { select: { id: true, title: true } },
       activity: { select: { id: true, title: true } },
@@ -289,6 +291,18 @@ export default async function TicketDetailPage({
     allDepartments: allDepartments.map((d) => ({ id: d.id, name: d.name })),
     canChangeDepartment: writable && canChangeDepartment,
     shareWithDepartment: ticket.shareWithDepartment,
+    // Who the "Share with my department" share reaches: the requester's
+    // Department it was shared with, or — historical shares made before that
+    // rule — the ticket's own Department (unchanged legacy behaviour).
+    sharedWithDepartmentLabel: !ticket.shareWithDepartment
+      ? null
+      : ticket.sharedWithDepartment
+        ? (ticket.sharedWithDepartment.company?.name ? `${ticket.sharedWithDepartment.name} · ${ticket.sharedWithDepartment.company.name}` : ticket.sharedWithDepartment.name)
+        : ticket.department
+          ? `${ticket.department.name} (shared under the earlier rule)`
+          : null,
+    // Choices come from the REQUESTER's memberships, not the viewer's.
+    shareDepartmentChoices: writable && canShareDepartment ? await getShareDepartmentChoices(ticket.requesterId) : null,
     shareWithSubDepartment: ticket.shareWithSubDepartment,
     canShareDepartment: writable && canShareDepartment,
     canShareSubDepartment: writable && canShareSubDepartment,

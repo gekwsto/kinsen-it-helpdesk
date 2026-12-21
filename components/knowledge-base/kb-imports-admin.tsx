@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { kbFetch } from "@/components/knowledge-base/kb-shared";
+import { MAX_BROWSER_IMPORT_ARCHIVE_BYTES, browserImportTooLargeMessage, formatImportMb } from "@/lib/knowledge-base/import-limits";
 
 type Summary = {
   totalEntries: number; directories: number; validPdfs: number; totalPages: number; totalBytes: number;
@@ -33,9 +34,11 @@ export function KbImportsList() {
   const [runs, setRuns] = useState<Run[] | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
+  const tooLarge = !!file && file.size > MAX_BROWSER_IMPORT_ARCHIVE_BYTES;
   useEffect(() => { kbFetch<{ runs: Run[] }>("/api/knowledge-base/manage/imports").then((d) => setRuns(d.runs)).catch((e) => toast.error(e.message)); }, []);
   const upload = async () => {
     if (!file) return;
+    if (file.size > MAX_BROWSER_IMPORT_ARCHIVE_BYTES) { toast.error(browserImportTooLargeMessage(file.size)); return; }
     setBusy(true);
     try {
       const r = await kbFetch<{ id: string }>(`/api/knowledge-base/manage/imports?filename=${encodeURIComponent(file.name)}`, { method: "POST", body: file, headers: { "Content-Type": "application/zip" } });
@@ -48,10 +51,12 @@ export function KbImportsList() {
       <section className="space-y-3 rounded-lg border p-4" data-testid="kb-import-upload">
         <h2 className="font-semibold">Start an import</h2>
         <p className="text-sm text-muted-foreground">Upload a .zip archive whose top-level folders are categories (nested folders become sub-categories) containing PDF files. A preview is produced first — nothing is created until you approve it. Re-importing the same files creates no duplicates.</p>
+        <p className="text-sm text-muted-foreground" data-testid="kb-import-size-limit">Maximum archive size for browser upload: {formatImportMb(MAX_BROWSER_IMPORT_ARCHIVE_BYTES)}. Larger archives must be imported with the command-line import (kb-import).</p>
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
           <Input type="file" accept=".zip,application/zip" onChange={(e) => setFile(e.target.files?.[0] ?? null)} aria-label="ZIP archive" className="sm:max-w-md" />
-          <Button onClick={upload} disabled={!file || busy}>{busy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Upload className="mr-2 h-4 w-4" />}Upload and preview</Button>
+          <Button onClick={upload} disabled={!file || busy || tooLarge}>{busy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Upload className="mr-2 h-4 w-4" />}Upload and preview</Button>
         </div>
+        {tooLarge && <p role="alert" className="text-sm text-destructive" data-testid="kb-import-too-large">{browserImportTooLargeMessage(file!.size)}</p>}
       </section>
       <section className="space-y-2">
         <h2 className="font-semibold">Import history</h2>

@@ -69,7 +69,7 @@ async function callerCanViewEntity(
         requesterId: true,
         assignedAgentId: true,
         shareWithDepartment: true,
-        shareWithSubDepartment: true,
+        shareWithSubDepartment: true, sharedWithDepartmentId: true,
       },
     });
     if (!ticket) return false;

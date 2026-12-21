@@ -24,6 +24,8 @@ export interface CreateTicketData {
   projectId?: string | null;
   activityId?: string | null;
   shareWithDepartment?: boolean;
+  /** Requester's own Department the ticket is shared with (resolved by the caller); required when shareWithDepartment is true. */
+  sharedWithDepartmentId?: string | null;
   shareWithSubDepartment?: boolean;
   integrationId?: string | null;
   externalReferenceId?: string | null;
@@ -80,6 +82,7 @@ export async function createTicketAtomic(data: CreateTicketData, history: Create
         projectId: data.projectId ?? undefined,
         activityId: data.activityId ?? undefined,
         shareWithDepartment: data.shareWithDepartment ?? false,
+        sharedWithDepartmentId: data.shareWithDepartment ? data.sharedWithDepartmentId ?? undefined : undefined,
         shareWithSubDepartment: data.shareWithSubDepartment ?? false,
         integrationId: data.integrationId ?? undefined,
         externalReferenceId: data.externalReferenceId ?? undefined,

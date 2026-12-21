@@ -110,9 +110,12 @@ export default async function SharedTicketsPage({
     getSharedTicketDepartmentIds(userId, role),
     buildSharedTicketsWhere(userId, role, params.departmentId),
   ]);
-  // Options are scoped to the selected department when it is within scope, else to the full eligible set.
-  const optionDepartmentIds =
-    params.departmentId && eligibleDepartmentIds.includes(params.departmentId) ? [params.departmentId] : eligibleDepartmentIds;
+  // Status/category/sub-department options belong to each ticket's DESTINATION department, which (with
+  // requester-department sharing) usually differs from the department it is shared with — so derive them
+  // from the destination departments actually present in the authorized shared scope.
+  const optionDepartmentIds = (
+    await prisma.ticket.findMany({ where: { AND: [baseScope, { departmentId: { not: null } }] }, distinct: ["departmentId"], select: { departmentId: true } })
+  ).map((t) => t.departmentId as string);
 
   const andConditions: any[] = [baseScope];
   if (params.search) {

@@ -250,6 +250,17 @@ The shared service is `lib/knowledge-base/import-service.ts`, used by both the U
 
 **Steps:**
 1. **Upload:** the archive is streamed into `imports/<runId>.zip` and its sha256 recorded.
+   - Because `middleware.ts` runs on `/api/*`, the request body first passes through Next.js middleware. Its default limit is 10 MB, and larger bodies are **silently truncated**. `next.config.ts` therefore sets `experimental.middlewareClientMaxBodySize: "100mb"` (104,857,600 bytes).
+   - **Browser upload limit: 95 MB** (`MAX_BROWSER_IMPORT_ARCHIVE_BYTES` in `lib/knowledge-base/import-limits.ts`). That is the middleware limit minus a 5 MB safety margin. The Imports page states this limit. A larger file selected there shows the message straight away, Upload is disabled, and nothing is sent.
+   - **Server checks on `POST /api/knowledge-base/manage/imports`:**
+     1. A `Content-Length` above 95 MB is rejected with **413** before the body is read. The header carries the client's original size even when middleware has truncated the body.
+     2. The received body is counted while it is streamed to disk and rejected with **413** above 95 MB. Truncation only happens above 100 MB, so a truncated body always exceeds 95 MB. It is therefore always reported as too large, never as a corrupt ZIP, even without a `Content-Length`.
+     3. If the number of bytes received differs from `Content-Length`, the upload is rejected with **400** `upload_incomplete`.
+
+     A rejected upload leaves no import run and no archive file. The 413 message gives the archive size, the 95 MB limit and the CLI alternative.
+   - **Larger archives (up to 300 MB, `MAX_CLI_IMPORT_ARCHIVE_BYTES`, unchanged):** use the CLI (`kb-import.cjs preview <file>`). It reads the file from disk, does not go through HTTP or middleware, and keeps the same preview, authorization and publication checks.
+   - If `middlewareClientMaxBodySize` is ever changed, update `MIDDLEWARE_CLIENT_MAX_BODY_BYTES` in `import-limits.ts` to the same value. The browser limit follows automatically, and the import test suite (check L1–L2) fails if the two disagree.
+   - Ticket attachment limits are separate and unchanged (10 MB per file, enforced by the attachment routes). `serverActions.bodySizeLimit` stays at 10 MB.
 2. **Preview** (no content writes). Writes one `KnowledgeBaseImportEntry` per archive entry with:
    - normalized NFC path, raw name bytes, title, category path, size, SHA-256, page count, extraction status;
    - proposed action: `CREATE`, `SKIP_DUPLICATE`, `POTENTIAL_NEW_VERSION`, `CONFLICT`, `INVALID` or `IGNORED_METADATA`;
@@ -350,6 +361,13 @@ The import can also be done entirely in the UI (Manage → Imports), using the s
 
 **New npm dependencies:** `pdfjs-dist`, `yauzl`, `sanitize-html`, `@tiptap/*`. There are no new environment variables and no system packages.
 
+**Request size for ZIP uploads:** `next.config.ts` must contain `experimental.middlewareClientMaxBodySize: "100mb"` (see §8). Without it, any upload over 10 MB is truncated and the server logs `Request body exceeded 10MB for /api/knowledge-base/manage/imports`. The setting is read at build time, so the image must be rebuilt after changing it.
+
+**Production server with a manually edited `next.config.ts`:** this exact change was first applied by hand on the production server. The committed file has the same settings, but git still refuses to pull over a locally modified file. Before the next `git pull` on that server:
+1. `git diff next.config.ts`. This should show only the `middlewareClientMaxBodySize: "100mb"` line (comments aside).
+2. If so, run `git checkout -- next.config.ts` to discard the local edit, then `git pull`. The pulled version contains the same setting. If the diff shows anything else, stop and review it before discarding.
+3. After the pull, `grep middlewareClientMaxBodySize next.config.ts` must show `"100mb"`. Then rebuild the image and restart.
+
 **Backup:**
 - The database dump now includes the `KnowledgeBase*` tables.
 - The `./uploads` volume now includes `knowledge-base/`.
@@ -393,6 +411,8 @@ It still has to be proven on a disposable Docker host (never production) with th
 - **PDF does not render:** the page falls back to the browser viewer or download. Check that `/api/knowledge-base/pdf-worker` returns 200 for a signed-in user.
 - **Search misses a business term:** add a synonym group.
 - **Extraction EMPTY or FAILED:** the PDF has no text layer. Re-extract after replacing the file.
+- **Upload rejected with "Archives uploaded through the browser can be at most 95 MB":** expected for larger archives. Import them with the CLI.
+- **The log shows `Request body exceeded …` for an archive under 95 MB:** the middleware setting is missing from the running build. Check `middlewareClientMaxBodySize` in `next.config.ts` and rebuild the image.
 
 **Limitations**
 - No OCR.

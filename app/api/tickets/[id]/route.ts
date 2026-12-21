@@ -1,4 +1,5 @@
 import { canViewTicketLinkTargets } from "@/lib/services/ticket-link-access-service";
+import { resolveShareDepartment } from "@/lib/services/ticket-share-department-service";
 import { classifyParentLifecycle, recordParentLifecycleOnChildren, publishParentStatusToChildren, notifyParentLifecycle } from "@/lib/services/ticket-merge-notification-service";
 import { isMergedChild, mergedChildReadOnlyResponse, isSystemManagedStatusId, systemStatusNotAssignableResponse, mergeGroupProtectedResponse } from "@/lib/ticket-merge-guards";
 import { NextRequest, NextResponse } from "next/server";
@@ -217,6 +218,22 @@ export async function PATCH(
       const allowed = await hasPermission(session.user.role, "ticket.share.department", session.user.customRoleId);
       if (!allowed) return NextResponse.json({ error: "Forbidden", code: "missing_permission" }, { status: 403 });
     }
+    // "Share with my department": turning it ON resolves the REQUESTER's own
+    // Department (never the destination); turning it OFF clears it, which
+    // revokes only the access this share granted. Re-sending the current
+    // value changes nothing — an existing share (including a historical one
+    // with no sharedWithDepartmentId) is never silently re-pointed.
+    const { shareDepartmentId, ...updateFields } = data;
+    let shareUpdate: { sharedWithDepartmentId: string | null } | Record<string, never> = {};
+    if (data.shareWithDepartment !== undefined && data.shareWithDepartment !== ticket.shareWithDepartment) {
+      if (data.shareWithDepartment) {
+        const share = await resolveShareDepartment(ticket.requesterId, shareDepartmentId);
+        if (!share.ok) return NextResponse.json({ error: share.error, code: share.code, options: share.options }, { status: share.status });
+        shareUpdate = { sharedWithDepartmentId: share.departmentId };
+      } else {
+        shareUpdate = { sharedWithDepartmentId: null };
+      }
+    }
     if (data.shareWithSubDepartment !== undefined && data.shareWithSubDepartment !== ticket.shareWithSubDepartment) {
       if (!isOwner) {
         const allowed = await hasPermission(session.user.role, "ticket.share.subdepartment", session.user.customRoleId);
@@ -288,7 +305,8 @@ export async function PATCH(
     const updatedTicket = await prisma.ticket.update({
       where: { id: id },
       data: {
-        ...data,
+        ...updateFields,
+        ...shareUpdate,
         closedAt: newStatus?.isClosed ? new Date() : undefined,
       },
       include: TICKET_INCLUDE,

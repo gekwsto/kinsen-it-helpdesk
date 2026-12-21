@@ -38,6 +38,7 @@ import { TicketHistory } from "@/components/tickets/ticket-history";
 import { TicketActions } from "@/components/tickets/ticket-actions";
 import { TicketDepartmentEditor } from "@/components/tickets/ticket-department-editor";
 import { TicketShareToggles } from "@/components/tickets/ticket-share-toggles";
+import type { ShareDepartmentChoices } from "@/lib/services/ticket-share-department-service";
 import { SHOW_SUBDEPARTMENT_SHARE_CHECKBOX } from "@/lib/ticket-sharing-ui";
 import { ResolutionTimeDialog } from "@/components/tickets/resolution-time-dialog";
 import { isResolutionStatus } from "@/lib/resolution-time";
@@ -111,6 +112,8 @@ export interface TicketDetailClientProps {
   allDepartments: { id: string; name: string }[];
   canChangeDepartment: boolean;
   shareWithDepartment: boolean;
+  sharedWithDepartmentLabel?: string | null;
+  shareDepartmentChoices?: ShareDepartmentChoices | null;
   shareWithSubDepartment: boolean;
   canShareDepartment: boolean;
   canShareSubDepartment: boolean;
@@ -173,6 +176,8 @@ export function TicketDetailClient({
   allDepartments,
   canChangeDepartment,
   shareWithDepartment,
+  sharedWithDepartmentLabel = null,
+  shareDepartmentChoices = null,
   shareWithSubDepartment,
   canShareDepartment,
   canShareSubDepartment,
@@ -838,6 +843,8 @@ export function TicketDetailClient({
                 <TicketShareToggles
                   ticketId={ticketId}
                   initialShareWithDepartment={shareWithDepartment}
+                  initialSharedWithLabel={sharedWithDepartmentLabel}
+                  shareDepartmentChoices={shareDepartmentChoices}
                   initialShareWithSubDepartment={shareWithSubDepartment}
                   hasSubDepartment={!!subDepartment}
                   canShareDepartment={canShareDepartment}
