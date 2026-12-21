@@ -21,6 +21,12 @@
  *      scrolls and across threshold crossings (no remount).
  *  V4  Alignment after a drag: the row keeps its exact position and the bar
  *      moved.
+ *  K   Filter navigation robustness (docs/known-issues.md KI-2): a single
+ *      slow change (repeated), three rapid changes, out-of-order responses,
+ *      an aborted data request, an HTTP 500 followed by recovery, and real
+ *      CDP network throttling. Each case asserts the final state: latest
+ *      selection in URL and Selects, filter card settled (no "Updating…"),
+ *      and the rendered rows identical to a fresh load of the same URL.
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-project-gantt-filter-performance.ts
  */
@@ -249,6 +255,180 @@ async function main() {
     await page.waitForURL((u) => !u.searchParams.has("activityStatus") && !u.searchParams.has("priority"), { timeout: 30000 });
     await page.waitForFunction(() => !document.querySelector('[aria-busy="true"]'), null, { timeout: 30000 });
     check("F3. Clear filters resets params and Selects", (await trig("gantt-filter-activity-status-card")).startsWith("All") && (await trig("gantt-filter-priority-card")).startsWith("All"));
+
+    console.log("\n=== K. Filter navigation robustness (KI-2) ===\n");
+    // KI-2 (docs/known-issues.md): a filter navigation whose page data had to
+    // be fetched lazily could be applied by the router yet never rendered by
+    // React, leaving "Updating…" forever. Each case below asserts the FINAL
+    // state only: latest selection in URL + Selects, filter card settled, and
+    // the rendered Gantt identical to a fresh load of that same URL.
+    const SETTLE_MS = 20000; // pre-fix a lost render never settled at all
+    const settled = (p: Page = page) =>
+      p.waitForFunction(() => {
+        const f = document.querySelector('[data-testid="gantt-filters"]');
+        return !!f && f.getAttribute("aria-busy") !== "true" && !document.querySelector('[data-testid="gantt-filters-updating"]');
+      }, null, { timeout: SETTLE_MS }).then(() => true).catch(() => false);
+    const signature = (p: Page) =>
+      p.getByTestId("gantt-scroll").evaluate((el, rowH) => {
+        el.scrollTop = 0;
+        const content = el.firstElementChild as HTMLElement;
+        const rows = [...content.querySelectorAll<HTMLElement>("[data-gantt-row-kind]")];
+        const firstTop = rows[0] ? rows[0].getBoundingClientRect().top - content.getBoundingClientRect().top : 0;
+        return {
+          totalRows: rows.length ? Math.round((content.scrollHeight - firstTop) / rowH) : 0,
+          firstRows: rows.slice(0, 12).map((r) => r.dataset.ganttRow),
+          status: (document.querySelector('#gantt-filter-activity-status-card') as HTMLElement | null)?.innerText.trim(),
+          priority: (document.querySelector('#gantt-filter-priority-card') as HTMLElement | null)?.innerText.trim(),
+        };
+      }, ROW_H);
+    const freshSignature = async (url: string) => {
+      const fresh = await page.context().newPage();
+      try {
+        await fresh.goto(url);
+        await fresh.waitForFunction(() => document.querySelector('[data-testid="gantt-chart"]')?.getAttribute("data-hydrated") === "true", null, { timeout: 120000 });
+        await settled(fresh);
+        return await signature(fresh);
+      } finally { await fresh.close(); }
+    };
+    const startClean = async () => {
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      await page.goto(ganttUrl);
+      await page.waitForFunction(() => document.querySelector('[data-testid="gantt-chart"]')?.getAttribute("data-hydrated") === "true", null, { timeout: 120000 });
+      await page.waitForFunction(() => document.readyState === "complete");
+      await settled();
+    };
+    const closed = () => page.waitForFunction(() => !document.querySelector('[role="listbox"]') && getComputedStyle(document.body).pointerEvents !== "none");
+    // Navigation RSC requests for the Gantt (prefetches excluded).
+    const isNavRsc = (r: { url(): string; headers(): Record<string, string> }) =>
+      r.url().includes("/projects/gantt?") && r.headers()["rsc"] === "1" && !r.headers()["next-router-prefetch"];
+    // Holds the n-th navigation RSC request for delays[n] ms (last value repeats).
+    const holdNav = async (delays: number[], action?: (n: number) => "abort" | "fail" | undefined) => {
+      let n = 0;
+      await page.route("**/projects/gantt?**", async (route) => {
+        if (!isNavRsc(route.request())) return route.continue().catch(() => {});
+        const i = n++;
+        const what = action?.(i);
+        if (what === "abort") return route.abort("aborted").catch(() => {});
+        if (what === "fail") return route.fulfill({ status: 500, contentType: "text/plain", body: "test-injected failure" }).catch(() => {});
+        await new Promise((r) => setTimeout(r, delays[Math.min(i, delays.length - 1)]));
+        await route.continue().catch((e: Error) => { if (!/already handled/i.test(e.message)) throw e; });
+      });
+    };
+    const verifyFinal = async (label: string, expect: { status?: string; priority?: string; params: Record<string, string> }) => {
+      const urlOk = await page.waitForURL((u) => Object.entries(expect.params).every(([k, v]) => u.searchParams.get(k) === v), { timeout: SETTLE_MS }).then(() => true).catch(() => false);
+      await page.waitForFunction(() => document.querySelector('[data-testid="gantt-chart"]')?.getAttribute("data-hydrated") === "true", null, { timeout: SETTLE_MS }).catch(() => {});
+      const isSettled = await settled();
+      const got = await signature(page);
+      const want = await freshSignature(page.url());
+      const same = JSON.stringify(got) === JSON.stringify(want);
+      const stillSettled = await page.getByTestId("gantt-filters").getAttribute("aria-busy") !== "true";
+      const selectsOk = (expect.status === undefined || got.status === expect.status) && (expect.priority === undefined || got.priority === expect.priority);
+      check(label, urlOk && isSettled && stillSettled && same && selectsOk, { urlOk, isSettled, stillSettled, same, selectsOk, url: page.url(), got, want: same ? undefined : want });
+    };
+
+    // Discover the status option labels and their URL values once.
+    await startClean();
+    const statusOpt1 = await pick("gantt-filter-activity-status-card", 1);
+    await page.waitForURL((u) => u.searchParams.has("activityStatus"), { timeout: SETTLE_MS });
+    const statusVal1 = new URL(page.url()).searchParams.get("activityStatus")!;
+    await settled();
+    await closed();
+    const statusOpt2 = await pick("gantt-filter-activity-status-card", 2);
+    await page.waitForURL((u) => u.searchParams.get("activityStatus") !== statusVal1 && u.searchParams.has("activityStatus"), { timeout: SETTLE_MS });
+    const statusVal2 = new URL(page.url()).searchParams.get("activityStatus")!;
+    await settled();
+    await closed();
+    const priorityOpt1 = await pick("gantt-filter-priority-card", 1);
+    await page.waitForURL((u) => u.searchParams.has("priority"), { timeout: SETTLE_MS });
+    const priorityVal1 = new URL(page.url()).searchParams.get("priority")!;
+    await settled();
+
+    // K1 — one slow filter change (the most frequent KI-2 trigger), repeated.
+    for (let r = 0; r < 4; r++) {
+      await startClean();
+      await holdNav([2500]);
+      const [opt, val] = r % 2 ? [statusOpt2, statusVal2] : [statusOpt1, statusVal1];
+      await pick("gantt-filter-activity-status-card", r % 2 ? 2 : 1);
+      await verifyFinal(`K1.${r + 1} single slow change (2.5 s response) settles on the selection with the same data as a fresh load`, { status: opt, params: { activityStatus: val } });
+    }
+
+    // K2 — three rapid changes while the first is still pending; the last
+    // status choice (overriding the first) must win.
+    await startClean();
+    await holdNav([2500]);
+    await pick("gantt-filter-activity-status-card", 1);
+    await closed();
+    await pick("gantt-filter-priority-card", 1);
+    await closed();
+    await pick("gantt-filter-activity-status-card", 2);
+    await verifyFinal("K2. three rapid changes: the latest status + priority win, settled, data = fresh load", { status: statusOpt2, priority: priorityOpt1, params: { activityStatus: statusVal2, priority: priorityVal1 } });
+
+    // K3 — out-of-order responses: the first navigation's response is slower
+    // than the second's; the older one must never overwrite the newer result.
+    await startClean();
+    const navDone: Promise<unknown>[] = [];
+    page.on("request", (req) => { if (isNavRsc(req)) navDone.push(new Promise((res) => { const off = (r: unknown) => { if (r === req) { page.off("requestfinished", off); page.off("requestfailed", off); res(null); } }; page.on("requestfinished", off); page.on("requestfailed", off); })); });
+    await holdNav([5000, 300]);
+    await pick("gantt-filter-activity-status-card", 1);
+    await closed();
+    await pick("gantt-filter-priority-card", 1);
+    await page.waitForURL((u) => u.searchParams.has("activityStatus") && u.searchParams.has("priority"), { timeout: SETTLE_MS }).catch(() => {});
+    await Promise.race([Promise.all(navDone), new Promise((r) => setTimeout(r, SETTLE_MS))]); // let the slow, older response arrive
+    // …and let the page process it (two idle points), before judging.
+    await page.evaluate(() => new Promise((r) => requestIdleCallback(() => requestIdleCallback(() => r(null)))));
+    page.removeAllListeners("request");
+    check("K3a. both navigation responses arrived (older one last)", navDone.length >= 2, { requests: navDone.length });
+    await verifyFinal("K3b. out-of-order responses: newest selection shown after the older response landed, data = fresh load", { status: statusOpt1, priority: priorityOpt1, params: { activityStatus: statusVal1, priority: priorityVal1 } });
+
+    // K4 — cancelled request: the navigation's data request is aborted. The
+    // router falls back to a full load of the target; the page must end
+    // consistent and keep working.
+    await startClean();
+    await holdNav([0], (i) => (i === 0 ? "abort" : undefined));
+    // The router answers a failed data request with a full load of the target
+    // URL: wait for that new document before judging the final state.
+    let reloaded = page.waitForEvent("domcontentloaded", { timeout: SETTLE_MS }).then(() => true).catch(() => false);
+    await pick("gantt-filter-activity-status-card", 1);
+    check("K4. aborted data request → the router loads the target document", await reloaded);
+    await verifyFinal("K4a. aborted data request: ends on the selection, settled, data = fresh load", { status: statusOpt1, params: { activityStatus: statusVal1 } });
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await closed();
+    await pick("gantt-filter-priority-card", 1);
+    await verifyFinal("K4b. after the aborted request the next filter change works normally", { status: statusOpt1, priority: priorityOpt1, params: { activityStatus: statusVal1, priority: priorityVal1 } });
+
+    // K5 — failed request (HTTP 500) then recovery without a manual reload.
+    await startClean();
+    await holdNav([0], (i) => (i === 0 ? "fail" : undefined));
+    reloaded = page.waitForEvent("domcontentloaded", { timeout: SETTLE_MS }).then(() => true).catch(() => false);
+    await pick("gantt-filter-activity-status-card", 2);
+    check("K5. HTTP 500 data request → the router loads the target document", await reloaded);
+    const errorLanding = await page.waitForURL((u) => u.searchParams.get("activityStatus") === statusVal2, { timeout: SETTLE_MS }).then(() => true).catch(() => false);
+    check("K5a. failed data request is not left pending: the router falls back to loading the target", errorLanding && (await settled()), { url: page.url() });
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await page.waitForFunction(() => document.querySelector('[data-testid="gantt-chart"]')?.getAttribute("data-hydrated") === "true", null, { timeout: 120000 });
+    await closed();
+    await pick("gantt-filter-priority-card", 1);
+    await verifyFinal("K5b. recovery: the next change after the failure settles with the right data, no reload needed", { status: statusOpt2, priority: priorityOpt1, params: { activityStatus: statusVal2, priority: priorityVal1 } });
+
+    // K6 — real browser network throttling (CDP), no request interception.
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Network.enable");
+    for (let r = 0; r < 3; r++) {
+      await startClean();
+      await cdp.send("Network.emulateNetworkConditions", { offline: false, latency: 1500, downloadThroughput: -1, uploadThroughput: -1 });
+      await pick("gantt-filter-activity-status-card", 1 + (r % 2));
+      const [opt, val] = r % 2 ? [statusOpt2, statusVal2] : [statusOpt1, statusVal1];
+      await verifyFinal(`K6.${r + 1} throttled network (1.5 s latency): single change settles, data = fresh load`, { status: opt, params: { activityStatus: val } });
+      await cdp.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    }
+    await startClean();
+    await cdp.send("Network.emulateNetworkConditions", { offline: false, latency: 1500, downloadThroughput: -1, uploadThroughput: -1 });
+    await pick("gantt-filter-activity-status-card", 1);
+    await closed();
+    await pick("gantt-filter-priority-card", 1);
+    await verifyFinal("K6.4 throttled network: two rapid changes both kept, settled, data = fresh load", { status: statusOpt1, priority: priorityOpt1, params: { activityStatus: statusVal1, priority: priorityVal1 } });
+    await cdp.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    await cdp.detach();
   } finally {
     await browser.close();
     await prisma.activityDependency.deleteMany({ where: { predecessor: { projectId: { in: projectIds } } } }).catch(() => {});

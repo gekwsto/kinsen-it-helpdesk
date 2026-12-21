@@ -49,6 +49,24 @@ async function login(page: Page) {
   ]);
 }
 
+
+/**
+ * Synchronise on the specific rendered state a check needs. The pages keep
+ * permanent realtime connections open (/api/notifications/stream,
+ * /api/tickets/stream), so the network never becomes idle; the checks
+ * themselves still assert the exact counts.
+ */
+async function waitForCount(page: Page, selector: string, expected: number, timeout = 15000): Promise<number> {
+  const loc = page.locator(selector);
+  const t0 = Date.now();
+  let n = await loc.count();
+  while (n !== expected && Date.now() - t0 < timeout) {
+    await page.waitForTimeout(100);
+    n = await loc.count();
+  }
+  return n;
+}
+
 async function main() {
   await prisma.$connect().catch((err) => {
     console.log("No reachable DATABASE_URL — skipping.");
@@ -112,36 +130,39 @@ async function main() {
 
     console.log("\n1. /tickets page-size selector: default is 20 ===\n");
     await page.goto(`${BASE_URL}/tickets?departmentId=${dept.id}`);
-    await page.waitForLoadState("networkidle");
-    check("25 tickets exist but only 20 rows render by default", (await page.locator(`text=${TAG} Ticket`).count()) === 20);
+    const n1 = await waitForCount(page, `text=${TAG} Ticket`, 20);
+    check("25 tickets exist but only 20 rows render by default", n1 === 20, String(n1));
 
     console.log("\n2. Selecting 50 per page shows all 25 and updates the URL ===\n");
     const perPageSelect = page.locator('[aria-label="Results per page"]');
     await perPageSelect.click();
     await page.getByRole("option", { name: "50", exact: true }).click();
     await page.waitForFunction((tag) => window.location.search.includes(`pageSize=50`), TAG, { timeout: 8000 });
-    await page.waitForLoadState("networkidle");
+    const n2 = await waitForCount(page, `text=${TAG} Ticket`, 25);
     check("URL now has pageSize=50", page.url().includes("pageSize=50"));
-    check("All 25 tickets now visible on one page", (await page.locator(`text=${TAG} Ticket`).count()) === 25);
+    check("All 25 tickets now visible on one page", n2 === 25, String(n2));
 
     console.log("\n3. Page-size change reset page to 1 (no stray page= param) ===\n");
     check("URL has no leftover page=2+ param after the pageSize change", !/[?&]page=[2-9]/.test(page.url()));
 
     console.log("\n4. An invalid ?pageSize= typed directly into the URL safely falls back to 20 ===\n");
     await page.goto(`${BASE_URL}/tickets?departmentId=${dept.id}&pageSize=999999`);
-    await page.waitForLoadState("networkidle");
-    check("Only 20 rows render for an invalid pageSize (safe fallback, not unbounded)", (await page.locator(`text=${TAG} Ticket`).count()) === 20);
+    const n4 = await waitForCount(page, `text=${TAG} Ticket`, 20);
+    check("Only 20 rows render for an invalid pageSize (safe fallback, not unbounded)", n4 === 20, String(n4));
+    // The Select renders its value text a few ms after the trigger mounts;
+    // wait for it to be non-empty, then assert the exact value.
+    await page.waitForFunction(() => (document.querySelector('[aria-label="Results per page"]') as HTMLElement | null)?.innerText.trim() !== "", null, { timeout: 10000 }).catch(() => {});
     const selectedLabel = await perPageSelect.innerText();
     check('The Select control itself shows "20" (the canonical fallback), not the invalid raw value', selectedLabel.trim() === "20");
 
     console.log("\n5. Page 2 preserves the selected page size ===\n");
     await page.goto(`${BASE_URL}/tickets?departmentId=${dept.id}&pageSize=50`);
-    await page.waitForLoadState("networkidle");
+    await waitForCount(page, `text=${TAG} Ticket`, 25);
     check("pageSize=50 with only 25 tickets has no next-page control (single page)", (await page.locator('button[aria-label="Next page"]').count()) === 0);
 
     console.log("\n=== Pending Ticket Preview ===\n");
     await page.goto(`${BASE_URL}/tickets/pending?departmentId=${dept.id}`);
-    await page.waitForLoadState("networkidle");
+    await page.locator(`text=${TAG} Long Body Pending Ticket`).first().waitFor({ timeout: 15000 });
 
     console.log("\n6. Preview shows the FULL body, not the truncated table snippet ===\n");
     await page.click(`text=${TAG} Long Body Pending Ticket`);

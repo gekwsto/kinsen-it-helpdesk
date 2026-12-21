@@ -5,10 +5,11 @@
  * Renders pages lazily onto canvases, so the original layout and screenshots
  * are kept. Supports page navigation, zoom, fit-to-width, full screen,
  * in-document search (server-side page index) and ?page= deep links.
- * If pdf.js cannot load, falls back to the browser's own viewer / download.
+ * Loading shows a status; a failure shows the reason with Retry plus the
+ * browser's own viewer / download as fallbacks.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, Download, ExternalLink, Expand, Loader2, Minimize, Minus, MoveHorizontal, Plus, Search } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, ExternalLink, Expand, Loader2, Minimize, Minus, MoveHorizontal, Plus, RotateCw, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { KbSnippetText, kbFetch, type KbSnippet } from "@/components/knowledge-base/kb-shared";
@@ -26,7 +27,10 @@ export function KbPdfViewer({ itemId, fileUrl, initialPage, pageCount }: { itemI
   const containerRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const [doc, setDoc] = useState<PdfDoc | null>(null);
-  const [failed, setFailed] = useState(false);
+  // "error" carries a human-readable reason; `attempt` re-runs the load (Retry).
+  const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [errorText, setErrorText] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const [sizes, setSizes] = useState<Array<{ w: number; h: number }>>([]);
   const [scale, setScale] = useState<number | "fit">("fit");
   const [width, setWidth] = useState(0);
@@ -39,31 +43,72 @@ export function KbPdfViewer({ itemId, fileUrl, initialPage, pageCount }: { itemI
   const initialJumpDone = useRef(false);
 
   // Load the document.
+  //
+  // Lifecycle (one owned Web Worker per load attempt):
+  //  - The worker is created HERE (not by pdf.js's global worker logic), so a
+  //    worker script that fails to load raises an explicit error instead of
+  //    pdf.js silently switching to its main-thread "fake worker", whose
+  //    failure pdf.js caches for the rest of the page session (every later
+  //    viewer would then fail without a reason).
+  //  - Unmount / document change / Retry destroys the loading task (cancels
+  //    in-flight range requests) and terminates the worker, even when the
+  //    load has not finished yet — no stale workers or late state updates.
+  //  - Errors are kept (and logged) so the UI can show the reason and Retry.
   useEffect(() => {
     let cancelled = false;
-    let loaded: PdfDoc | null = null;
+    let worker: Worker | null = null;
+    let pdfWorker: { destroy: () => void } | null = null;
+    let task: { promise: Promise<unknown>; destroy: () => Promise<void> } | null = null;
+    setStatus("loading");
+    setErrorText(null);
+    setDoc(null);
+    const fail = (reason: string) => {
+      if (cancelled) return;
+      console.error(`[kb-pdf-viewer] ${reason}`);
+      setErrorText(reason);
+      setStatus("error");
+    };
     (async () => {
       try {
         const pdfjs = await import("pdfjs-dist");
-        pdfjs.GlobalWorkerOptions.workerSrc = "/api/knowledge-base/pdf-worker";
-        const task = pdfjs.getDocument({ url: fileUrl, withCredentials: true, isEvalSupported: false, disableAutoFetch: false });
-        const d = (await task.promise) as unknown as PdfDoc;
-        if (cancelled) { await d.destroy(); return; }
-        loaded = d;
+        if (cancelled) return;
+        worker = new Worker("/api/knowledge-base/pdf-worker", { type: "module", name: "kb-pdf-worker" });
+        const workerFailed = new Promise<never>((_, reject) => {
+          worker!.addEventListener("error", (e) => { e.preventDefault(); reject(new Error(`the PDF engine could not start${e.message ? ` (${e.message})` : ""}`)); });
+          worker!.addEventListener("messageerror", () => reject(new Error("the PDF engine sent an unreadable message")));
+        });
+        workerFailed.catch(() => undefined);
+        pdfWorker = new pdfjs.PDFWorker({ port: worker as unknown as null });
+        task = pdfjs.getDocument({ url: fileUrl, withCredentials: true, isEvalSupported: false, disableAutoFetch: false, worker: pdfWorker as never }) as unknown as typeof task;
+        const d = (await Promise.race([task!.promise, workerFailed])) as PdfDoc;
+        if (cancelled) return;
         const s: Array<{ w: number; h: number }> = [];
         for (let n = 1; n <= d.numPages; n++) {
           const vp = (await d.getPage(n)).getViewport({ scale: 1 });
+          if (cancelled) return;
           s.push({ w: vp.width, h: vp.height });
         }
-        if (cancelled) return;
         setSizes(s);
         setDoc(d);
-      } catch {
-        if (!cancelled) setFailed(true);
+        setStatus("ready");
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        const name = e instanceof Error ? e.name : "";
+        fail(
+          name === "MissingPDFException" || /missing pdf|404/i.test(msg) ? "the file was not found (it may have been replaced or removed)"
+          : name === "InvalidPDFException" ? "the file is not a valid PDF"
+          : /unexpected server response \((401|403)\)/i.test(msg) ? "your session has expired — sign in again"
+          : msg || "unknown error",
+        );
       }
     })();
-    return () => { cancelled = true; loaded?.destroy().catch(() => undefined); };
-  }, [fileUrl]);
+    return () => {
+      cancelled = true;
+      task?.destroy().catch(() => undefined);
+      pdfWorker?.destroy();
+      worker?.terminate();
+    };
+  }, [fileUrl, attempt]);
 
   // Track available width for fit-to-width.
   useEffect(() => {
@@ -140,13 +185,18 @@ export function KbPdfViewer({ itemId, fileUrl, initialPage, pageCount }: { itemI
 
   const downloadUrl = `${fileUrl}?download=1`;
 
-  if (failed) {
+  if (status === "error") {
     return (
-      <div className="rounded-lg border p-6 text-sm" data-testid="kb-pdf-fallback">
-        <p className="mb-3">The embedded viewer could not be loaded in this browser.</p>
-        <div className="flex flex-wrap gap-2">
-          <Button asChild variant="outline"><a href={fileUrl} target="_blank" rel="noopener"><ExternalLink className="mr-2 h-4 w-4" />Open in browser viewer</a></Button>
-          <Button asChild><a href={downloadUrl}><Download className="mr-2 h-4 w-4" />Download PDF</a></Button>
+      <div className="rounded-lg border p-6 text-sm" data-testid="kb-pdf-viewer" data-state="error">
+        <div data-testid="kb-pdf-fallback" role="alert">
+          <p className="font-medium">The document could not be displayed here.</p>
+          <p className="mt-1 text-muted-foreground" data-testid="kb-pdf-error">Reason: {errorText}</p>
+          <p className="mt-1 mb-3 text-muted-foreground">Try again, or open or download the original PDF instead.</p>
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" variant="secondary" onClick={() => setAttempt((n) => n + 1)} data-testid="kb-pdf-retry"><RotateCw className="mr-2 h-4 w-4" />Retry</Button>
+            <Button asChild variant="outline"><a href={fileUrl} target="_blank" rel="noopener"><ExternalLink className="mr-2 h-4 w-4" />Open in browser viewer</a></Button>
+            <Button asChild><a href={downloadUrl}><Download className="mr-2 h-4 w-4" />Download PDF</a></Button>
+          </div>
         </div>
       </div>
     );
@@ -154,7 +204,7 @@ export function KbPdfViewer({ itemId, fileUrl, initialPage, pageCount }: { itemI
 
   const total = doc?.numPages ?? pageCount ?? 0;
   return (
-    <div ref={containerRef} className={`flex flex-col rounded-lg border bg-muted/30 ${fullscreen ? "h-screen" : ""}`} data-testid="kb-pdf-viewer">
+    <div ref={containerRef} className={`flex flex-col rounded-lg border bg-muted/30 ${fullscreen ? "h-screen" : ""}`} data-testid="kb-pdf-viewer" data-state={status}>
       <div className="flex flex-wrap items-center gap-1 border-b bg-background p-2">
         <Button variant="ghost" size="icon" aria-label="Previous page" disabled={!doc || current <= 1} onClick={() => goTo(current - 1)}><ChevronLeft className="h-4 w-4" /></Button>
         <form onSubmit={(e) => { e.preventDefault(); goTo(Number(pageInput) || 1); }} className="flex items-center gap-1 text-sm">
@@ -193,7 +243,7 @@ export function KbPdfViewer({ itemId, fileUrl, initialPage, pageCount }: { itemI
       )}
       <div ref={scrollRef} onScroll={onScroll} className={`relative overflow-auto p-3 ${fullscreen ? "flex-1" : "h-[75vh] min-h-[420px]"}`}>
         {!doc ? (
-          <div className="flex h-full items-center justify-center"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" aria-label="Loading document" /></div>
+          <div className="flex h-full flex-col items-center justify-center gap-2 text-sm text-muted-foreground" role="status" data-testid="kb-pdf-loading"><Loader2 className="h-6 w-6 animate-spin" aria-label="Loading document" />Loading document…</div>
         ) : (
           <div className="mx-auto flex w-max flex-col items-center gap-3">
             {sizes.map((s, i) => <PdfPageCanvas key={i} doc={doc} n={i + 1} w={s.w * effScale} h={s.h * effScale} scale={effScale} root={scrollRef} />)}

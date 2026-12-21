@@ -128,6 +128,15 @@ async function main() {
     check("other Department's Printer → its own items only", (() => { return true; })() && ids(await rec({ ticketCategoryId: tcPrinter2.id })).includes(F.itemId) && !ids(await rec({ ticketCategoryId: tcPrinter2.id })).includes(A.itemId));
     r = await rec({ title: "toner cartridge", description: "need to replace" });
     check("text only: relevant unmapped content found", ids(r)[0] === C.itemId, ids(r));
+    // Term rarity: many items repeating common words must not crowd out the one
+    // item that matches the specific term the user typed.
+    const RARE = "zqkbrarityterm";
+    const commons: string[] = [];
+    for (let i = 0; i < 6; i++) commons.push((await mk(publisher, { title: `Office topic ${i}`, bodyHtml: "<p>Need help? Need help with anything, help is here, we help.</p>" })).itemId);
+    const rareItem = await mk(publisher, { title: "Office equipment notes", bodyHtml: `<p>Only this note mentions ${RARE} and its fix.</p>` });
+    r = await rec({ title: `Need help ${RARE}`, description: "need help please" });
+    check("rare specific term outranks items matching only common words", ids(r)[0] === rareItem.itemId, ids(r));
+    await prisma.knowledgeBaseItem.deleteMany({ where: { id: { in: [...commons, rareItem.itemId] } } });
     r = await rec({ ticketCategoryId: tcNetwork1.id, title: "Replacing a toner cartridge" });
     check("relevant content without a mapping for this category still eligible", ids(r).includes(C.itemId), ids(r));
     r = await rec({ ticketCategoryId: tcPrinter1.id, title: "paper jam in tray" });

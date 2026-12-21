@@ -107,7 +107,10 @@ async function main() {
     // Deactivate createDepartment()'s own starter config so only this
     // script's own rows are visible — full control over each workspace's
     // exact option set, matching scripts/test-ticket-filter-options.ts.
-    await prisma.ticketStatus.updateMany({ where: { departmentId: { in: [deptX.id, deptY.id] } }, data: { isActive: false } });
+    // The system-managed Merged status (Ticket Merge) cannot be deactivated
+    // (DB guard ticket_status_system_guard) — only the ordinary starter
+    // statuses are, exactly as scripts/test-ticket-filter-options.ts does.
+    await prisma.ticketStatus.updateMany({ where: { departmentId: { in: [deptX.id, deptY.id] }, systemKey: null }, data: { isActive: false } });
     await prisma.ticketPriority.updateMany({ where: { departmentId: { in: [deptX.id, deptY.id] } }, data: { isActive: false } });
 
     const OPEN = `${TAG}Open`;

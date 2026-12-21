@@ -109,7 +109,9 @@ No AI, embeddings, vector database or external service is used. Every PDF is par
 **Viewer** (`components/knowledge-base/kb-pdf-viewer.tsx`): pdf.js runs in the browser.
 - The worker is served by `/api/knowledge-base/pdf-worker` (authenticated, same origin).
 - Features: lazy page rendering, page navigation, `?page=N` deep link, zoom, fit width, full screen, in-document search via `/api/knowledge-base/items/[id]/search`, download.
-- If the viewer fails, the page offers the browser's own viewer and a download link.
+- Each document load owns one module worker. The worker, the pdf.js loading task and the document are destroyed when the user leaves the page or opens another document, including while a load is still in progress, so navigating between documents never leaves workers behind.
+- The viewer exposes `data-state="loading" | "ready" | "error"`. While loading it shows "Loading document…".
+- On failure it shows the reason (file not found, not a valid PDF, session expired, or the raw error), a **Retry** button that starts a fresh worker and load, **Open in browser viewer**, and **Download PDF**. Failures are also logged to the browser console as `[kb-pdf-viewer] …`.
 
 **Files** are served only by `GET /api/knowledge-base/files/[fileId]`.
 - Readers can fetch files of published versions; unpublished files require management sight.
@@ -158,11 +160,12 @@ Each page also has its own vector.
 | Direct mapping to the Ticket Category | 100 |
 | Category-level mapping | 80 |
 | Title / keyword (A-weight) text rank | ≤ 50 |
-| Whole-document text rank | ≤ 25 |
+| Whole-document text relevance | ≤ 25 |
 | Popularity (90-day views, log-scaled) | ≤ 5 |
 | Helpfulness | ±3 |
 
-- Text-only results must reach at least 25% of the best score. Popularity cannot outrank relevance.
+- Whole-document relevance is 80% rarity-weighted term coverage and 20% `ts_rank` density. Each query term (or synonym group) is weighted by its BM25 IDF over published items, so common words in a long ticket text ("need", "help") cannot outrank or crowd out the item that matches the specific term the user typed. The candidate pool is ordered the same way before it is capped.
+- Text-only results must reach at least 25% of the best text relevance. Popularity cannot outrank relevance.
 - Each item appears once (deduplicated).
 - With only a Department selected, results are limited to items mapped to that Department's active Ticket Categories.
 - With nothing selected and no text, there are no results.
@@ -378,7 +381,11 @@ It still has to be proven on a disposable Docker host (never production) with th
 6. `docker compose -p kbaccept up -d --force-recreate kinsen-helpdesk` (no `down -v`).
 7. Repeat step 5 and compare: identical hashes. Open a PDF in the viewer and run a page-level search.
 8. Check that `KnowledgeBaseFile` row counts and paths are unchanged.
-9. `docker compose -p kbaccept down -v` removes the disposable stack only.
+9. Run `preview` and `apply` again on the same archive: the run must report every entry as `SKIP_DUPLICATE`, and item, version and file counts must not change.
+10. After the recreation in step 6, search for a phrase that occurs only on a later page of one imported PDF and check the result links to that page.
+11. Refusal without the durable mount: `docker run --rm --env-file <disposable env file> kbaccept-kinsen-helpdesk-ops node dist/ops/kb-import.cjs check-storage` (the image without the compose volumes) must print `Storage: … NOT VERIFIED` and exit with `Refusing to run: UPLOAD_DIR is not a verified persistent mount`. Run `preview` the same way and check that it also refuses and writes nothing.
+12. Check both container contexts: `docker compose -p kbaccept exec kinsen-helpdesk sh -c 'stat -c %d /app/storage/uploads /app'` and the same for a `--profile ops run` of the ops service. The device numbers of `/app/storage/uploads` and `/app` must differ, which shows a separate mount.
+13. `docker compose -p kbaccept down -v` removes the disposable stack only. It must never be run against the production project.
 
 ## 11. Troubleshooting and limitations
 
@@ -393,3 +400,13 @@ It still has to be proven on a disposable Docker host (never production) with th
 - Imported Documents have no owning Department, so only global managers can manage them until one is set.
 - Review reminders appear on the dashboard only; no notifications are sent.
 - Link insertion in the Article editor uses the browser's prompt dialog.
+
+## 12. Automated tests and test data isolation
+
+- **Integration suites** (`scripts/test-knowledge-base-*.ts`, registered in the integration gate manifest) run in disposable databases with a per-gate temporary `UPLOAD_DIR`; the gate reports any file left behind there.
+- **Browser suite** (`scripts/browser-verify-knowledge-base.ts`) runs against the local app. Everything it creates carries its run id: `BVKB <runId>` names, `bvkb-*-<runId>@kinsen.gr` users and the `zqkb<runId>` search token. Cleanup re-derives every record (including stored PDF files) from these tags, never from in-memory ids, and runs:
+  - in `finally`, at the end of every run;
+  - on `SIGINT`/`SIGTERM`, before the process exits;
+  - at the start of every run, for runs abandoned without cleanup (for example a killed process or machine sleep). Only runs that started more than 90 minutes earlier are treated as abandoned, so a run still in progress is never touched;
+  - on demand: `BVKB_CLEANUP_RUN_ID=<runId>` with the same command cleans one run.
+- Only these tags are matched. The imported acceptance collection and real users' content are never candidates for test cleanup.

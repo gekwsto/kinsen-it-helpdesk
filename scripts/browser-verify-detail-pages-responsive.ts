@@ -101,7 +101,10 @@ async function main() {
     const dept = await createDepartment({ name: `${TAG}-dept`, slug: `${TAG}-dept` });
     deptIds.push(dept.id);
     const admin = await prisma.user.findFirstOrThrow({ where: { email: ADMIN_EMAIL }, select: { id: true } });
-    const ticketStatus = await prisma.ticketStatus.findFirstOrThrow({ where: { departmentId: dept.id }, select: { id: true } });
+    // A deterministic, ordinary open status (the department's first by order).
+    // Unordered findFirst could return the system-managed Merged status, which
+    // the DB guard ticket_merge_integrity only lets the merge operation apply.
+    const ticketStatus = await prisma.ticketStatus.findFirstOrThrow({ where: { departmentId: dept.id, systemKey: null, isClosed: false }, orderBy: { order: "asc" }, select: { id: true } });
 
     const costSubType = await prisma.taskSubType.create({ data: { name: `${TAG}-cost-subtype`, cost: 150 } });
     taskSubTypeIds.push(costSubType.id);

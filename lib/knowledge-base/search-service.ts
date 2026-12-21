@@ -79,6 +79,8 @@ export type ParsedQuery = {
   andQuery: string;
   /** Same tokens OR-ed (fallback / recommendations). */
   orQuery: string;
+  /** Per-token (or synonym-span) tsquery expressions, used for rarity (IDF) weighting. */
+  exprs: string[];
   phrase: string | null;
   normalized: string;
 };
@@ -126,6 +128,7 @@ export async function parseQuery(raw: string, maxTokens = 12): Promise<ParsedQue
     tokens,
     andQuery: exprs.join(" & "),
     orQuery: exprs.join(" | "),
+    exprs,
     phrase: phraseTokens.length >= 2 ? phraseTokens.join(" ") : null,
     normalized: normalizeNameKey(text).slice(0, 200),
   };
@@ -439,8 +442,10 @@ export type RecommendationResponse = { results: KbResult[]; hasMore: boolean; ba
  *   ≤25  overall text relevance incl. body/PDF (normalized)
  *    ≤5  popularity: ln(1 + views in the last 90 days), capped
  *   ±3  helpfulness, only with ≥3 votes
+ * Content relevance weights each matched query term by its rarity (IDF over
+ * published items), so common words cannot crowd out a specific term.
  * Ties: item id. Text-only candidates must reach ≥25% of the best overall
- * text rank. Unrelated items are never added to fill the list.
+ * text relevance. Unrelated items are never added to fill the list.
  */
 export async function recommend(input: RecommendationInput): Promise<RecommendationResponse> {
   const limit = Math.min(Math.max(input.limit ?? 5, 1), 20);
@@ -465,9 +470,29 @@ export async function recommend(input: RecommendationInput): Promise<Recommendat
     }
   }
 
-  type Cand = { itemId: string; versionId: string; aRank: number; allRank: number; views: number; up: number; down: number };
+  type Cand = { itemId: string; versionId: string; aRank: number; allRank: number; idf: number; views: number; up: number; down: number };
   const candidates = new Map<string, Cand>();
   const mappedIds = [...new Set([...direct, ...catLevel])];
+
+  // Term rarity: ts_rank has no IDF, so common words ("need", "help") in a long
+  // ticket text would otherwise outrank — and crowd out of the candidate cap —
+  // documents matching the specific, rare term the user actually typed.
+  const matchSql = (e: string) => Prisma.sql`(v."searchVector" @@ to_tsquery('greek', ${e}) OR v."searchVector" @@ to_tsquery('simple', ${e}))`;
+  let idfSql: Prisma.Sql = Prisma.sql`0`;
+  if (parsed && parsed.exprs.length) {
+    const exprs = [...new Set(parsed.exprs)];
+    const dfRow = await prisma.$queryRaw<Array<Record<string, bigint>>>`
+      SELECT COUNT(*)::bigint AS "n", ${Prisma.join(exprs.map((e, i) => Prisma.sql`COUNT(*) FILTER (WHERE ${matchSql(e)})::bigint AS ${Prisma.raw(`"d${i}"`)}`), ", ")}
+      FROM "KnowledgeBaseItem" i JOIN "KnowledgeBaseItemVersion" v ON v."id" = i."publishedVersionId"
+      WHERE i."status" = 'PUBLISHED' AND i."archivedAt" IS NULL`;
+    const n = Number(dfRow[0]?.n ?? 0);
+    const terms = exprs
+      .map((e, i) => ({ e, df: Number(dfRow[0]?.[`d${i}`] ?? 0) }))
+      .filter((t) => t.df > 0)
+      // BM25 IDF: terms present in a large share of items weigh little.
+      .map((t) => ({ e: t.e, w: Math.log(1 + (n - t.df + 0.5) / (t.df + 0.5)) }));
+    if (terms.length) idfSql = Prisma.join(terms.map((t) => Prisma.sql`(CASE WHEN ${matchSql(t.e)} THEN ${t.w}::float8 ELSE 0 END)`), " + ");
+  }
 
   const fetchCands = async (ids: string[] | null, tsq: string | null, cap: number) => {
     const conds: Prisma.Sql[] = [Prisma.sql`i."status" = 'PUBLISHED'`, Prisma.sql`i."archivedAt" IS NULL`];
@@ -476,16 +501,17 @@ export async function recommend(input: RecommendationInput): Promise<Recommendat
     if (tsq && !ids) conds.push(Prisma.sql`(v."searchVector" @@ to_tsquery('greek', ${tsq}) OR v."searchVector" @@ to_tsquery('simple', ${tsq}))`);
     const aRank = tsq ? Prisma.sql`GREATEST(ts_rank('{0,0,0,1}', v."searchVector", to_tsquery('greek', ${tsq})), ts_rank('{0,0,0,1}', v."searchVector", to_tsquery('simple', ${tsq})))` : Prisma.sql`0`;
     const allRank = tsq ? Prisma.sql`GREATEST(ts_rank(v."searchVector", to_tsquery('greek', ${tsq})), ts_rank(v."searchVector", to_tsquery('simple', ${tsq})))` : Prisma.sql`0`;
-    const rows = await prisma.$queryRaw<Array<{ itemId: string; versionId: string; aRank: number; allRank: number; views: bigint | null }>>`
-      SELECT i."id" AS "itemId", v."id" AS "versionId", ${aRank}::float8 AS "aRank", ${allRank}::float8 AS "allRank",
+    const idf = tsq ? idfSql : Prisma.sql`0`;
+    const rows = await prisma.$queryRaw<Array<{ itemId: string; versionId: string; aRank: number; allRank: number; idf: number; views: bigint | null }>>`
+      SELECT i."id" AS "itemId", v."id" AS "versionId", ${aRank}::float8 AS "aRank", ${allRank}::float8 AS "allRank", (${idf})::float8 AS "idf",
              (SELECT SUM(u."views") FROM "KnowledgeBaseUsageDaily" u WHERE u."itemId" = i."id" AND u."day" >= (CURRENT_DATE - 90))::bigint AS "views"
       FROM "KnowledgeBaseItem" i JOIN "KnowledgeBaseItemVersion" v ON v."id" = i."publishedVersionId"
       WHERE ${Prisma.join(conds, " AND ")}
-      ORDER BY "allRank" DESC, i."id"
+      ORDER BY "idf" DESC, "allRank" DESC, i."id"
       LIMIT ${cap}`;
     for (const r of rows) {
       const prev = candidates.get(r.itemId);
-      candidates.set(r.itemId, { itemId: r.itemId, versionId: r.versionId, aRank: Math.max(prev?.aRank ?? 0, Number(r.aRank)), allRank: Math.max(prev?.allRank ?? 0, Number(r.allRank)), views: Number(r.views ?? 0), up: 0, down: 0 });
+      candidates.set(r.itemId, { itemId: r.itemId, versionId: r.versionId, aRank: Math.max(prev?.aRank ?? 0, Number(r.aRank)), allRank: Math.max(prev?.allRank ?? 0, Number(r.allRank)), idf: Math.max(prev?.idf ?? 0, Number(r.idf)), views: Number(r.views ?? 0), up: 0, down: 0 });
     }
   };
 
@@ -524,12 +550,14 @@ export async function recommend(input: RecommendationInput): Promise<Recommendat
   }
   const maxA = Math.max(0, ...[...candidates.values()].map((c) => c.aRank));
   const maxAll = Math.max(0, ...[...candidates.values()].map((c) => c.allRank));
+  const maxIdf = Math.max(0, ...[...candidates.values()].map((c) => c.idf));
   const scored: Array<{ itemId: string; versionId: string; score: number; reasons: string[] }> = [];
   for (const c of candidates.values()) {
     const isDirect = direct.has(c.itemId);
     const isCat = !isDirect && catLevel.has(c.itemId);
     const aNorm = maxA > 0 ? c.aRank / maxA : 0;
-    const allNorm = maxAll > 0 ? c.allRank / maxAll : 0;
+    // Content relevance: rarity-weighted term coverage (dominant) + ts_rank density.
+    const allNorm = maxIdf > 0 ? 0.8 * (c.idf / maxIdf) + 0.2 * (maxAll > 0 ? c.allRank / maxAll : 0) : maxAll > 0 ? c.allRank / maxAll : 0;
     if (!isDirect && !isCat && basis !== "department" && allNorm < 0.25) continue;
     const reasons: string[] = [];
     let score = 0;

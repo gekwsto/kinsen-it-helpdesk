@@ -65,15 +65,32 @@ async function selectRating(page: Page, questionLabel: string, value: number) {
 
 async function changeStatusViaDropdown(page: Page, label: string | RegExp) {
   await page.getByRole("button", { name: /change project status/i }).click();
-  await page.waitForTimeout(200);
-  await Promise.all([
+  const item = page.getByRole("menuitem", { name: label });
+  await item.waitFor({ state: "visible" });
+  // A successful change PATCHes, then calls router.refresh() — a background
+  // RSC re-fetch of THIS page (header RSC: 1) that re-renders the
+  // status-dependent Server Component content (the Project Feedback card).
+  // Wait for that exact refresh to complete instead of a fixed delay: under
+  // load the refresh can take longer than any fixed sleep.
+  const pagePath = new URL(page.url()).pathname;
+  const refreshed = page.waitForResponse((r) => r.request().method() === "GET" && r.request().headers()["rsc"] === "1" && new URL(r.url()).pathname === pagePath, { timeout: 20000 });
+  const [patch] = await Promise.all([
     page.waitForResponse((r) => r.url().includes("/api/projects/") && r.request().method() === "PATCH"),
-    page.getByRole("menuitem", { name: label }).click(),
+    item.click(),
   ]);
-  // router.refresh() is async (a background RSC re-fetch) — give it a
-  // real moment to actually land, same as any other refresh-dependent
-  // check in this repo's browser scripts.
-  await page.waitForTimeout(1500);
+  if (!patch.ok()) throw new Error(`status PATCH failed: ${patch.status()}`);
+  await refreshed;
+  // (Not response.finished(): for a refresh whose body Chromium has already
+  // evicted, Playwright's finished() never settles.) Once the RSC response
+  // is in, let the browser render and go idle — React commits the refreshed
+  // tree before the page's next idle period.
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => requestIdleCallback(() => resolve(), { timeout: 2000 })))));
+}
+
+/** Waits (bounded) for the refreshed RSC payload to be committed to the DOM. */
+async function feedbackHeadingSettles(page: Page, visible: boolean): Promise<boolean> {
+  const heading = page.locator("main").getByRole("heading", { name: "Project Feedback", exact: true });
+  return heading.first().waitFor({ state: visible ? "visible" : "detached", timeout: 5000 }).then(() => true, () => false);
 }
 
 async function main() {
@@ -176,7 +193,7 @@ async function main() {
     check("16. Dropdown immediately displays IN PROGRESS — no reload", (await page.getByRole("button", { name: /change project status/i }).innerText()).toUpperCase().includes("IN PROGRESS"));
     check("17. Status badge immediately displays IN PROGRESS", (await page.locator("[data-project-status-id]").first().innerText()).includes("In Progress"));
     check("18. No manual page refresh was performed between the click and these checks (by construction of this test)", true);
-    check("22. Completion-dependent UI ('Project Feedback' form) disappears immediately — status is no longer COMPLETED, and no feedback exists yet", (await page.locator("main").getByRole("heading", { name: "Project Feedback", exact: true }).count()) === 0);
+    check("22. Completion-dependent UI ('Project Feedback' form) disappears immediately — status is no longer COMPLETED, and no feedback exists yet", (await feedbackHeadingSettles(page, false)) && (await page.locator("main").getByRole("heading", { name: "Project Feedback", exact: true }).count()) === 0);
 
     await page.reload({ waitUntil: "load" });
     await page.waitForTimeout(600);
@@ -189,7 +206,7 @@ async function main() {
     check("20. DB status becomes COMPLETED again", dbAfter2?.status === "COMPLETED");
     check("...dropdown immediately displays COMPLETED", (await page.getByRole("button", { name: /change project status/i }).innerText()).toUpperCase().includes("COMPLETED"));
     check("...badge immediately displays COMPLETED", (await page.locator("[data-project-status-id]").first().innerText()).includes("Completed"));
-    check("...'Project Feedback' form reappears immediately (status is COMPLETED again, still no feedback submitted)", (await page.locator("main").getByRole("heading", { name: "Project Feedback", exact: true }).count()) === 1);
+    check("...'Project Feedback' form reappears immediately (status is COMPLETED again, still no feedback submitted)", (await feedbackHeadingSettles(page, true)) && (await page.locator("main").getByRole("heading", { name: "Project Feedback", exact: true }).count()) === 1);
 
     // ══════════════════════ 21. Failed mutation never leaves false/stale dropdown state ══════════════════════
     console.log("\n=== 21. A FAILED status mutation leaves the dropdown showing the real, unchanged status ===\n");

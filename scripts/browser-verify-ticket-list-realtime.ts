@@ -18,7 +18,7 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-ticket-list-realtime.ts
  */
-import { chromium, type Page, type ConsoleMessage } from "playwright";
+import { chromium, type Page, type ConsoleMessage, type Request } from "playwright";
 import { prisma } from "@/lib/prisma";
 import { createDepartment } from "@/lib/services/department-service";
 
@@ -39,6 +39,25 @@ function check(label: string, condition: boolean) {
   }
 }
 
+// Static JS chunks (mostly Next.js <Link> viewport prefetches of sidebar
+// routes, scheduled continuously after hydration) are aborted by the browser
+// when the TEST itself navigates the page away with page.goto(). Such an abort
+// is recorded as benign only when it is a static `/_next/static/` script AND it
+// is reported while one of this test's own goto() calls is in progress — the
+// same class as the aborted `_rsc=` prefetches already treated as benign.
+// Any other failed request — including every application API request, and
+// chunk failures at any other moment — still fails the strict check.
+const testNavigating = new WeakSet<Page>();
+async function gotoSettled(page: Page, url: string) {
+  testNavigating.add(page);
+  try {
+    return await page.goto(url);
+  } finally {
+    testNavigating.delete(page);
+  }
+}
+const isStaticScript = (req: Request) => new URL(req.url()).pathname.startsWith("/_next/static/") && req.resourceType() === "script";
+
 function attachCapture(page: Page, consoleErrors: string[], failedRequests: string[]) {
   page.on("console", (msg: ConsoleMessage) => {
     if (msg.type() === "error") consoleErrors.push(`[console] ${msg.text()}`);
@@ -46,7 +65,7 @@ function attachCapture(page: Page, consoleErrors: string[], failedRequests: stri
   page.on("pageerror", (err) => consoleErrors.push(`[pageerror] ${err.message}`));
   page.on("requestfailed", (req) => {
     const isAborted = req.failure()?.errorText === "net::ERR_ABORTED";
-    const isBenign = isAborted && (req.url().includes("_rsc=") || req.url().includes("/stream"));
+    const isBenign = isAborted && (req.url().includes("_rsc=") || req.url().includes("/stream") || (testNavigating.has(page) && isStaticScript(req)));
     if (!isBenign) failedRequests.push(`[requestfailed] ${req.method()} ${req.url()} — ${req.failure()?.errorText}`);
   });
 }
@@ -55,8 +74,17 @@ async function login(page: Page) {
   await page.goto(`${BASE_URL}/login`);
   await page.fill("#credentials-email", ADMIN_EMAIL);
   await page.fill("#credentials-password", ADMIN_PASSWORD);
+  // The landing page's header loads notifications and the push configuration
+  // as soon as it mounts. Wait for those exact responses before the caller
+  // navigates again: navigating while they are in flight makes the browser
+  // abort them (net::ERR_ABORTED), which is a test-timing artefact, not an
+  // application failure. The zero-failed-requests assertion stays strict.
+  const headerLoaded = (path: string) =>
+    page.waitForResponse((res) => new URL(res.url()).pathname === path && res.request().method() === "GET", { timeout: 15000 });
   await Promise.all([
     page.waitForURL((url) => !url.pathname.includes("/login"), { timeout: 15000 }),
+    headerLoaded("/api/notifications"),
+    headerLoaded("/api/notifications/push/config"),
     page.click('button:has-text("Sign in as Admin")'),
   ]);
 }
@@ -102,7 +130,7 @@ async function main() {
     attachCapture(pageList, consoleErrors, failedRequests);
     await login(pageList);
     await pageList.request.post(`${BASE_URL}/api/workspace/active`, { data: { departmentId: dept.id } });
-    await pageList.goto(`${BASE_URL}/tickets?departmentId=${dept.id}`);
+    await gotoSettled(pageList, `${BASE_URL}/tickets?departmentId=${dept.id}`);
     await pageList.waitForLoadState("load");
     const rowA = pageList.locator("tr", { hasText: ticketA.title });
     await rowA.waitFor({ state: "visible", timeout: 10000 });
@@ -113,7 +141,7 @@ async function main() {
     const pageEdit = await contextEdit.newPage();
     attachCapture(pageEdit, consoleErrors, failedRequests);
     await login(pageEdit);
-    await pageEdit.goto(`${BASE_URL}/tickets/${ticketA.id}`);
+    await gotoSettled(pageEdit, `${BASE_URL}/tickets/${ticketA.id}`);
     await pageEdit.waitForLoadState("load");
 
     await pageEdit.locator('button:has-text("Change Status")').first().click();
@@ -145,13 +173,13 @@ async function main() {
     });
     ticketIds.push(ticketB.id);
 
-    await pageList.goto(`${BASE_URL}/tickets?departmentId=${dept.id}&statusId=${openStatus.id}`);
+    await gotoSettled(pageList, `${BASE_URL}/tickets?departmentId=${dept.id}&statusId=${openStatus.id}`);
     await pageList.waitForLoadState("load");
     const rowB = pageList.locator("tr", { hasText: ticketB.title });
     await rowB.waitFor({ state: "visible", timeout: 10000 });
     check("Filtered list (statusId=Open) shows the ticket while it matches", true);
 
-    await pageEdit.goto(`${BASE_URL}/tickets/${ticketB.id}`);
+    await gotoSettled(pageEdit, `${BASE_URL}/tickets/${ticketB.id}`);
     await pageEdit.waitForLoadState("load");
     await pageEdit.locator('button:has-text("Change Status")').first().click();
     await pageEdit.getByRole("dialog", { name: "Change Status" }).waitFor({ state: "visible", timeout: 5000 });
@@ -194,7 +222,7 @@ async function main() {
     // ══════════════════════ 3. The fixed gap: attachment upload updates the list badge ══════════════════════
     console.log("\n=== 3. Confirmed-fixed gap: uploading a Ticket attachment updates the list's attachment-count badge live ===\n");
 
-    await pageList.goto(`${BASE_URL}/tickets?departmentId=${dept.id}`);
+    await gotoSettled(pageList, `${BASE_URL}/tickets?departmentId=${dept.id}`);
     await pageList.waitForLoadState("load");
     const rowA2 = pageList.locator("tr", { hasText: ticketA.title });
     await rowA2.waitFor({ state: "visible", timeout: 10000 });

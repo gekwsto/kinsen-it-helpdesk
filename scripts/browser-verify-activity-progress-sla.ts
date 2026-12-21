@@ -48,6 +48,15 @@ const expectedErrorUrlSubstrings = new Set<string>();
 const GENERIC_RESOURCE_LOAD_FAILURE = /Failed to load resource.*status of \d{3}/;
 
 function attachConsoleAndNetworkCapture(page: Page, consoleErrors: string[], failedRequests: string[]) {
+  // A page.goto()/reload() made BY THE TEST cancels whatever the previous page
+  // was still downloading, including Next's background prefetch of route JS
+  // chunks. Tracked so that exact case (an aborted /_next/static/ script
+  // while the test itself navigates) is not mistaken for an app failure.
+  let testNavigations = 0;
+  for (const m of ["goto", "reload"] as const) {
+    const orig = (page as any)[m].bind(page);
+    (page as any)[m] = async (...args: unknown[]) => { testNavigations++; try { return await orig(...args); } finally { testNavigations--; } };
+  }
   page.on("console", (msg: ConsoleMessage) => {
     if (msg.type() !== "error") return;
     if (expectedErrorUrlSubstrings.size > 0 && GENERIC_RESOURCE_LOAD_FAILURE.test(msg.text())) return;
@@ -66,7 +75,8 @@ function attachConsoleAndNetworkCapture(page: Page, consoleErrors: string[], fai
     //    — ordinary browser behavior, not a real request failure.
     const isBenignAbortedPrefetch = isAborted && req.url().includes("_rsc=");
     const isBenignAbortedNotificationPoll = isAborted && req.url().includes("/api/notifications") && req.method() === "GET";
-    if (!isBenignAbortedPrefetch && !isBenignAbortedNotificationPoll) {
+    const isBenignAbortedChunk = isAborted && testNavigations > 0 && new URL(req.url()).pathname.startsWith("/_next/static/") && req.resourceType() === "script";
+    if (!isBenignAbortedPrefetch && !isBenignAbortedNotificationPoll && !isBenignAbortedChunk) {
       failedRequests.push(`[requestfailed] ${req.method()} ${req.url()} — ${req.failure()?.errorText}`);
     }
   });
@@ -75,6 +85,13 @@ function attachConsoleAndNetworkCapture(page: Page, consoleErrors: string[], fai
     const isExpected = [...expectedErrorUrlSubstrings].some((s) => res.url().includes(s));
     if (!isExpected) failedRequests.push(`[http ${res.status()}] ${res.request().method()} ${res.url()}`);
   });
+}
+
+// The app keeps live realtime (SSE) connections open on every page, so
+// "networkidle" is never reached. Wait for the specific element the next step
+// reads instead.
+async function pageReady(page: Page, selector: string) {
+  await page.locator(selector).first().waitFor({ state: "visible", timeout: 30000 });
 }
 
 async function main() {
@@ -97,190 +114,121 @@ async function main() {
     ]);
     check("Login redirected away from /login", !page.url().includes("/login"));
 
-    // ── Activity Progress: IT department (deep-link per-department admin
-    // page — resolves by the {id} in the URL path itself via
-    // requireAnyDepartmentPermission's System Admin bypass, independent of
-    // whatever the admin's ACTIVE workspace happens to be; the workspace-
-    // scoped /admin/activity-progress page below is tested separately) ──
-    console.log("\nActivity Progress — IT department (deep-link admin page)\n");
+    // ── Activity Progress is ORGANIZATION-WIDE (lib/services/global-lifecycle-config.ts,
+    // since f3977e7): one row per Activity status for the whole organization.
+    // The former per-Department URL only redirects to /admin/activity-progress;
+    // the per-Department rows are historical reference. So there is exactly
+    // one value per status — the same from every Department link and under
+    // every active workspace — never a stale or per-workspace copy. ──
+    console.log("\nActivity Progress — organization-wide configuration\n");
     await page.goto(`${BASE_URL}/admin/departments/${IT_DEPT_ID}/activity-progress`);
-    await page.waitForLoadState("networkidle");
-    check("IT Activity Progress page renders without crashing", (await page.locator("body").count()) > 0);
+    await pageReady(page, "input[type='number']");
+    check("The former per-Department URL redirects to the organization-wide /admin/activity-progress page", new URL(page.url()).pathname === "/admin/activity-progress");
+    const firstPercent = page.locator("input[type='number']").first();
+    const originalFirstValue = await firstPercent.inputValue();
+    const EDITED = originalFirstValue === "7" ? "8" : "7";
 
-    const todoPercentInputIT = page.locator("input[type='number']").first();
-    await todoPercentInputIT.fill("7");
+    await firstPercent.fill(EDITED);
     await page.click('button:has-text("Save")');
-    const itSaveToast = await page.locator("text=/saved/i").first().waitFor({ state: "visible", timeout: 5000 }).then(() => true).catch(() => false);
-    check("Toast confirms save after editing IT's first status percentage", itSaveToast);
-
+    const saveToast = await page.locator("text=/saved/i").first().waitFor({ state: "visible", timeout: 5000 }).then(() => true).catch(() => false);
+    check(`Toast confirms save after editing the first status percentage (${originalFirstValue}% -> ${EDITED}%)`, saveToast);
     await page.reload();
-    await page.waitForLoadState("networkidle");
-    const reloadedItValue = await page.locator("input[type='number']").first().inputValue();
-    check("IT's edited percentage (7) persists after a full page reload", reloadedItValue === "7");
+    await pageReady(page, "input[type='number']");
+    check(`The edited percentage (${EDITED}) persists after a full page reload`, (await page.locator("input[type='number']").first().inputValue()) === EDITED);
 
-    // ── Activity Progress: Sales department (must NOT show IT's edited value — no stale data) ──
-    console.log("\nActivity Progress — Sales department (deep-link admin page)\n");
     await page.goto(`${BASE_URL}/admin/departments/${SALES_DEPT_ID}/activity-progress`);
-    await page.waitForLoadState("networkidle");
-    const salesFirstValue = await page.locator("input[type='number']").first().inputValue();
-    check("Sales' own first-status percentage is independent of IT's edited value (no stale cross-department data)", salesFirstValue !== "7");
-    console.log(`  (Sales first status value: ${salesFirstValue}%, IT's edited value: 7% — different rows, different departments)`);
+    await pageReady(page, "input[type='number']");
+    check("Another Department's link lands on the SAME organization-wide page", new URL(page.url()).pathname === "/admin/activity-progress");
+    check(`...and shows the same organization-wide ${EDITED}% (one row per status, no per-Department copy)`, (await page.locator("input[type='number']").first().inputValue()) === EDITED);
 
-    await page.locator("input[type='number']").first().fill("13");
-    await page.click('button:has-text("Save")');
-    const salesSaveToast = await page.locator("text=/saved/i").first().waitFor({ state: "visible", timeout: 5000 }).then(() => true).catch(() => false);
-    check("Toast confirms save after editing Sales' first status percentage", salesSaveToast);
-    await page.waitForTimeout(300);
-
-    console.log("\nSwitching back to IT's own deep-link page — must show IT's own 7%, not Sales' 13% (no stale data on navigation)\n");
-    await page.goto(`${BASE_URL}/admin/departments/${IT_DEPT_ID}/activity-progress`);
-    await page.waitForLoadState("networkidle");
-    const itValueAfterSwitchBack = await page.locator("input[type='number']").first().inputValue();
-    check("IT still shows its own 7% after navigating between departments", itValueAfterSwitchBack === "7");
-
-    // ── Workspace-scoped page: switching the ACTIVE workspace must refetch, never show stale data ──
-    console.log("\nWorkspace-scoped /admin/activity-progress follows the ACTIVE workspace and refetches on switch (no stale config)\n");
-    const switchToIt = await page.request.post(`${BASE_URL}/api/workspace/active`, { data: { departmentId: IT_DEPT_ID } });
-    check("Workspace switch to IT succeeded", switchToIt.ok());
-    await page.goto(`${BASE_URL}/admin/activity-progress`);
-    await page.waitForLoadState("networkidle");
-    const workspaceItValue = await page.locator("input[type='number']").first().inputValue();
-    check("Workspace-scoped page shows IT's real 7% when IT is the active workspace", workspaceItValue === "7");
-
-    const switchToSales = await page.request.post(`${BASE_URL}/api/workspace/active`, { data: { departmentId: SALES_DEPT_ID } });
-    check("Workspace switch to Sales succeeded", switchToSales.ok());
-    await page.goto(`${BASE_URL}/admin/activity-progress`);
-    await page.waitForLoadState("networkidle");
-    const workspaceSalesValue = await page.locator("input[type='number']").first().inputValue();
-    check("Workspace-scoped page shows Sales' real 13% after switching (not IT's stale 7%)", workspaceSalesValue === "13");
+    console.log("\nThe active workspace never changes the organization-wide values (no stale or per-workspace data)\n");
+    for (const [label, deptId] of [["IT", IT_DEPT_ID], ["Sales", SALES_DEPT_ID]] as const) {
+      const sw = await page.request.post(`${BASE_URL}/api/workspace/active`, { data: { departmentId: deptId } });
+      check(`Workspace switch to ${label} succeeded`, sw.ok());
+      await page.goto(`${BASE_URL}/admin/activity-progress`);
+      await pageReady(page, "input[type='number']");
+      check(`With ${label} active, the page shows the organization-wide ${EDITED}%`, (await page.locator("input[type='number']").first().inputValue()) === EDITED);
+    }
     await page.request.post(`${BASE_URL}/api/workspace/active`, { data: { departmentId: IT_DEPT_ID } });
 
-    // ── Validation: invalid percentage rejected client-side (back on IT's deep-link page, deterministic) ──
+    // ── Validation: invalid percentage rejected client-side ──
     console.log("\nValidation: an out-of-range percentage shows an inline error and blocks save\n");
-    await page.goto(`${BASE_URL}/admin/departments/${IT_DEPT_ID}/activity-progress`);
-    await page.waitForLoadState("networkidle");
+    await page.goto(`${BASE_URL}/admin/activity-progress`);
+    await pageReady(page, "input[type='number']");
     await page.locator("input[type='number']").first().fill("150");
     await page.click('button:has-text("Save")');
-    await page.waitForTimeout(400);
-    const hasValidationError = (await page.locator("text=/between 0 and 100/i").count()) > 0 || (await page.locator("text=/fix the highlighted/i").count()) > 0;
+    const hasValidationError = await page.locator("text=/between 0 and 100|fix the highlighted/i").first().waitFor({ state: "visible", timeout: 5000 }).then(() => true).catch(() => false);
     check("Entering 150% shows a validation error instead of silently saving", hasValidationError);
     await page.reload();
-    await page.waitForLoadState("networkidle");
-    const valueAfterInvalidAttempt = await page.locator("input[type='number']").first().inputValue();
-    check("The invalid 150% was never persisted (still 7% after reload)", valueAfterInvalidAttempt === "7");
+    await pageReady(page, "input[type='number']");
+    check(`The invalid 150% was never persisted (still ${EDITED}% after reload)`, (await page.locator("input[type='number']").first().inputValue()) === EDITED);
 
-    // Note: a plain "disable any row and check it persists" test is
-    // deliberately NOT run here on an arbitrary row — real seeded
-    // activities in this department may already use that status, in which
-    // case the usage-analysis guard (tested explicitly below, with a
-    // purpose-built activity) correctly BLOCKS the disable. Disable
-    // persistence for a genuinely unused status is proven by the guarded
-    // test below instead, where "unused" is verified rather than assumed.
+    // ── One row per status: no Delete / Add-status affordances ──
+    check("No per-row Delete control (the organization-wide config always has exactly one row per status)", (await page.locator("button[title='Delete']").count()) === 0);
+    check("No 'Add status' control", (await page.locator('button:has-text("Add status")').count()) === 0);
 
-    // ── Delete a row (with confirm dialog) then add it back — targets
-    // CANCELLED specifically, verified via a real API count query first, so
-    // this test doesn't collide with the usage-analysis guard if seed data
-    // ever changes (a status genuinely in use would be correctly BLOCKED,
-    // which is a different, already-covered scenario, not this one) ──
-    console.log("\nDelete: removing a status row requires confirmation, then it can be re-added\n");
-    await page.reload();
-    await page.waitForLoadState("networkidle");
-    const cancelledUsageResp = await page.request.get(`${BASE_URL}/api/activities?departmentId=${IT_DEPT_ID}&status=CANCELLED`);
-    const cancelledActivities = await cancelledUsageResp.json().catch(() => []);
-    const cancelledUnused = Array.isArray(cancelledActivities) && cancelledActivities.length === 0;
-    const rowsBeforeDelete = await page.locator("button[role='switch']").count();
-    const deleteButtons = page.locator("button[title='Delete']");
-    const deletableCount = await deleteButtons.count();
-    if (deletableCount > 0 && cancelledUnused) {
-      await deleteButtons.last().click();
-      await page.waitForTimeout(200);
-      const confirmDialogVisible = (await page.locator("text=/Delete status mapping/i").count()) > 0;
-      check("A confirmation dialog appears before the destructive delete", confirmDialogVisible);
-      await page.click('button:has-text("Delete"):visible >> nth=-1');
-      await page.waitForTimeout(500);
-      const rowsAfterDelete = await page.locator("button[role='switch']").count();
-      check("Row count decreased by exactly one after confirmed delete", rowsAfterDelete === rowsBeforeDelete - 1);
-
-      const addButton = page.locator('button:has-text("Add status")');
-      check("'Add status' affordance appears now that a status is available to add back", (await addButton.count()) > 0);
-      if ((await addButton.count()) > 0) {
-        await addButton.click();
-        await page.waitForTimeout(200);
-        const addDialogVisible = (await page.locator("text=/Add activity progress status/i").count()) > 0;
-        check("Add-status dialog opens", addDialogVisible);
-        await page.click('button:has-text("Add"):visible >> nth=-1');
-        await page.waitForTimeout(500);
-        const rowsAfterAdd = await page.locator("button[role='switch']").count();
-        check("Row count restored after adding the status back", rowsAfterAdd === rowsBeforeDelete);
-      }
-    } else if (!cancelledUnused) {
-      console.log("  (CANCELLED is currently used by real seeded activities in this environment — skipping the plain-delete test; the blocked-delete path is covered by the usage-analysis guard section below)");
-    } else {
-      check("At least one deletable row existed to test delete on", false);
-    }
-
-    // ── Usage-analysis guard: disable/delete must be BLOCKED while a real
-    // activity uses the status, with a clear explanation, never a false
-    // "success" ──
+    // ── Usage-analysis guard: disabling a status an Activity currently uses
+    // is BLOCKED with a clear explanation, never a false "saved" ──
     console.log("\nUsage-analysis guard: disable is blocked while an activity uses the status\n");
-    const projectsListResp = await page.request.get(`${BASE_URL}/api/projects?departmentId=${IT_DEPT_ID}&limit=1`);
-    const projectsList = await projectsListResp.json().catch(() => []);
-    const anyProjectId: string | undefined = Array.isArray(projectsList) ? projectsList[0]?.id : projectsList?.projects?.[0]?.id;
-    let guardActivityId: string | null = null;
-    if (anyProjectId) {
-      const createResp = await page.request.post(`${BASE_URL}/api/activities`, {
-        data: { title: `PWCHECK Usage Guard ${Date.now()}`, status: "ON_HOLD", priority: "MEDIUM", departmentId: IT_DEPT_ID, projectId: anyProjectId },
-      });
-      if (createResp.ok()) {
-        const createdActivity = await createResp.json();
-        guardActivityId = createdActivity.id;
-      }
-    }
+    // Every new Activity needs a Task Type and an "Implemented by" Department.
+    // A fixture Task Type is created here (and deleted at the end).
+    const ttResp = await page.request.post(`${BASE_URL}/api/admin/task-types`, { data: { name: `PWCHECK Task Type ${Date.now()}` } });
+    check(`(fixture) Task Type created (HTTP ${ttResp.status()})`, ttResp.ok());
+    const guardTaskTypeId: string | null = ttResp.ok() ? (await ttResp.json()).id : null;
+    const guardCreateResp = await page.request.post(`${BASE_URL}/api/activities`, {
+      data: { title: `PWCHECK Usage Guard ${Date.now()}`, status: "ON_HOLD", priority: "MEDIUM", departmentId: IT_DEPT_ID, taskTypeId: guardTaskTypeId, implementationWorkspaces: [{ departmentId: IT_DEPT_ID }] },
+    });
+    check(`(fixture) A standalone ON_HOLD Activity was created for the guard test (HTTP ${guardCreateResp.status()})`, guardCreateResp.ok());
+    const guardActivityId: string | null = guardCreateResp.ok() ? (await guardCreateResp.json()).id : null;
     if (guardActivityId) {
-      await page.goto(`${BASE_URL}/admin/departments/${IT_DEPT_ID}/activity-progress`);
-      await page.waitForLoadState("networkidle");
+      await page.goto(`${BASE_URL}/admin/activity-progress`);
+      await pageReady(page, "input[type='number']");
       const onHoldSwitch = page.locator('button[aria-label="Disable On Hold"]');
-      if ((await onHoldSwitch.count()) > 0) {
-        expectedErrorUrlSubstrings.add("/api/admin/activity-progress");
-        await onHoldSwitch.click();
-        await page.click('button:has-text("Save")');
-        await page.waitForTimeout(500);
-        const blockedToastVisible = (await page.locator("text=/currently.*status|Cannot disable/i").count()) > 0;
-        check("Disabling a status an activity currently uses shows a clear blocking error (never a silent 'saved')", blockedToastVisible);
-        await page.reload();
-        await page.waitForLoadState("networkidle");
-        const stillShowsDisableLabel = (await page.locator('button[aria-label="Disable On Hold"]').count()) > 0;
-        check("On Hold's row is still actually enabled after the blocked attempt (server truth wins, no false success)", stillShowsDisableLabel);
-        expectedErrorUrlSubstrings.delete("/api/admin/activity-progress");
-      } else {
-        check("On Hold row was present to test the disable guard on", false);
-      }
+      check("On Hold row is present and enabled", (await onHoldSwitch.count()) > 0);
+      expectedErrorUrlSubstrings.add("/api/admin/activity-progress");
+      await onHoldSwitch.click();
+      await page.click('button:has-text("Save")');
+      const blocked = await page.locator("text=/currently.*status|Cannot disable/i").first().waitFor({ state: "visible", timeout: 5000 }).then(() => true).catch(() => false);
+      check("Disabling a status an activity currently uses shows a clear blocking error (never a silent 'saved')", blocked);
+      await page.reload();
+      await pageReady(page, "input[type='number']");
+      check("On Hold's row is still actually enabled after the blocked attempt (server truth wins, no false success)", (await page.locator('button[aria-label="Disable On Hold"]').count()) > 0);
+      expectedErrorUrlSubstrings.delete("/api/admin/activity-progress");
 
-      // Clean up: delete the guard activity, then confirm disable is now allowed.
-      await page.request.delete(`${BASE_URL}/api/activities/${guardActivityId}`);
-      await page.goto(`${BASE_URL}/admin/departments/${IT_DEPT_ID}/activity-progress`);
-      await page.waitForLoadState("networkidle");
+      const del = await page.request.delete(`${BASE_URL}/api/activities/${guardActivityId}`);
+      check(`(fixture) Guard Activity deleted (HTTP ${del.status()})`, del.ok());
+      await page.reload();
+      await pageReady(page, "input[type='number']");
       await page.locator('button[aria-label="Disable On Hold"]').click();
       await page.click('button:has-text("Save")');
-      await page.waitForTimeout(500);
-      const allowedToast = (await page.locator("text=/saved/i").count()) > 0;
-      check("Disabling the SAME status is now allowed once the activity no longer uses it", allowedToast);
-      // Restore to enabled for a clean end-state.
+      const allowed = await page.locator("text=/saved/i").first().waitFor({ state: "visible", timeout: 5000 }).then(() => true).catch(() => false);
+      check("Disabling the SAME status is now allowed once no activity uses it", allowed);
+      // Restore On Hold to enabled.
       await page.reload();
-      await page.waitForLoadState("networkidle");
+      await pageReady(page, "input[type='number']");
       await page.locator('button[aria-label="Enable On Hold"]').click();
       await page.click('button:has-text("Save")');
-      await page.waitForTimeout(500);
-    } else {
-      check("Could not create a real activity to test the usage-analysis guard on (skipped)", false);
+      await page.locator("text=/saved/i").first().waitFor({ state: "visible", timeout: 5000 }).catch(() => undefined);
     }
+
+    if (guardTaskTypeId) {
+      const ttDel = await page.request.delete(`${BASE_URL}/api/admin/task-types/${guardTaskTypeId}`);
+      check(`(fixture) Task Type removed (HTTP ${ttDel.status()})`, ttDel.ok());
+    }
+
+    // Restore the first status percentage to its original value.
+    await page.goto(`${BASE_URL}/admin/activity-progress`);
+    await pageReady(page, "input[type='number']");
+    await page.locator("input[type='number']").first().fill(originalFirstValue);
+    await page.click('button:has-text("Save")');
+    await page.locator("text=/saved/i").first().waitFor({ state: "visible", timeout: 5000 }).catch(() => undefined);
 
     // ── SLA CRUD separation, exercised on IT first: Create Level, Reset (not
     // delete), Disable, Delete — each verified via the level's own stable
     // data-testid row, not fragile text/class scoping ──
     console.log("\nSLA — IT department: Create Level atomically creates both the priority and its starter SLA hours\n");
     await page.goto(`${BASE_URL}/admin/departments/${IT_DEPT_ID}/sla`);
-    await page.waitForLoadState("networkidle");
+    await pageReady(page, "span.text-sm.font-medium.truncate");
     const itLevelNamesBefore = await page.locator("span.text-sm.font-medium.truncate").allTextContents();
 
     const newLevelName = `PWCHECK Level ${Date.now()}`;
@@ -339,7 +287,7 @@ async function main() {
     // seed data happens to already differ ──
     console.log("\nSLA — Sales department: creating an Urgent level (IT has no such level) proves independent per-department level sets\n");
     await page.goto(`${BASE_URL}/admin/departments/${SALES_DEPT_ID}/sla`);
-    await page.waitForLoadState("networkidle");
+    await pageReady(page, "span.text-sm.font-medium.truncate");
     const salesLevelNamesBefore = await page.locator("span.text-sm.font-medium.truncate").allTextContents();
     check("Sales starts without an 'Urgent' level (same starter set as IT: High/Medium/Low)", !salesLevelNamesBefore.includes("Urgent"));
 
@@ -356,7 +304,7 @@ async function main() {
     check("Sales now has 'Urgent' after creating it via the UI", salesLevelNamesAfter.includes("Urgent"));
 
     await page.goto(`${BASE_URL}/admin/departments/${IT_DEPT_ID}/sla`);
-    await page.waitForLoadState("networkidle");
+    await pageReady(page, "span.text-sm.font-medium.truncate");
     const itLevelNamesAfter = await page.locator("span.text-sm.font-medium.truncate").allTextContents();
     check("IT still does NOT have 'Urgent' (Sales' new level did not leak into IT)", !itLevelNamesAfter.includes("Urgent"));
     console.log(`  IT levels: ${itLevelNamesAfter.join(", ")}`);

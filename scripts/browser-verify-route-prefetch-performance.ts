@@ -53,6 +53,18 @@ async function login(page: Page) {
   ]);
 }
 
+
+/**
+ * "Page loaded" = the load event fired AND the page's own main heading is
+ * rendered. (This replaces waiting for network idle, which can never occur:
+ * the app keeps permanent realtime connections open — /api/notifications/stream
+ * and /api/tickets/stream.)
+ */
+async function pageReady(page: Page, heading: RegExp) {
+  await page.waitForLoadState("load");
+  await page.locator("main h1").filter({ hasText: heading }).first().waitFor({ state: "visible", timeout: 15000 });
+}
+
 async function main() {
   await prisma.$connect().catch((err) => {
     console.log("No reachable DATABASE_URL — skipping.");
@@ -78,7 +90,7 @@ async function main() {
 
       await login(page);
       await page.goto(`${BASE_URL}/dashboard`);
-      await page.waitForLoadState("networkidle");
+      await pageReady(page, /./);
       // Give the idle-callback-staggered queue real wall-clock time to run
       // its tiers — this is background warming, not something the initial
       // page load itself waits on.
@@ -101,7 +113,7 @@ async function main() {
       const page = await context.newPage();
       await login(page);
       await page.goto(`${BASE_URL}/dashboard`);
-      await page.waitForLoadState("networkidle");
+      await pageReady(page, /./);
       if (warmDelayMs > 0) await page.waitForTimeout(warmDelayMs);
 
       const start = Date.now();
@@ -110,8 +122,8 @@ async function main() {
         // instead — fall back to the "All Tickets" child link directly.
         await page.click('a[href="/tickets"]');
       });
-      await page.waitForSelector("text=All Tickets", { timeout: 15000 });
-      await page.waitForLoadState("networkidle");
+      await page.waitForURL((u) => u.pathname === "/tickets", { timeout: 15000 });
+      await page.locator("main h1", { hasText: "All Tickets" }).first().waitFor({ state: "visible", timeout: 15000 });
       const elapsed = Date.now() - start;
       await context.close();
       return elapsed;
@@ -132,7 +144,7 @@ async function main() {
       await login(page);
       const start = Date.now();
       await page.goto(`${BASE_URL}/dashboard`);
-      await page.waitForLoadState("networkidle");
+      await pageReady(page, /./);
       const elapsed = Date.now() - start;
       await context.close();
       return elapsed;

@@ -237,7 +237,15 @@ async function main() {
     await page.waitForTimeout(1000);
     check("17. Switching to Departments mode still renders its own full-tree canvas (unchanged behavior)", await page.getByLabel("Search organization").isVisible().catch(() => false));
     check("17b. Departments mode does not crash", !(await page.textContent("body"))?.includes("Application error"));
-    check("18. There is no 'People' tab to click at all anymore — only Departments and Org. Chart", (await page.getByRole("tab").count()) === 2);
+    // The admin also sees the separate, permission-gated "SQLGeneral Users" tab
+    // (organization-chart-view.tsx), so the removal is asserted by name rather
+    // than by a total tab count.
+    check(
+      "18. There is no 'People' / 'Reporting Lines' tab anymore — Departments and Org. Chart remain",
+      (await page.getByRole("tab", { name: /people|reporting lines/i }).count()) === 0 &&
+        (await page.getByRole("tab", { name: /^Departments$/i }).count()) === 1 &&
+        (await page.getByRole("tab", { name: /^Org\. Chart$/i }).count()) === 1
+    );
 
     console.log("\n=== Console/network health ===\n");
     check("No uncaught console/page errors during the whole session", consoleErrors.length === 0);

@@ -58,6 +58,7 @@ async function main() {
   const deptIds: string[] = [];
   const typeIds: string[] = [];
   const requestIds: string[] = [];
+  let preexistingNotifications: Awaited<ReturnType<typeof prisma.notification.findMany>> = [];
   const projectIds: string[] = [];
   const browser = await chromium.launch();
 
@@ -100,13 +101,23 @@ async function main() {
     fixtureSession = { user: { id: admin.id, role: Role.ADMIN, customRoleId: null } };
     await intermediateApprovalPOST(jsonReq({ decision: "approve" }), { params: Promise.resolve({ id: submitted.id }) });
     await approvalPOST(jsonReq({ decision: "approve", businessAssessment: "fixture" }), { params: Promise.resolve({ id: submitted.id }) });
+    // "Project completed" goes to the Project's Responsible People, otherwise its
+    // primary Owner (project-feedback-service, 2026-12-07) — no longer to the
+    // original requester. The requester is made the Owner so it is the user who
+    // must receive the notification this suite exercises.
     const setupRes = await setupPOST(
-      jsonReq({ title: `${TAG} request`, description: "fixture", ownerIds: [admin.id], expectedStartDate: "2026-01-01", expectedFinishDate: "2026-01-05", expenseTypeId: expenseType.id }),
+      jsonReq({ title: `${TAG} request`, description: "fixture", ownerIds: [requester.id], expectedStartDate: "2026-01-01", expectedFinishDate: "2026-01-05", expenseTypeId: expenseType.id }),
       { params: Promise.resolve({ id: submitted.id }) }
     );
     const project = await setupRes.json();
     projectIds.push(project.id);
     fixtureSession = null;
+
+    // The shared seeded requester may already hold notifications (e.g. from
+    // earlier sessions). Snapshot them so "Clear all" (step 5, which really
+    // deletes server-side) can be verified without destroying them: they are
+    // restored in `finally`. All UI checks below target THIS run's Project.
+    preexistingNotifications = await prisma.notification.findMany({ where: { userId: requester.id } });
 
     // A spare, harmless notification for the requester (clear-all target).
     await prisma.notification.create({ data: { userId: requester.id, title: `${TAG} spare notification`, body: "Just a spare one.", link: null } });
@@ -122,27 +133,29 @@ async function main() {
     console.log("\n=== 1. No completion notification yet (Project not completed) ===\n");
     await page.getByRole("button").filter({ has: page.locator("svg.lucide-bell, svg.lucide-bell-off") }).first().click();
     await page.waitForTimeout(400);
-    check("1. No 'Project completed' notification before completion", (await page.getByText("Project completed", { exact: true }).count()) === 0);
+    const ownCompleted = page.getByRole("link", { name: new RegExp(`^Project Completed – Feedback Requested.*${TAG} request`) });
+    check("1. No 'Project completed' notification before completion", (await ownCompleted.count()) === 0);
     await page.keyboard.press("Escape");
 
     console.log("\n=== 2. Complete the Project (admin), then the requester sees the notification ===\n");
     fixtureSession = { user: { id: admin.id, role: Role.ADMIN, customRoleId: null } };
     const projectsPATCH = (await import("@/app/api/projects/[id]/route")).PATCH;
-    await projectsPATCH(jsonReq({ status: "COMPLETED" }), { params: Promise.resolve({ id: project.id }) });
+    const completeRes = await projectsPATCH(jsonReq({ status: "COMPLETED" }), { params: Promise.resolve({ id: project.id }) });
+    if (completeRes.status !== 200) throw new Error(`Fixture setup failed: completing the Project returned ${completeRes.status} ${JSON.stringify(await completeRes.json())}`);
     fixtureSession = null;
 
     await page.reload({ waitUntil: "load" });
     await page.waitForTimeout(600);
     await page.getByRole("button").filter({ has: page.locator("svg.lucide-bell, svg.lucide-bell-off") }).first().click();
     await page.waitForTimeout(400);
-    check("2. 'Project completed' notification now appears in the bell dropdown", (await page.getByText("Project completed", { exact: true }).count()) === 1);
+    check("2. 'Project completed' notification now appears in the bell dropdown", (await ownCompleted.count()) === 1);
 
     console.log("\n=== 3. Clicking it navigates to the Project detail page ===\n");
     await Promise.all([
-      page.waitForURL((url) => url.pathname === `/projects/${project.id}`, { timeout: 10000 }),
-      page.getByText("Project completed", { exact: true }).click(),
+      page.waitForURL((url) => url.pathname === `/projects/${project.id}/feedback`, { timeout: 10000 }),
+      ownCompleted.click(),
     ]);
-    check("3. Clicking the notification navigated to /projects/[id]", page.url().endsWith(`/projects/${project.id}`));
+    check("3. Clicking the notification navigated to /projects/[id]/feedback (the current completion link)", new URL(page.url()).pathname === `/projects/${project.id}/feedback`);
 
     console.log("\n=== 4. Per-row dismiss (x) removes just that one notification ===\n");
     await page.getByRole("button").filter({ has: page.locator("svg.lucide-bell, svg.lucide-bell-off") }).first().click();
@@ -152,7 +165,7 @@ async function main() {
     await spareRow.getByRole("button", { name: "Dismiss notification" }).click();
     await page.waitForTimeout(400);
     check("4. The dismissed spare notification is gone from the list", (await page.getByText(`${TAG} spare notification`, { exact: true }).count()) === 0);
-    check("...while the 'Project completed' one (not dismissed) still remains", (await page.getByText("Project completed", { exact: true }).count()) === 1);
+    check("...while the 'Project completed' one (not dismissed) still remains", (await ownCompleted.count()) === 1);
 
     console.log("\n=== 5. 'Clear all' empties the whole list ===\n");
     await page.getByRole("button", { name: /clear all/i }).click();
@@ -166,6 +179,16 @@ async function main() {
     check("...and reloading confirms it was really persisted server-side, not just a local/optimistic clear", (await page.getByText("No notifications yet", { exact: true }).count()) === 1);
   } finally {
     await browser.close();
+    try {
+      // Restore the requester's pre-existing notifications removed by "Clear all".
+      if (preexistingNotifications.length > 0) {
+        await prisma.notification.createMany({ data: preexistingNotifications, skipDuplicates: true });
+        console.log(`  restored ${preexistingNotifications.length} pre-existing notification(s) of ${REQUESTER_EMAIL}`);
+      }
+    } catch (err) {
+      console.error("  ✗ could not restore pre-existing notifications:", err);
+      failed++;
+    }
     try {
       await prisma.notification.deleteMany({ where: { userId: (await prisma.user.findFirstOrThrow({ where: { email: REQUESTER_EMAIL }, select: { id: true } })).id, title: { contains: TAG } } });
       await prisma.notification.deleteMany({ where: { link: `/projects/${projectIds[0]}` } });

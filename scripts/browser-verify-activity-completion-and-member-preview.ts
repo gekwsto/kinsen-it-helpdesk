@@ -23,7 +23,7 @@
  */
 import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
-import { chromium, type Page, type ConsoleMessage } from "playwright";
+import { chromium, type Page, type ConsoleMessage, type Request } from "playwright";
 import { prisma } from "@/lib/prisma";
 import { Role, AuthProvider } from "@prisma/client";
 import { createDepartment } from "@/lib/services/department-service";
@@ -45,6 +45,23 @@ function check(label: string, condition: boolean) {
   }
 }
 
+// A page.goto() made BY THE TEST cancels whatever the previous page was still
+// downloading — including Next's background prefetch of route JS chunks.
+// Such an abort, of a /_next/static/ script, while the test itself is
+// navigating, is the browser discarding work for a page being left, not an
+// application failure. Every other failed request (all API requests, and
+// chunk failures at any other moment) still fails the strict check.
+const testNavigating = new WeakSet<Page>();
+async function gotoSettled(page: Page, url: string) {
+  testNavigating.add(page);
+  try {
+    return await page.goto(url);
+  } finally {
+    testNavigating.delete(page);
+  }
+}
+const isStaticScript = (req: Request) => new URL(req.url()).pathname.startsWith("/_next/static/") && req.resourceType() === "script";
+
 function attachCapture(page: Page, consoleErrors: string[], failedRequests: string[]) {
   page.on("console", (msg: ConsoleMessage) => {
     if (msg.type() === "error") consoleErrors.push(`[console] ${msg.text()}`);
@@ -52,7 +69,7 @@ function attachCapture(page: Page, consoleErrors: string[], failedRequests: stri
   page.on("pageerror", (err) => consoleErrors.push(`[pageerror] ${err.message}`));
   page.on("requestfailed", (req) => {
     const isAborted = req.failure()?.errorText === "net::ERR_ABORTED";
-    const isBenign = isAborted && (req.url().includes("_rsc=") || (req.url().includes("/api/notifications") && req.method() === "GET"));
+    const isBenign = isAborted && (req.url().includes("_rsc=") || (req.url().includes("/api/notifications") && req.method() === "GET") || (testNavigating.has(page) && isStaticScript(req)));
     if (!isBenign) failedRequests.push(`[requestfailed] ${req.method()} ${req.url()} — ${req.failure()?.errorText}`);
   });
 }
@@ -143,7 +160,28 @@ async function main() {
     // ══════════════════════ 1. Activity completion checkbox: never arms the overlay ══════════════════════
     console.log("\n=== Activity completion checkbox: root click, inner-icon click, click-during-spinner — none arm the overlay ===\n");
 
-    await page.goto(`${BASE_URL}/projects/${project.id}`);
+    // The control below needs a link navigation that genuinely has to wait
+    // for the server. /activities has a route-level loading.tsx: once Next has
+    // prefetched it (in production, as soon as the link is in the viewport),
+    // a click commits that loading skeleton instantly — the URL changes within
+    // ~40ms, before the overlay's 150ms show delay, so the overlay correctly
+    // never appears. That made the control depend on whether the click beat
+    // the prefetch. Holding the destination's prefetch until 700ms after the
+    // click (Next's navigation waits on the pending prefetch) reproduces the
+    // "nothing cached yet, slow server" case every time. Matched on the PAGE
+    // path only — never /api/activities/<id>.
+    const otherActivityPath = `/activities/${otherActivity.id}`;
+    let releasePrefetch: () => void = () => {};
+    const prefetchGate = new Promise<void>((r) => (releasePrefetch = r));
+    let slowNavigation = false;
+    const otherActivityRoute = (url: URL) => url.pathname === otherActivityPath;
+    await page.route(otherActivityRoute, async (route) => {
+      if (route.request().headers()["next-router-prefetch"]) await prefetchGate;
+      else if (slowNavigation) await new Promise((r) => setTimeout(r, 700));
+      await route.continue().catch(() => {}); // benign if the page already moved on
+    });
+
+    await gotoSettled(page, `${BASE_URL}/projects/${project.id}`);
     await page.waitForLoadState("load");
     check("Landed on the Project detail page", page.url().endsWith(`/projects/${project.id}`));
     check("Overlay is hidden at rest", !(await overlayIsVisible(page)));
@@ -205,14 +243,12 @@ async function main() {
     check("Overlay is still hidden once the slowed request settles", !(await overlayIsVisible(page)));
 
     console.log("\n-- Control: a NORMAL row-link click (the Activity title) still arms and resolves the overlay normally --\n");
-    await page.route(`**/activities/${otherActivity.id}*`, async (route) => {
-      await new Promise((r) => setTimeout(r, 700));
-      await route.continue().catch(() => {}); // benign if a concurrent matching request (e.g. a background RSC prefetch) was already handled
-    });
+    slowNavigation = true;
     const titleLink = page.locator(`a[href="/activities/${otherActivity.id}"]`).first();
     await titleLink.waitFor({ state: "visible", timeout: 5000 });
     const linkClickTime = Date.now();
     const navSettled = page.waitForURL((url) => url.pathname === `/activities/${otherActivity.id}`, { timeout: 10000 });
+    setTimeout(releasePrefetch, 700);
     await titleLink.click();
     const armedByRealNav = await pollOverlayVisible(page, 1000);
     check("A NORMAL row-link click (the Activity title, a real navigation) DOES arm the overlay when the navigation is slow", armedByRealNav);
@@ -232,12 +268,12 @@ async function main() {
       await page.waitForTimeout(50);
     }
     check("Overlay hides again once the real navigation actually settles", hiddenAfterNav);
-    await page.unroute(`**/activities/${otherActivity.id}*`);
+    await page.unroute(otherActivityRoute);
 
     // ══════════════════════ 2. MemberPreview: keyboard, focus, Escape, outside click, scroll, touch ══════════════════════
     console.log("\n=== MemberPreview: keyboard focus, open-on-focus, Escape/outside-click close, many-member scroll, touch-no-navigate ===\n");
 
-    await page.goto(`${BASE_URL}/projects?view=list&departmentId=${dept.id}`);
+    await gotoSettled(page, `${BASE_URL}/projects?view=list&departmentId=${dept.id}`);
     await page.waitForLoadState("load");
     const memberTrigger = page.getByRole("button", { name: /^Members:/ }).first();
     await memberTrigger.waitFor({ state: "visible", timeout: 5000 });
@@ -277,7 +313,7 @@ async function main() {
     const touchPage = await touchContext.newPage();
     await login(touchPage, ADMIN_EMAIL, ADMIN_PASSWORD);
     await touchPage.request.post(`${BASE_URL}/api/workspace/active`, { data: { departmentId: dept.id } });
-    await touchPage.goto(`${BASE_URL}/projects?view=list&departmentId=${dept.id}`);
+    await gotoSettled(touchPage, `${BASE_URL}/projects?view=list&departmentId=${dept.id}`);
     await touchPage.waitForLoadState("load");
     const touchTrigger = touchPage.getByRole("button", { name: /^Members:/ }).first();
     await touchTrigger.waitFor({ state: "visible", timeout: 5000 });

@@ -67,7 +67,9 @@ async function main() {
     await dialog.getByRole("button", { name: "Add Membership" }).waitFor({ timeout: 30000 });
     check("Existing membership in the INACTIVE department is still listed in Edit User", (await dialog.getByText(inactive.name).count()) > 0);
     await dialog.getByRole("button", { name: "Add Membership" }).click();
-    await dialog.getByRole("combobox").filter({ hasText: "Department…" }).click();
+    // The dialog also contains the Project Management Department-grant picker
+    // (#pm-access-add-department); target the membership one only.
+    await dialog.locator('[role="combobox"]:not(#pm-access-add-department)').filter({ hasText: "Department…" }).click();
     const options = await ap.getByRole("option").allInnerTexts();
     check("Department dropdown lists the active department but NOT the inactive one", options.includes(active.name) && !options.includes(inactive.name), JSON.stringify(options.filter((o) => o.includes("BV MemFb"))));
     const membershipAfter = await prisma.departmentMembership.findFirst({ where: { userId: target.id, departmentId: inactive.id } });

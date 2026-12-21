@@ -110,42 +110,42 @@ async function main() {
     await expandAdministration(pageReq);
 
     const bodyAfterLoginReq = await pageReq.locator("body").innerText();
-    check("Project Request Types nav link visible", bodyAfterLoginReq.includes("Project Request Types"));
+    check("Task Types nav link visible", /\bTask Types\b/.test(bodyAfterLoginReq));
     check("Project Expense Types nav link NOT visible", !bodyAfterLoginReq.includes("Project Expense Types"));
-    check("Task Types nav link NOT visible", !/\bTask Types\b/.test(bodyAfterLoginReq));
+    check("Task Sub Types nav link NOT visible", !bodyAfterLoginReq.includes("Task Sub Types"));
 
-    await pageReq.click('a[href="/admin/project-request-types"]');
-    await pageReq.waitForSelector("text=Project Request Types", { timeout: 10000 });
+    await pageReq.click('a[href="/admin/task-types"]');
+    await pageReq.waitForSelector('main h1:has-text("Task Types")', { timeout: 10000 });
     await pageReq.waitForTimeout(400);
-    check("Navigated to Project Request Types admin page", pageReq.url().includes("/admin/project-request-types"));
+    check("Navigated to Task Types admin page", pageReq.url().includes("/admin/task-types"));
 
     const newTypeName = `${TAG} ReqType`;
     await pageReq.click('button:has-text("Add Type")');
-    await pageReq.waitForSelector('[role="dialog"] >> text=Add Project Request Type', { timeout: 5000 });
+    await pageReq.waitForSelector('[role="dialog"] >> text=Add Task Type', { timeout: 5000 });
     await pageReq.fill('[role="dialog"] input[placeholder="e.g. New Product"]', newTypeName);
     await pageReq.click('[role="dialog"] button:has-text("Create Type")');
-    await pageReq.waitForSelector('[role="dialog"] >> text=Add Project Request Type', { state: "hidden", timeout: 5000 });
+    await pageReq.waitForSelector('[role="dialog"] >> text=Add Task Type', { state: "hidden", timeout: 5000 });
     await pageReq.waitForTimeout(400);
     const bodyAfterCreate = await pageReq.locator("body").innerText();
-    check("Can create a Project Request Type through the real UI", bodyAfterCreate.includes(newTypeName));
+    check("Can create a Task Type through the real UI", bodyAfterCreate.includes(newTypeName));
     const createdType = await prisma.taskType.findUnique({ where: { name: newTypeName } });
     if (createdType) reqTypeIds.push(createdType.id);
 
     if (createdType) {
       await pageReq.click(`button[aria-label="Edit ${newTypeName}"]`);
-      await pageReq.waitForSelector('[role="dialog"] >> text=Edit Project Request Type', { timeout: 5000 });
+      await pageReq.waitForSelector('[role="dialog"] >> text=Edit Task Type', { timeout: 5000 });
       const renameInput = pageReq.locator('[role="dialog"] input').first();
       await renameInput.fill(`${newTypeName} Edited`);
       await pageReq.click('[role="dialog"] button:has-text("Save Changes")');
-      await pageReq.waitForSelector('[role="dialog"] >> text=Edit Project Request Type', { state: "hidden", timeout: 5000 });
+      await pageReq.waitForSelector('[role="dialog"] >> text=Edit Task Type', { state: "hidden", timeout: 5000 });
       await pageReq.waitForTimeout(400);
       const edited = await prisma.taskType.findUnique({ where: { id: createdType.id } });
       check("Can edit through the real UI", edited?.name === `${newTypeName} Edited`);
 
       await pageReq.click(`button[aria-label="Delete ${newTypeName} Edited"]`);
-      await pageReq.waitForSelector('[role="dialog"] >> text=Delete Project Request Type', { timeout: 5000 });
+      await pageReq.waitForSelector('[role="dialog"] >> text=Delete Task Type', { timeout: 5000 });
       await pageReq.click('[role="dialog"] button:has-text("Delete")');
-      await pageReq.waitForSelector('[role="dialog"] >> text=Delete Project Request Type', { state: "hidden", timeout: 5000 });
+      await pageReq.waitForSelector('[role="dialog"] >> text=Delete Task Type', { state: "hidden", timeout: 5000 });
       await pageReq.waitForTimeout(400);
       const deleted = await prisma.taskType.findUnique({ where: { id: createdType.id } });
       check("Can delete the unused type through the real UI", deleted === null);
@@ -156,14 +156,14 @@ async function main() {
     await pageReq.goto(`${BASE_URL}/admin/project-expense-types`);
     await pageReq.waitForTimeout(600);
     check("Direct navigation to Project Expense Types admin page is denied (redirected away)", !pageReq.url().includes("/admin/project-expense-types"));
-    await pageReq.goto(`${BASE_URL}/admin/activity-task-types`);
+    await pageReq.goto(`${BASE_URL}/admin/task-sub-types`);
     await pageReq.waitForTimeout(600);
-    check("Direct navigation to Task Types admin page is denied (redirected away)", !pageReq.url().includes("/admin/activity-task-types"));
+    check("Direct navigation to Task Sub Types admin page is denied (redirected away)", !pageReq.url().includes("/admin/task-sub-types"));
 
     const unauthorizedExpPost = await pageReq.request.post(`${BASE_URL}/api/admin/project-expense-types`, { data: { name: `${TAG} Denied` } });
     check("Direct API POST to Project Expense Types is rejected (403)", unauthorizedExpPost.status() === 403);
-    const unauthorizedTaskPost = await pageReq.request.post(`${BASE_URL}/api/admin/activity-task-types`, { data: { name: `${TAG} Denied`, cost: 1 } });
-    check("Direct API POST to Task Types is rejected (403)", unauthorizedTaskPost.status() === 403);
+    const unauthorizedTaskPost = await pageReq.request.post(`${BASE_URL}/api/admin/task-sub-types`, { data: { name: `${TAG} Denied`, cost: 1 } });
+    check("Direct API POST to Task Sub Types is rejected (403)", unauthorizedTaskPost.status() === 403);
 
     await ctxReq.close();
 
@@ -177,8 +177,8 @@ async function main() {
 
     const bodyAfterLoginExp = await pageExp.locator("body").innerText();
     check("Project Expense Types nav link visible", bodyAfterLoginExp.includes("Project Expense Types"));
-    check("Project Request Types nav link NOT visible", !bodyAfterLoginExp.includes("Project Request Types"));
     check("Task Types nav link NOT visible", !/\bTask Types\b/.test(bodyAfterLoginExp));
+    check("Task Sub Types nav link NOT visible", !bodyAfterLoginExp.includes("Task Sub Types"));
 
     await pageExp.goto(`${BASE_URL}/admin/project-expense-types`);
     await pageExp.waitForSelector("text=Project Expense Types", { timeout: 10000 });
@@ -222,8 +222,8 @@ async function main() {
       if (deletedExp) expTypeIds.pop();
     }
 
-    const unauthorizedReqPost2 = await pageExp.request.post(`${BASE_URL}/api/admin/project-request-types`, { data: { name: `${TAG} Denied2` } });
-    check("projectExpenseType.manage holder: direct API POST to Project Request Types is rejected (403)", unauthorizedReqPost2.status() === 403);
+    const unauthorizedReqPost2 = await pageExp.request.post(`${BASE_URL}/api/admin/task-types`, { data: { name: `${TAG} Denied2` } });
+    check("projectExpenseType.manage holder: direct API POST to Task Types is rejected (403)", unauthorizedReqPost2.status() === 403);
 
     await ctxExp.close();
 
@@ -236,35 +236,35 @@ async function main() {
     await expandAdministration(pageTask);
 
     const bodyAfterLoginTask = await pageTask.locator("body").innerText();
-    check("Task Types nav link visible", /\bTask Types\b/.test(bodyAfterLoginTask));
-    check("Project Request Types nav link NOT visible", !bodyAfterLoginTask.includes("Project Request Types"));
+    check("Task Sub Types nav link visible", bodyAfterLoginTask.includes("Task Sub Types"));
+    check("Task Types nav link NOT visible", !/\bTask Types\b/.test(bodyAfterLoginTask));
     check("Project Expense Types nav link NOT visible", !bodyAfterLoginTask.includes("Project Expense Types"));
 
-    await pageTask.goto(`${BASE_URL}/admin/activity-task-types`);
-    await pageTask.waitForSelector("text=Task Types", { timeout: 10000 });
+    await pageTask.goto(`${BASE_URL}/admin/task-sub-types`);
+    await pageTask.waitForSelector('main h1:has-text("Task Sub Types")', { timeout: 10000 });
     await pageTask.waitForTimeout(400);
-    check("Can reach Task Types admin page directly", pageTask.url().includes("/admin/activity-task-types"));
+    check("Can reach Task Sub Types admin page directly", pageTask.url().includes("/admin/task-sub-types"));
 
     const newTaskName = `${TAG} TaskType`;
-    await pageTask.click('button:has-text("Add Task Type")');
-    await pageTask.waitForSelector('[role="dialog"] >> text=Add Task Type', { timeout: 5000 });
+    await pageTask.click('button:has-text("Add Task Sub Type")');
+    await pageTask.waitForSelector('[role="dialog"] >> text=Add Task Sub Type', { timeout: 5000 });
     await pageTask.fill('[role="dialog"] input[placeholder="e.g. Development"]', newTaskName);
-    await pageTask.fill('[role="dialog"] input[placeholder="0.00"]', "123");
-    await pageTask.click('[role="dialog"] button:has-text("Create Task Type")');
-    await pageTask.waitForSelector('[role="dialog"] >> text=Add Task Type', { state: "hidden", timeout: 5000 });
+    await pageTask.fill('[role="dialog"] input[placeholder="No fixed cost"]', "123");
+    await pageTask.click('[role="dialog"] button:has-text("Create Task Sub Type")');
+    await pageTask.waitForSelector('[role="dialog"] >> text=Add Task Sub Type', { state: "hidden", timeout: 5000 });
     await pageTask.waitForTimeout(400);
     const createdTask = await prisma.taskSubType.findUnique({ where: { name: newTaskName } });
-    check("Can create a Task Type through the real UI", !!createdTask && Number(createdTask.cost) === 123);
+    check("Can create a Task Sub Type through the real UI", !!createdTask && Number(createdTask.cost) === 123);
 
     if (createdTask) {
       taskTypeIds.push(createdTask.id);
       await pageTask.click(`button[aria-label="Delete ${newTaskName}"]`);
-      await pageTask.waitForSelector('[role="dialog"] >> text=Delete Task Type', { timeout: 5000 });
+      await pageTask.waitForSelector('[role="dialog"] >> text=Delete Task Sub Type', { timeout: 5000 });
       await pageTask.click('[role="dialog"] button:has-text("Delete")');
-      await pageTask.waitForSelector('[role="dialog"] >> text=Delete Task Type', { state: "hidden", timeout: 5000 });
+      await pageTask.waitForSelector('[role="dialog"] >> text=Delete Task Sub Type', { state: "hidden", timeout: 5000 });
       await pageTask.waitForTimeout(400);
       const deletedTask = await prisma.taskSubType.findUnique({ where: { id: createdTask.id } });
-      check("Can delete the unused Task Type through the real UI", deletedTask === null);
+      check("Can delete the unused Task Sub Type through the real UI", deletedTask === null);
       if (deletedTask) taskTypeIds.pop();
     }
 

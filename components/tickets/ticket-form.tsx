@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
-import { useForm } from "react-hook-form";
+import { useForm, useWatch, type Control } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { toast } from "sonner";
@@ -115,6 +115,17 @@ const createTicketFormSchema = createTicketSchema.extend({
 });
 type CreateTicketFormValues = z.infer<typeof createTicketFormSchema>;
 
+/**
+ * Feeds the typed title/description to the Knowledge Base suggestions.
+ * useWatch keeps the per-keystroke re-render inside this small component;
+ * watch() in the form body would re-render the whole Create Ticket form on
+ * every keystroke in those two fields.
+ */
+function KbSuggestionsForForm({ control, departmentId, ticketCategoryId }: { control: Control<CreateTicketFormValues>; departmentId?: string | null; ticketCategoryId?: string | null }) {
+  const [title, description] = useWatch({ control, name: ["title", "description"] });
+  return <KbTicketSuggestions departmentId={departmentId} ticketCategoryId={ticketCategoryId} title={title} description={description} />;
+}
+
 interface TicketFormProject {
   id: string;
   title: string;
@@ -210,6 +221,7 @@ export function CreateTicketForm({
     handleSubmit,
     setValue,
     watch,
+    control,
     formState: { errors },
   } = useForm<CreateTicketFormValues>({
     resolver: zodResolver(createTicketFormSchema),
@@ -557,7 +569,7 @@ export function CreateTicketForm({
           </Card>
 
           {/* Knowledge Base suggestions — advisory only; never blocks submission. */}
-          <KbTicketSuggestions departmentId={selectedDepartmentId} ticketCategoryId={watch("categoryId")} title={watch("title")} description={watch("description")} />
+          <KbSuggestionsForForm control={control} departmentId={selectedDepartmentId} ticketCategoryId={watch("categoryId")} />
 
           {/* Attachments */}
           <Card>

@@ -122,6 +122,8 @@ async function main() {
     await Promise.all([page.waitForURL((u) => !u.pathname.includes("/login"), { timeout: 30000 }), page.click('button:has-text("Sign in as Admin")')]);
 
     // ══════════════════════ 1. Request submission with optional fields empty ══════════════════════
+    // Working-day counts below use the authoritative inclusive rule (lib/date-only.ts:
+    // Mon–Fri, both start and finish count), confirmed by the owner on 2026-12-08.
     console.log("\n=== 1. Project Request submission with Team Concerned + Expected Benefits empty ===\n");
     async function submitRequest(title: string) {
       await page.goto(`${BASE_URL}/project-requests/new`);
@@ -198,14 +200,14 @@ async function main() {
     await page.locator("#project-owners").getByRole("checkbox").first().check();
     await page.fill("#expected-start", "2026-10-01");
     await page.fill("#expected-finish", "2026-10-05");
-    check("Expected Total Initial Days calculates automatically in working days (Thu 10-01 -> Mon 10-05 = 2)", (await page.inputValue("#expected-total-initial-days")) === "2");
+    check("Expected Total Initial Days calculates automatically in working days (Thu 10-01 -> Mon 10-05 = 3)", (await page.inputValue("#expected-total-initial-days")) === "3");
     await page.fill('input[name="startDate"]', "2026-10-02");
     await page.fill('input[name="endDate"]', "2026-10-09");
-    check("Actual Total Days calculates automatically in working days (Fri 10-02 -> Fri 10-09 = 5)", (await page.inputValue("#actual-total-days")) === "5");
+    check("Actual Total Days calculates automatically in working days (Fri 10-02 -> Fri 10-09 = 6)", (await page.inputValue("#actual-total-days")) === "6");
     await page.fill("#expected-finish", "2026-10-08");
-    check("Automatic mode: changing Expected Finish recalculates (Thu 10-01 -> Thu 10-08 = 5)", (await page.inputValue("#expected-total-initial-days")) === "5");
+    check("Automatic mode: changing Expected Finish recalculates (Thu 10-01 -> Thu 10-08 = 6)", (await page.inputValue("#expected-total-initial-days")) === "6");
     await page.fill("#expected-total-initial-days", "10");
-    check("Manual override shows 'Manually set' + Reset action", (await page.getByText("Manually set (working days) — calculated value: 5 days.").isVisible()) && (await page.getByRole("button", { name: "Reset to calculated value" }).count()) === 1);
+    check("Manual override shows 'Manually set' + Reset action", (await page.getByText("Manually set (working days) — calculated value: 6 days.").isVisible()) && (await page.getByRole("button", { name: "Reset to calculated value" }).count()) === 1);
     await page.fill("#expected-finish", "2026-10-09");
     check("Manual mode: a later date change does NOT overwrite the override (still 10)", (await page.inputValue("#expected-total-initial-days")) === "10");
     check("...and the override never changed the selected dates", asIso(await page.inputValue("#expected-start")) === "2026-10-01" && asIso(await page.inputValue("#expected-finish")) === "2026-10-09");
@@ -233,12 +235,12 @@ async function main() {
     const createdWithAudience = await prisma.project.findUniqueOrThrow({ where: { id: projectId }, include: { audienceBusinessUnits: true } });
     let p = await prisma.project.findUniqueOrThrow({ where: { id: projectId } });
     check("Created Project: Expected Total Initial Days = 10 (manual)", p.expectedTotalInitialDays === 10 && p.expectedTotalInitialDaysOverridden);
-    check("Created Project: Actual Total Days = 5 working days (automatic)", p.actualTotalDays === 5 && !p.actualTotalDaysOverridden);
+    check("Created Project: Actual Total Days = 6 working days (automatic)", p.actualTotalDays === 6 && !p.actualTotalDaysOverridden);
     check("Created Project: dates exactly as selected", iso(p.expectedStartDate) === "2026-10-01" && iso(p.expectedFinishDate) === "2026-10-09" && iso(p.startDate) === "2026-10-02" && iso(p.endDate) === "2026-10-09");
     check("Created Project: no Business Unit Audience", createdWithAudience.audienceBusinessUnits.length === 0);
     await page.waitForSelector("text=Expected Timeline", { timeout: 30000 }).catch(() => {});
     const detailText = await page.locator("main").innerText();
-    check("Detail page shows both durations (manual one marked)", /Expected total initial: 10 working day\(s\) \(manually set\)/.test(detailText) && /Actual total: 5 working day\(s\)/.test(detailText));
+    check("Detail page shows both durations (manual one marked)", /Expected total initial: 10 working day\(s\) \(manually set\)/.test(detailText) && /Actual total: 6 working day\(s\)/.test(detailText));
 
     // ══════════════════════ 4. Edit page — persistence, modes, reset, clearing ══════════════════════
     console.log("\n=== 4. Edit page — persistence after reload, manual vs automatic, Reset, clearing dates ===\n");
@@ -261,7 +263,7 @@ async function main() {
 
     await openEdit();
     check("Reload: Expected override persisted (10) with its Reset action", (await page.inputValue("#expectedTotalInitialDays")) === "10" && (await expectedField.getByRole("button", { name: "Reset to calculated value" }).count()) === 1);
-    check("Reload: Actual is automatic (5), no Reset action", (await page.inputValue("#actualTotalDays")) === "5" && (await actualField.getByRole("button", { name: "Reset to calculated value" }).count()) === 0);
+    check("Reload: Actual is automatic (6), no Reset action", (await page.inputValue("#actualTotalDays")) === "6" && (await actualField.getByRole("button", { name: "Reset to calculated value" }).count()) === 0);
     await page.locator("#actualTotalDays").scrollIntoViewIfNeeded();
     await page.screenshot({ path: `${SHOT_DIR}/04-edit-durations-desktop.png`, fullPage: true });
 
@@ -281,21 +283,21 @@ async function main() {
 
     await openEdit();
     await expectedField.getByRole("button", { name: "Reset to calculated value" }).click();
-    check("Reset Expected -> shows calculated working days (2026-10-01 -> 2026-10-09 = 6)", (await page.inputValue("#expectedTotalInitialDays")) === "6");
+    check("Reset Expected -> shows calculated working days (2026-10-01 -> 2026-10-09 = 7)", (await page.inputValue("#expectedTotalInitialDays")) === "7");
     await actualField.getByRole("button", { name: "Reset to calculated value" }).click();
-    check("Reset Actual -> shows calculated working days (2026-10-02 -> 2026-10-20 = 12)", (await page.inputValue("#actualTotalDays")) === "12");
+    check("Reset Actual -> shows calculated working days (2026-10-02 -> 2026-10-20 = 13)", (await page.inputValue("#actualTotalDays")) === "13");
     check("Reset never changed the dates", asIso(await page.inputValue("#expectedFinishDate")) === "2026-10-09" && asIso(await page.inputValue("#endDate")) === "2026-10-20");
     check("Save after reset -> 200", (await save()) === 200);
     p = await prisma.project.findUniqueOrThrow({ where: { id: projectId } });
-    check("DB: both back to automatic (6 / 12)", p.expectedTotalInitialDays === 6 && !p.expectedTotalInitialDaysOverridden && p.actualTotalDays === 12 && !p.actualTotalDaysOverridden);
+    check("DB: both back to automatic (7 / 13)", p.expectedTotalInitialDays === 7 && !p.expectedTotalInitialDaysOverridden && p.actualTotalDays === 13 && !p.actualTotalDaysOverridden);
 
     await openEdit();
     await page.fill("#endDate", "2026-10-12");
     await page.fill("#expectedFinishDate", "2026-10-03");
-    check("Automatic mode: date changes recalculate live (Fri 10-02 -> Mon 10-12 = 6 / Thu 10-01 -> Sat 10-03 = 2)", (await page.inputValue("#actualTotalDays")) === "6" && (await page.inputValue("#expectedTotalInitialDays")) === "2");
+    check("Automatic mode: date changes recalculate live (Fri 10-02 -> Mon 10-12 = 7 / Thu 10-01 -> Sat 10-03 = 2)", (await page.inputValue("#actualTotalDays")) === "7" && (await page.inputValue("#expectedTotalInitialDays")) === "2");
     check("Save -> 200", (await save()) === 200);
     p = await prisma.project.findUniqueOrThrow({ where: { id: projectId } });
-    check("DB: recalculated values persisted (Actual 6, Expected 2)", p.actualTotalDays === 6 && p.expectedTotalInitialDays === 2);
+    check("DB: recalculated values persisted (Actual 7, Expected 2)", p.actualTotalDays === 7 && p.expectedTotalInitialDays === 2);
 
     console.log("\n-- Clearing dates --\n");
     await openEdit();
@@ -307,8 +309,8 @@ async function main() {
     await openEdit();
     check("Reload: End Date input is empty", asIso(await page.inputValue("#endDate")) === "");
     await page.fill("#endDate", "2026-10-07");
-    check("Re-entering End Date recalculates (Fri 10-02 -> Wed 10-07 = 3)", (await page.inputValue("#actualTotalDays")) === "3");
-    // A value DIFFERENT from the calculated 3, so the input actually changes.
+    check("Re-entering End Date recalculates (Fri 10-02 -> Wed 10-07 = 4)", (await page.inputValue("#actualTotalDays")) === "4");
+    // A value DIFFERENT from the calculated 4, so the input actually changes.
     await page.fill("#actualTotalDays", "9");
     await page.fill("#startDate", "");
     check("Manual Actual (9) kept after clearing Start Date in the form", (await page.inputValue("#actualTotalDays")) === "9");
@@ -342,10 +344,12 @@ async function main() {
     await page.waitForSelector("#expected-start", { timeout: 30000 });
     await page.fill("#expected-start", "2026-10-02");
     await page.fill("#expected-finish", "2026-10-13");
-    check("Activity create preview: Fri 10-02 -> Tue 10-13 = 7 working days", (await page.inputValue("#expected-days")) === "7");
+    // The preview is recalculated after the date inputs commit; wait for it.
+    await page.waitForFunction(() => (document.querySelector("#expected-days") as HTMLInputElement | null)?.value === "8", null, { timeout: 10000 }).catch(() => {});
+    check("Activity create preview: Fri 10-02 -> Tue 10-13 = 8 working days", (await page.inputValue("#expected-days")) === "8", await page.inputValue("#expected-days"));
     await page.locator("#task-sub-type").click();
     await page.getByRole("option", { name: taskSubType.name }).click();
-    check("Activity create preview: Estimated Cost = 150 × 7 = 1050.00 EUR", (await page.inputValue("#estimated-cost")) === "1050.00 EUR", await page.inputValue("#estimated-cost"));
+    check("Activity create preview: Estimated Cost = 150 × 8 = 1200.00 EUR", (await page.inputValue("#estimated-cost")) === "1200.00 EUR", await page.inputValue("#estimated-cost"));
     await page.locator("#expected-days").scrollIntoViewIfNeeded();
     await page.screenshot({ path: `${SHOT_DIR}/04b-activity-create-working-days.png`, fullPage: true });
     const created = await page.evaluate(async (payload) => {
@@ -354,13 +358,13 @@ async function main() {
     }, { title: `BV Dur Activity ${RUN_ID}`, projectId, departmentId: dept.id, implementationWorkspaces: [{ departmentId: dept.id }], expectedStartDate: "2026-10-02", expectedFinishDate: "2026-10-13", taskTypeId: taskType.id, taskSubTypeId: taskSubType.id, ownerId: user.id, assignedUserIds: [user.id] });
     check("Activity created through the real API from the browser session -> 201", created.status === 201, JSON.stringify(created.body).slice(0, 200));
     const actRow = await prisma.projectActivity.findUniqueOrThrow({ where: { id: created.body.id } });
-    check("DB: Activity expectedDays = 7 (server matches the preview); rate snapshot 150 untouched", actRow.expectedDays === 7 && Number(actRow.taskSubTypeCost) === 150);
-    check("API: estimatedCost = '1050' (rate × working days)", created.body.estimatedCost === "1050");
+    check("DB: Activity expectedDays = 8 (server matches the preview); rate snapshot 150 untouched", actRow.expectedDays === 8 && Number(actRow.taskSubTypeCost) === 150);
+    check("API: estimatedCost = '1200' (rate × working days)", created.body.estimatedCost === "1200");
     await page.goto(`${BASE_URL}/activities/${created.body.id}`);
-    await page.waitForSelector("text=7 working day(s)", { timeout: 30000 });
-    check("Activity detail shows '7 working day(s)'", await page.getByText("7 working day(s)").first().isVisible());
+    await page.waitForSelector("text=8 working day(s)", { timeout: 30000 });
+    check("Activity detail shows '8 working day(s)'", await page.getByText("8 working day(s)").first().isVisible());
     const projAfterActivity = await page.evaluate(async (id) => (await fetch(`/api/projects/${id}`)).json(), projectId);
-    check("Project financial rollup includes the Activity's working-day cost (estimatedCost '1050')", projAfterActivity.estimatedCost === "1050");
+    check("Project financial rollup includes the Activity's working-day cost (estimatedCost '1200')", projAfterActivity.estimatedCost === "1200");
 
     // ══════════════════════ 5. Standalone Project — Business Units still available ══════════════════════
     console.log("\n=== 5. Standalone Project creation — Business Units still offered and saved ===\n");
@@ -374,7 +378,7 @@ async function main() {
     await page.fill("#title", `BV Dur Standalone ${RUN_ID}`);
     await page.fill('input[name="startDate"]', "2026-03-01");
     await page.fill('input[name="endDate"]', "2026-03-11");
-    check("Standalone: Actual Total Days calculates automatically (Sun 03-01 -> Wed 03-11 = 7)", (await page.inputValue("#actual-total-days")) === "7");
+    check("Standalone: Actual Total Days calculates automatically (Sun 03-01 -> Wed 03-11 = 8)", (await page.inputValue("#actual-total-days")) === "8");
     // Multi-Workspace: "Implemented by" is required and starts empty — pick one implementing Department.
     await page.locator('[data-testid="project-implemented-by-multiselect"][data-hydrated="true"]').waitFor({ timeout: 30000 });
     await page.locator("#project-implemented-by").click();
@@ -393,7 +397,7 @@ async function main() {
     if (standaloneCreated.id) projectIds.push(standaloneCreated.id);
     check("Standalone create -> 201 with a Business Unit in the payload", standaloneRes.status() === 201 && (standaloneBody.audienceBusinessUnitIds?.length ?? 0) === 1);
     const standaloneRow = await prisma.project.findUniqueOrThrow({ where: { id: standaloneCreated.id }, include: { audienceBusinessUnits: true } });
-    check("DB: Business Unit Audience connected; Actual Total Days 7 (automatic)", standaloneRow.audienceBusinessUnits.length === 1 && standaloneRow.actualTotalDays === 7 && !standaloneRow.actualTotalDaysOverridden);
+    check("DB: Business Unit Audience connected; Actual Total Days 8 (automatic)", standaloneRow.audienceBusinessUnits.length === 1 && standaloneRow.actualTotalDays === 8 && !standaloneRow.actualTotalDaysOverridden);
 
     // ══════════════════════ 6. Facilities Quarter dates ══════════════════════
     console.log("\n=== 6. Facilities Services — Quarter dates drive Actual Total Days ===\n");
@@ -408,7 +412,10 @@ async function main() {
     await page.goto(`${BASE_URL}/projects/${facProject.id}/edit`);
     await page.waitForSelector("#actualTotalDays", { timeout: 30000 });
     await page.waitForFunction(() => (document.querySelector("#title") as HTMLInputElement | null)?.value !== "", null, { timeout: 30000 });
-    check("Facilities exact dates: Actual Total Days 53 working days (2027-01-15 -> 2027-03-31)", (await page.inputValue("#actualTotalDays")) === "53");
+    // 2027 values follow the inclusive rule AND the default Working Days Calendar's Greek
+    // holidays: 15 Jan–31 Mar = 54 weekdays − Clean Monday (15 Mar) − 25 Mar = 52;
+    // Q2 = 65 weekdays − Good Friday (30 Apr) − Easter Monday (3 May) − Holy Spirit Monday (21 Jun) = 62.
+    check("Facilities exact dates: Actual Total Days 52 working days (2027-01-15 -> 2027-03-31)", (await page.inputValue("#actualTotalDays")) === "52");
     const quarterButtons = page.getByRole("button", { name: "Quarter", exact: true });
     await quarterButtons.nth(0).click();
     await quarterButtons.nth(1).click();
@@ -419,7 +426,7 @@ async function main() {
     await page.getByRole("combobox").filter({ hasText: "Quarter" }).nth(0).click();
     await page.getByRole("option", { name: "Q2", exact: true }).click();
     await page.locator('input[placeholder="Year"]').nth(1).fill("2027");
-    check("Quarter Q2 2027 -> Q2 2027 calculates 64 working days (2027-04-01 -> 2027-06-30)", (await page.inputValue("#actualTotalDays")) === "64", await page.inputValue("#actualTotalDays"));
+    check("Quarter Q2 2027 -> Q2 2027 calculates 62 working days (2027-04-01 -> 2027-06-30)", (await page.inputValue("#actualTotalDays")) === "62", await page.inputValue("#actualTotalDays"));
     await page.locator("#actualTotalDays").scrollIntoViewIfNeeded();
     await page.screenshot({ path: `${SHOT_DIR}/06-facilities-quarter.png`, fullPage: true });
     const [facRes] = await Promise.all([
@@ -429,9 +436,9 @@ async function main() {
     check("Facilities Quarter save -> 200", facRes.status() === 200);
     let fac = await prisma.project.findUniqueOrThrow({ where: { id: facProject.id } });
     check(
-      "DB: Quarter metadata + derived boundary dates kept; Actual 64 working days, automatic",
+      "DB: Quarter metadata + derived boundary dates kept; Actual 62 working days, automatic",
       fac.facilitiesStartPrecision === "QUARTER" && fac.facilitiesStartQuarter === "Q2" && fac.facilitiesStartYear === 2027 && fac.facilitiesEndQuarter === "Q2" &&
-        iso(fac.startDate) === "2027-04-01" && iso(fac.endDate) === "2027-06-30" && fac.actualTotalDays === 64 && !fac.actualTotalDaysOverridden
+        iso(fac.startDate) === "2027-04-01" && iso(fac.endDate) === "2027-06-30" && fac.actualTotalDays === 62 && !fac.actualTotalDaysOverridden
     );
     await page.goto(`${BASE_URL}/projects/${facProject.id}/edit`);
     await page.waitForSelector("#actualTotalDays", { timeout: 30000 });

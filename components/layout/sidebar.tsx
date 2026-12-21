@@ -365,12 +365,22 @@ export function Sidebar({ userRole, navFlags, kbFlags }: SidebarProps) {
         const isExpanded = expandedItems.includes(item.label);
         const active = isActive(item.href);
 
-        // Collapsed mode: all items are direct icon links
+        // Collapsed mode: all items are direct icon links. A section with
+        // children links to its own href only when that is one of its visible
+        // child pages; otherwise to its first visible child ("Administration"
+        // has no /admin index page, so linking there showed a 404). A section
+        // whose children are all hidden is not shown (same as expanded mode).
         if (isCollapsed) {
+          let collapsedHref = item.href;
+          if (hasChildren) {
+            const visibleChildren = item.children!.filter((c) => canAccess(c));
+            if (visibleChildren.length === 0) return null;
+            if (!visibleChildren.some((c) => c.href === item.href)) collapsedHref = visibleChildren[0].href;
+          }
           return (
             <Link
               key={item.href}
-              href={item.href}
+              href={collapsedHref}
               title={item.label}
               className={cn(
                 "flex items-center justify-center rounded-lg transition-colors",

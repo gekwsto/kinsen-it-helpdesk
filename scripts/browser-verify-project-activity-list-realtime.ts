@@ -52,6 +52,22 @@ function attachCapture(page: Page, consoleErrors: string[], failedRequests: stri
   });
 }
 
+/**
+ * Navigates and waits until the page's list realtime stream is connected.
+ * The stream route subscribes to its change hub BEFORE returning its
+ * response, so once the response arrives no later change can be missed.
+ * A mutation fired between "load" (~0.1 s) and the client's EventSource
+ * connecting (~0.5 s, after hydration) would otherwise never be announced
+ * to this tab — the test then waits for a pulse that was sent before
+ * anyone was listening.
+ */
+async function gotoWithLiveStream(page: Page, url: string, streamPath: string) {
+  const streamUp = page.waitForResponse((r) => new URL(r.url()).pathname === streamPath && r.status() === 200, { timeout: 20000 });
+  await page.goto(url);
+  await page.waitForLoadState("load");
+  await streamUp;
+}
+
 async function login(page: Page) {
   await page.goto(`${BASE_URL}/login`);
   await page.fill("#credentials-email", ADMIN_EMAIL);
@@ -103,11 +119,10 @@ async function main() {
     await login(pageProjList);
     await pageProjList.request.post(`${BASE_URL}/api/workspace/active`, { data: { departmentId: dept.id } });
     const projectsUrl = `${BASE_URL}/projects?departmentId=${dept.id}&view=list`;
-    await pageProjList.goto(projectsUrl);
-    await pageProjList.waitForLoadState("load");
+    await gotoWithLiveStream(pageProjList, projectsUrl, "/api/projects/stream");
     const projectRow = pageProjList.locator("tr", { hasText: project.title });
     await projectRow.waitFor({ state: "visible", timeout: 10000 });
-    check("Project list tab shows the project with its initial status (Planning)", (await projectRow.innerText()).includes("PLANNING"));
+    check("Project list tab shows the project with its initial status (Planning)", /\bplanning\b/i.test(await projectRow.innerText()));
     check("Overlay is hidden at rest on the Project list tab", !(await overlayIsVisible(pageProjList)));
 
     const contextProjEdit = await browser.newContext({ viewport: { width: 1440, height: 900 } });
@@ -123,7 +138,8 @@ async function main() {
 
     let projectListUpdated = false;
     for (let i = 0; i < 20; i++) {
-      if ((await projectRow.innerText()).includes("IN PROGRESS")) {
+      // Status labels are displayed in title case ("In Progress").
+      if (/\bin progress\b/i.test(await projectRow.innerText())) {
         projectListUpdated = true;
         break;
       }
@@ -136,8 +152,7 @@ async function main() {
     // ══════════════════════ 2. Filtered Project list: status change makes the row disappear ══════════════════════
     console.log("\n=== 2. Filtered /projects?status=... list: a status change makes the row disappear once it no longer matches ===\n");
 
-    await pageProjList.goto(`${BASE_URL}/projects?departmentId=${dept.id}&view=list&status=IN_PROGRESS`);
-    await pageProjList.waitForLoadState("load");
+    await gotoWithLiveStream(pageProjList, `${BASE_URL}/projects?departmentId=${dept.id}&view=list&status=IN_PROGRESS`, "/api/projects/stream");
     const filteredProjectRow = pageProjList.locator("tr", { hasText: project.title });
     await filteredProjectRow.waitFor({ state: "visible", timeout: 10000 });
     check("Status-filtered Project list (IN_PROGRESS) shows the project while it matches", true);
@@ -174,8 +189,7 @@ async function main() {
     await login(pageActList);
     await pageActList.request.post(`${BASE_URL}/api/workspace/active`, { data: { departmentId: dept.id } });
     const activitiesUrl = `${BASE_URL}/activities?departmentId=${dept.id}&view=list`;
-    await pageActList.goto(activitiesUrl);
-    await pageActList.waitForLoadState("load");
+    await gotoWithLiveStream(pageActList, activitiesUrl, "/api/activities/stream");
     const activityRow = pageActList.locator("tr", { hasText: activity.title });
     await activityRow.waitFor({ state: "visible", timeout: 10000 });
     check("Activity list tab shows the activity with its initial priority (MEDIUM)", (await activityRow.innerText()).includes("MEDIUM"));
@@ -213,8 +227,7 @@ async function main() {
     await attachOwnDepartmentWorkspaces({ activityIds: [lowActivity.id] });
     activityIds.push(lowActivity.id);
 
-    await pageActList.goto(`${BASE_URL}/activities?departmentId=${dept.id}&view=list&sortBy=priority&sortOrder=asc`);
-    await pageActList.waitForLoadState("load");
+    await gotoWithLiveStream(pageActList, `${BASE_URL}/activities?departmentId=${dept.id}&view=list&sortBy=priority&sortOrder=asc`, "/api/activities/stream");
     const rowsBefore = await pageActList.locator("tbody tr").allInnerTexts();
     const lowIndexBefore = rowsBefore.findIndex((t) => t.includes(lowActivity.title));
     check("Sorted-ascending list initially places the LOW-priority activity before the URGENT one", lowIndexBefore !== -1 && lowIndexBefore < rowsBefore.findIndex((t) => t.includes(activity.title)));
