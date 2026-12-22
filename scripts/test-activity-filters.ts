@@ -229,6 +229,44 @@ async function main() {
     result = await callPage({ page: "5", priority: "URGENT" });
     check("Canonical redirect preserves other active filters", "redirectTo" in result && result.redirectTo.includes("priority=URGENT") && result.redirectTo.includes("page=1"));
 
+    console.log("\nExpected date filters / sort (stored expected dates only)...\n");
+    {
+      const D = (iso: string) => new Date(`${iso}T00:00:00.000Z`);
+      // a1 both, a2 start only, a3 finish only, a4 (standalone) both earlier,
+      // a5 none — but WITH actual dates inside every expected window, which
+      // must never be used as a fallback.
+      await prisma.projectActivity.update({ where: { id: a1.id }, data: { expectedStartDate: D("2031-03-01"), expectedFinishDate: D("2031-03-31") } });
+      await prisma.projectActivity.update({ where: { id: a2.id }, data: { expectedStartDate: D("2031-03-10"), expectedFinishDate: null } });
+      await prisma.projectActivity.update({ where: { id: a3.id }, data: { expectedStartDate: null, expectedFinishDate: D("2031-04-15") } });
+      await prisma.projectActivity.update({ where: { id: a4.id }, data: { expectedStartDate: D("2031-02-15"), expectedFinishDate: D("2031-03-01") } });
+      await prisma.projectActivity.update({ where: { id: a5.id }, data: { expectedStartDate: null, expectedFinishDate: null, startDate: D("2031-03-05"), dueDate: D("2031-03-20") } });
+      const ids = async (q: Record<string, string>) => getActivityIds(await callPage(q));
+      const same = (a: string[], b: string[]) => [...a].sort().join(",") === [...b].sort().join(",");
+
+      check("E1 expectedStartDateAfter=2031-03-01 -> a1 (inclusive), a2; nulls and actual dates never match", same(await ids({ expectedStartDateAfter: "2031-03-01" }), [a1.id, a2.id]));
+      check("E2 expectedStartDateBefore=2031-03-01 -> a1 (inclusive), a4 (standalone)", same(await ids({ expectedStartDateBefore: "2031-03-01" }), [a1.id, a4.id]));
+      check("E3 expectedFinishDateAfter=2031-03-31 -> a1 (inclusive), a3", same(await ids({ expectedFinishDateAfter: "2031-03-31" }), [a1.id, a3.id]));
+      check("E4 expectedFinishDateBefore=2031-03-01 -> a4 only (inclusive)", same(await ids({ expectedFinishDateBefore: "2031-03-01" }), [a4.id]));
+      check("E5 start after 03-01 AND finish before 03-31 -> a1 (a2 has no finish)", same(await ids({ expectedStartDateAfter: "2031-03-01", expectedFinishDateBefore: "2031-03-31" }), [a1.id]));
+      check("E6 all four together -> a1", same(await ids({ expectedStartDateAfter: "2031-03-01", expectedStartDateBefore: "2031-03-01", expectedFinishDateAfter: "2031-03-31", expectedFinishDateBefore: "2031-03-31" }), [a1.id]));
+      check("E7 combined with status=IN_PROGRESS -> a2", same(await ids({ expectedStartDateAfter: "2031-03-01", status: "IN_PROGRESS" }), [a2.id]));
+      check("E8 combined with assignedUserId=assigneeA -> a1, a2", same(await ids({ expectedStartDateAfter: "2031-03-01", assignedUserId: assigneeA.id }), [a1.id, a2.id]));
+      check("E9 combined with projectId -> a1 (a4 is standalone)", same(await ids({ expectedStartDateBefore: "2031-03-01", projectId: project.id }), [a1.id]));
+      check("E10 actual startDateAfter=2031-01-01 alone -> a5 (actual filter unchanged)", same(await ids({ startDateAfter: "2031-01-01" }), [a5.id]));
+      check("E11 actual + expected (AND) -> none", same(await ids({ startDateAfter: "2031-01-01", expectedStartDateAfter: "2031-01-01" }), []));
+      check("E12 malformed expected params are ignored (all 5)", same(await ids({ expectedStartDateAfter: "garbage", expectedFinishDateBefore: "2031-3-1", expectedStartDateBefore: "2031-13-45" }), allIds));
+      check("E13 no expected filter -> rows with null expected dates remain (all 5)", same(await ids({}), allIds));
+      const nullsTail = [a3.id, a5.id].sort();
+      check("E14 sortBy=expectedStartDate asc -> a4, a1, a2, then nulls last (id tie-break)", (await ids({ sortBy: "expectedStartDate", sortOrder: "asc" })).join(",") === [a4.id, a1.id, a2.id, ...nullsTail].join(","));
+      check("E15 sortBy=expectedStartDate desc -> a2, a1, a4, then nulls last (id tie-break)", (await ids({ sortBy: "expectedStartDate", sortOrder: "desc" })).join(",") === [a2.id, a1.id, a4.id, ...nullsTail].join(","));
+      const r = await callPage({ page: "9", expectedFinishDateAfter: "2031-03-31" });
+      check("E16 out-of-range page redirect keeps the expected filter in the URL", "redirectTo" in r && r.redirectTo.includes("expectedFinishDateAfter=2031-03-31") && r.redirectTo.includes("page=1"));
+      const res = await callPage({ expectedStartDateAfter: "2031-03-01" });
+      const [listEl] = "element" in res ? findElementsByType(res.element, ActivityList) : [];
+      const row = (listEl?.props.activities as any[] | undefined)?.find((a) => a.id === a1.id);
+      check("E17 serialized list rows carry the stored expected dates for the column", row?.expectedStartDate?.startsWith("2031-03-01") && row?.expectedFinishDate?.startsWith("2031-03-31"));
+    }
+
     console.log("\n9/10. RBAC — department scope cannot be widened via query params...\n");
     currentSession = { user: { id: rbacUser.id, role: Role.IT_AGENT, customRoleId: null } };
     currentCookieDepartmentId = deptB.id;
@@ -238,6 +276,10 @@ async function main() {
     check("Explicitly requesting deptA (not a member) via query params is denied, not leaked", "element" in result && findText(result.element, "Access denied"));
     result = await callPage({ departmentId: deptA.id, statusGroup: "completed", overdue: "true" });
     check("Explicit deptA + filters still denied — URL cannot widen access", "element" in result && findText(result.element, "Access denied"));
+    result = await callPage({ departmentId: deptA.id, expectedStartDateAfter: "2000-01-01", expectedFinishDateBefore: "2100-01-01" });
+    check("Expected date filters cannot widen access (explicit deptA still denied)", "element" in result && findText(result.element, "Access denied") && getActivityIds(result).length === 0);
+    result = await callPage({ expectedStartDateAfter: "2000-01-01" });
+    check("Expected date filter on deptB default browsing returns none of deptA's activities", getActivityIds(result).every((id) => !allIds.includes(id)));
 
     console.log("\n4. Keyboard accessibility / clickable card structure (structural check)...\n");
     const { readFileSync } = await import("node:fs");
@@ -251,7 +293,15 @@ async function main() {
 
     console.log("\n15. Clear filters returns to the canonical route (structural check)...\n");
     const filtersSource = readFileSync(join(process.cwd(), "components/activities/activity-filters.tsx"), "utf-8");
-    check("Reset navigates to the bare pathname (no query string) — the canonical /activities route", filtersSource.includes("router.push(pathname)"));
+    // Reset clears every committed + still-pending param through the shared
+    // useUrlFilterNavigation hook, which navigates to the bare pathname when
+    // no param remains (verified end-to-end in the browser suite).
+    const hookSource = readFileSync(join(process.cwd(), "hooks/use-url-filter-navigation.ts"), "utf-8");
+    check(
+      "Reset navigates to the bare pathname (no query string) — the canonical /activities route",
+      /for \(const k of \[\.\.\.searchParams\.keys\(\), \.\.\.Object\.keys\(pending\)\]\) cleared\[k\] = null;\s*navigate\(cleared\)/.test(filtersSource) &&
+        hookSource.includes("router.push(qs ? `${pathname}?${qs}` : pathname)")
+    );
   } finally {
     console.log("\nCleaning up test data...\n");
     try {

@@ -103,7 +103,7 @@ async function main() {
     await waitList();
     const headers = (await page.locator("table thead th").allInnerTexts()).map((t) => t.trim());
     check("1. column order … Owners | Members | Requester | Activities | Created | (Actions)",
-      JSON.stringify(headers.slice(0, 12)) === JSON.stringify(["Name", "Department", "Implemented by", "Status", "Priority", "Date range", "Owners", "Members", "Requester", "Activities", "Created", ""]), headers);
+      JSON.stringify(headers.slice(0, 13)) === JSON.stringify(["Name", "Department", "Implemented by", "Status", "Priority", "Date range", "Expected Date Range", "Owners", "Members", "Requester", "Activities", "Created", ""]), headers);
     const reqIdx = headers.indexOf("Requester");
     const cellOf = (title: string) => rowOf(title).locator("td").nth(reqIdx);
     const zedCell = cellOf("Zed project");

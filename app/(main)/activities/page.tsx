@@ -11,6 +11,7 @@ import { ActivityStatus, ActivityPriority } from "@prisma/client";
 import { CheckSquare, Plus } from "lucide-react";
 import { ActivityList, type SerializedActivity } from "@/components/activities/activity-list";
 import { ActivityFilters } from "@/components/activities/activity-filters";
+import { canonicalQuery } from "@/lib/canonical-query";
 import { ActivityPaginationBar } from "@/components/activities/activity-pagination-bar";
 import { ActivityListLiveRefresh } from "@/components/activities/activity-list-live-refresh";
 import { ViewToggle } from "@/components/ui/view-toggle";
@@ -48,6 +49,8 @@ const ACTIVITY_SORT_KEYS: Record<string, SortKeyDef> = {
   priority: (order) => ({ priority: order }),
   startDate: (order) => ({ startDate: { sort: order, nulls: "last" } }),
   dueDate: (order) => ({ dueDate: { sort: order, nulls: "last" } }),
+  // "Expected Date Range" column — sorted by the stored expected start only.
+  expectedStartDate: (order) => ({ expectedStartDate: { sort: order, nulls: "last" } }),
   progress: (order) => ({ progress: order }),
   // Never null, so no `nulls` modifier needed.
   createdAt: (order) => ({ createdAt: order }),
@@ -87,6 +90,11 @@ interface SearchParams {
   startDateBefore?: string;
   dueDateAfter?: string;
   dueDateBefore?: string;
+  /** Stored ProjectActivity.expectedStartDate / expectedFinishDate (date-only, inclusive; a NULL expected date never matches an active bound on that field). */
+  expectedStartDateAfter?: string;
+  expectedStartDateBefore?: string;
+  expectedFinishDateAfter?: string;
+  expectedFinishDateBefore?: string;
 }
 
 const ACTIVITY_STATUS_VALUES = new Set<string>(Object.values(ActivityStatus));
@@ -198,6 +206,19 @@ export default async function ActivitiesPage({
   const dueDateBefore = parseStrictDate(params.dueDateBefore);
   if (dueDateAfter || dueDateBefore) {
     andConditions.push({ dueDate: { ...(dueDateAfter ? { gte: dueDateAfter } : {}), ...(dueDateBefore ? { lte: dueDateBefore } : {}) } });
+  }
+  // Expected dates — the stored values only, never actual dates as a
+  // fallback. A gte/lte bound excludes NULLs, so an Activity with no expected
+  // date only drops out while a bound on that same field is active.
+  const expectedStartAfter = parseStrictDate(params.expectedStartDateAfter);
+  const expectedStartBefore = parseStrictDate(params.expectedStartDateBefore);
+  if (expectedStartAfter || expectedStartBefore) {
+    andConditions.push({ expectedStartDate: { ...(expectedStartAfter ? { gte: expectedStartAfter } : {}), ...(expectedStartBefore ? { lte: expectedStartBefore } : {}) } });
+  }
+  const expectedFinishAfter = parseStrictDate(params.expectedFinishDateAfter);
+  const expectedFinishBefore = parseStrictDate(params.expectedFinishDateBefore);
+  if (expectedFinishAfter || expectedFinishBefore) {
+    andConditions.push({ expectedFinishDate: { ...(expectedFinishAfter ? { gte: expectedFinishAfter } : {}), ...(expectedFinishBefore ? { lte: expectedFinishBefore } : {}) } });
   }
 
   // Origin — canonical rule is activity.project.projectRequestId != null,
@@ -362,7 +383,7 @@ export default async function ActivitiesPage({
         </div>
       </div>
 
-      <ActivityFilters options={{ projects: projectOptions, assignees: assigneeOptions, departments: departmentOptions, businessDepartments: businessDepartmentOptions }} />
+      <ActivityFilters options={{ projects: projectOptions, assignees: assigneeOptions, departments: departmentOptions, businessDepartments: businessDepartmentOptions }} renderedQuery={canonicalQuery(params as Record<string, string | string[] | undefined>)} />
 
       {activities.length === 0 ? (
         <div className="text-center py-20">

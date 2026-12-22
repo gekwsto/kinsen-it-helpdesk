@@ -293,6 +293,41 @@ async function main() {
     titles = await readSheetTitles(Buffer.from(await res.arrayBuffer()), "Projects");
     check(`All 25 fixture rows present in the export (found ${titles.length})`, titles.length === 25);
 
+    console.log("\n5b. Expected date filters + Expected Date Range sort are honored, full set, columns unchanged...\n");
+    {
+      const D = (iso: string) => new Date(`${iso}T00:00:00.000Z`);
+      const [q0, q1, q2, q3] = pagProjects;
+      await prisma.project.update({ where: { id: q0.id }, data: { expectedStartDate: D("2031-03-01"), expectedFinishDate: D("2031-03-31") } });
+      await prisma.project.update({ where: { id: q1.id }, data: { expectedStartDate: D("2031-03-10") } });
+      await prisma.project.update({ where: { id: q2.id }, data: { expectedStartDate: D("2031-02-15"), expectedFinishDate: D("2031-03-01") } });
+      await prisma.project.update({ where: { id: q3.id }, data: { expectedFinishDate: D("2031-04-15"), startDate: D("2031-03-05") } });
+      const base = `?search=${encodeURIComponent(pagTag)}&departmentId=${deptA.id}`;
+      const exportTitles = async (q: string) => readSheetTitles(Buffer.from(await (await callListExport(base + q)).arrayBuffer()), "Projects");
+      const same = (a: string[], b: string[]) => [...a].sort().join(",") === [...b].sort().join(",");
+
+      check("X1 expectedStartDateAfter=2031-03-01 -> exactly q0 (inclusive), q1", same(await exportTitles("&expectedStartDateAfter=2031-03-01"), [q0.title, q1.title]));
+      check("X2 expectedStartDateBefore=2031-03-01 & expectedFinishDateAfter=2031-03-01 -> q0, q2 (inclusive)", same(await exportTitles("&expectedStartDateBefore=2031-03-01&expectedFinishDateAfter=2031-03-01"), [q0.title, q2.title]));
+      check("X3 expectedFinishDateBefore=2031-04-15 -> q0, q2, q3 (null finish excluded; actual dates never substituted)", same(await exportTitles("&expectedFinishDateBefore=2031-04-15"), [q0.title, q2.title, q3.title]));
+      check("X4 malformed expected param ignored -> all 25", (await exportTitles("&expectedStartDateAfter=not-a-date")).length === 25);
+      const asc = await exportTitles("&sortBy=expectedStartDate&sortOrder=asc");
+      check("X5 sortBy=expectedStartDate asc -> q2, q0, q1 first, nulls last, all 25 rows (no pagination)", asc.length === 25 && asc.slice(0, 3).join("|") === [q2.title, q0.title, q1.title].join("|"));
+      const desc = await exportTitles("&sortBy=expectedStartDate&sortOrder=desc");
+      check("X6 sortBy=expectedStartDate desc -> q1, q0, q2 first, nulls last, all 25 rows", desc.length === 25 && desc.slice(0, 3).join("|") === [q1.title, q0.title, q2.title].join("|"));
+      // Parity with the canonical list query (same where + orderBy, no skip/take).
+      const { buildProjectListQuery } = await import("@/lib/services/project-query-service");
+      const listQ = await buildProjectListQuery(adminUser.id, Role.ADMIN, deptA.id, { search: pagTag, expectedStartDateAfter: "2031-02-01", sortBy: "expectedStartDate", sortOrder: "asc" });
+      if (!listQ.denied) {
+        const rows = await prisma.project.findMany({ where: listQ.where, orderBy: listQ.orderBy as any, select: { title: true } });
+        const ex = await exportTitles("&expectedStartDateAfter=2031-02-01&sortBy=expectedStartDate&sortOrder=asc");
+        check("X7 export rows/order == canonical list query rows/order", rows.map((r) => r.title).join("|") === ex.join("|") && ex.length === 3);
+      } else check("X7 canonical list query parity (could not build query — see signature)", false);
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.load(Buffer.from(await (await callListExport(base + "&expectedStartDateAfter=2031-03-01")).arrayBuffer()) as any);
+      const header = (wb.getWorksheet("Projects")!.getRow(1).values as any[]).filter(Boolean).map(String);
+      const iM = header.indexOf("Members"), iR = header.indexOf("Requester"), iA = header.indexOf("Activities");
+      check("X8 export columns unchanged (Expected Start/Finish present; Requester between Members and Activities)", header.includes("Expected Start") && header.includes("Expected Finish") && iR === iM + 1 && iA === iR + 1 && !header.includes("Expected Date Range"));
+    }
+
     console.log("\n6. Detail export — 3 worksheets, correct Financials totals, Activities rows...\n");
     res = await callDetailExport(p1.id);
     check("Detail export responds 200", res.status === 200);

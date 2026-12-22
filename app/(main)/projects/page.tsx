@@ -6,6 +6,7 @@ import { NoWorkspaceState } from "@/components/workspace/workspace-gate";
 import { ViewToggle } from "@/components/ui/view-toggle";
 import { ProjectList } from "@/components/projects/project-list";
 import { ProjectFilters } from "@/components/projects/project-filters";
+import { canonicalQuery } from "@/lib/canonical-query";
 import { listProjectStatusDefinitions } from "@/lib/services/project-status-service";
 import { ProjectPaginationBar } from "@/components/projects/project-pagination-bar";
 import { ProjectListLiveRefresh } from "@/components/projects/project-list-live-refresh";
@@ -270,7 +271,7 @@ export default async function ProjectsPage({
         </div>
       </div>
 
-      <ProjectFilters options={{ departments, owners, members, requesters, statuses: projectStatuses }} />
+      <ProjectFilters options={{ departments, owners, members, requesters, statuses: projectStatuses }} renderedQuery={canonicalQuery(params as Record<string, string | string[] | undefined>)} />
 
       {projects.length === 0 ? (
         <div className="text-center py-20">

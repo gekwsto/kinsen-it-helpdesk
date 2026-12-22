@@ -1,5 +1,6 @@
 "use client";
 
+import { ExpectedDateRange } from "@/components/shared/expected-date-range";
 import { useState } from "react";
 import Link from "next/link";
 import { WorkspaceBadges, type WorkspaceBadgeItem } from "@/components/shared/workspace-badges";
@@ -134,6 +135,7 @@ export function ProjectList({ projects, defaultView = "grid" }: ProjectListProps
               <SortableTableHead sortKey="status">Status</SortableTableHead>
               <SortableTableHead sortKey="priority">Priority</SortableTableHead>
               <SortableTableHead sortKey="startDate">Date range</SortableTableHead>
+              <SortableTableHead sortKey="expectedStartDate">Expected Date Range</SortableTableHead>
               <TableHead>Owners</TableHead>
               <TableHead>Members</TableHead>
               <TableHead>Requester</TableHead>
@@ -176,6 +178,9 @@ export function ProjectList({ projects, defaultView = "grid" }: ProjectListProps
                   ) : (
                     "—"
                   )}
+                </TableCell>
+                <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
+                  <ExpectedDateRange start={project.expectedStartDate} finish={project.expectedFinishDate} icon />
                 </TableCell>
                 <TableCell>
                   {(() => {

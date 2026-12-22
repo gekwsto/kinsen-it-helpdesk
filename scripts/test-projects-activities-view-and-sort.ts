@@ -176,6 +176,11 @@ async function main() {
   check("Projects List: Members/Activities (relation counts) and the row action button are left NON-sortable", !/sortKey="members"/.test(projectListSrc) && !/sortKey="activities"/.test(projectListSrc) && !/sortKey="actions"/.test(projectListSrc));
   check("Activities List: Title/Project/Department/Status/Priority/Start/Due/Progress are sortable", ["title", "project", "department", "status", "priority", "startDate", "dueDate", "progress"].every((k) => new RegExp(`sortKey="${k}"`).test(activityListSrc)));
   check("Activities List: Assigned (multi-value avatars) and the row action button are left NON-sortable", !/sortKey="assigned"/.test(activityListSrc) && !/sortKey="actions"/.test(activityListSrc));
+  check("Projects List: 'Expected Date Range' is sortable by expectedStartDate and sits immediately right of Date range", /sortKey="startDate">Date range<\/SortableTableHead>\s*<SortableTableHead sortKey="expectedStartDate">Expected Date Range<\/SortableTableHead>/.test(projectListSrc));
+  check("Activities List: 'Expected Date Range' is sortable by expectedStartDate, after Due and before Progress", /sortKey="dueDate">Due<\/SortableTableHead>\s*\{expectedDateSortable \? \(\s*<SortableTableHead sortKey="expectedStartDate">Expected Date Range<\/SortableTableHead>\s*\) : \(\s*<TableHead>Expected Date Range<\/TableHead>\s*\)\}\s*<SortableTableHead sortKey="progress">/.test(activityListSrc) && /expectedDateSortable = true/.test(activityListSrc));
+  const myActivitiesSrc = await fs.readFile("app/(main)/my-activities/page.tsx", "utf8");
+  check("My Activities (query ignores sortBy) renders Expected Date Range as a plain header; /activities keeps the sortable default", /<ActivityList [^>]*expectedDateSortable=\{false\}/.test(myActivitiesSrc) && !/expectedDateSortable/.test(activitiesPageSrc));
+  check("Both whitelists sort expectedStartDate with nulls last", /expectedStartDate: \(order\) => \(\{ expectedStartDate: \{ sort: order, nulls: "last" \} \}\)/.test(projectQuerySrc) && /expectedStartDate: \(order\) => \(\{ expectedStartDate: \{ sort: order, nulls: "last" \} \}\)/.test(activitiesPageSrc));
 
   console.log("\n=== 21. No new filter control was added (sorting lives only in the List headers) ===\n");
   const projectFiltersSrc = await fs.readFile("components/projects/project-filters.tsx", "utf8").catch(() => "");
@@ -269,6 +274,26 @@ async function main() {
     check("...page 1 has exactly 20 rows, page 2 has the remaining 2", page1.titles.length === 20 && page2.titles.length === 2);
     check("...and no id is duplicated or skipped across the two pages", new Set([...page1.ids, ...page2.ids]).size === page1.ids.length + page2.ids.length);
 
+    console.log("\n-- Expected Date Range sort: authoritative before pagination, nulls last, id tie-break --\n");
+    {
+      // Only the 5 named fixtures get an expected start; the fillers stay NULL.
+      const named = await prisma.project.findMany({ where: { id: { in: projectIds }, title: { in: titles.map((t) => `${t} ${RUN_ID}`) } }, select: { id: true, title: true } });
+      const expectedOrder = ["Delta", "Bravo", "Echo", "Alpha", "Charlie"]; // ascending expected start
+      for (const n of named) {
+        const idx = expectedOrder.indexOf(n.title.split(" ")[0]);
+        await prisma.project.update({ where: { id: n.id }, data: { expectedStartDate: new Date(Date.UTC(2031, 0, 10 + idx)) } });
+      }
+      const fullExp = await callProjects({ departmentId: deptA.id, pageSize: "50", sortBy: "expectedStartDate", sortOrder: "asc" });
+      check("ES1 asc: the 5 dated projects come first in expected-start order", fullExp.titles.slice(0, 5).map((t) => t.split(" ")[0]).join(",") === expectedOrder.join(","));
+      const nullIds = fullExp.ids.slice(5);
+      check("ES2 asc: NULL expected starts last, tie-broken by id ascending", nullIds.length === fillerCount && JSON.stringify(nullIds) === JSON.stringify([...nullIds].sort()));
+      const e1 = await callProjects({ departmentId: deptA.id, pageSize: "20", page: "1", sortBy: "expectedStartDate", sortOrder: "asc" });
+      const e2 = await callProjects({ departmentId: deptA.id, pageSize: "20", page: "2", sortBy: "expectedStartDate", sortOrder: "asc" });
+      check("ES3 sort is applied before pagination (page 1 + page 2 == full sorted list)", JSON.stringify([...e1.ids, ...e2.ids]) === JSON.stringify(fullExp.ids));
+      const descExp = await callProjects({ departmentId: deptA.id, pageSize: "50", sortBy: "expectedStartDate", sortOrder: "desc" });
+      check("ES4 desc: dated projects reversed first, NULLs still last", descExp.titles.slice(0, 5).map((t) => t.split(" ")[0]).join(",") === [...expectedOrder].reverse().join(",") && JSON.stringify(descExp.ids.slice(5)) === JSON.stringify(nullIds));
+    }
+
     console.log("\n-- 17. Sort survives combining with a real filter, department scope, AND pagination simultaneously --\n");
     const combinedPage1 = await callProjects({ departmentId: deptA.id, pageSize: "20", page: "1", sortBy: "title", sortOrder: "asc", search: RUN_ID.toString() });
     const combinedPage2 = await callProjects({ departmentId: deptA.id, pageSize: "20", page: "2", sortBy: "title", sortOrder: "asc", search: RUN_ID.toString() });
@@ -315,6 +340,18 @@ async function main() {
     const byPriorityAsc = await callActivities({ departmentId: deptA.id, pageSize: "20", sortBy: "priority", sortOrder: "asc" });
     const priorityOrderNames = byPriorityAsc.titles.map((t) => t.split(" ")[0]);
     check("Priority sorts by the existing enum business order (LOW < MEDIUM < ... < URGENT), not alphabetically", priorityOrderNames.indexOf("Zed") < priorityOrderNames.indexOf("Xray") && priorityOrderNames.indexOf("Xray") < priorityOrderNames.indexOf("Yankee"));
+    {
+      const acts = await prisma.projectActivity.findMany({ where: { id: { in: activityIds } }, select: { id: true, title: true } });
+      for (const a of acts) {
+        const name = a.title.split(" ")[0];
+        const d = name === "Zed" ? new Date("2031-01-01") : name === "Xray" ? new Date("2031-02-01") : null; // Yankee stays NULL
+        await prisma.projectActivity.update({ where: { id: a.id }, data: { expectedStartDate: d } });
+      }
+      const asc = (await callActivities({ departmentId: deptA.id, pageSize: "20", sortBy: "expectedStartDate", sortOrder: "asc" })).titles.map((t) => t.split(" ")[0]);
+      const desc = (await callActivities({ departmentId: deptA.id, pageSize: "20", sortBy: "expectedStartDate", sortOrder: "desc" })).titles.map((t) => t.split(" ")[0]);
+      check("Activities ES: asc Zed < Xray, NULL (Yankee) last", asc.indexOf("Zed") < asc.indexOf("Xray") && asc.indexOf("Yankee") === asc.length - 1);
+      check("Activities ES: desc Xray < Zed, NULL (Yankee) still last", desc.indexOf("Xray") < desc.indexOf("Zed") && desc.indexOf("Yankee") === desc.length - 1);
+    }
 
     // ── View-toggle survives switching away and back (source-level: the URL param is the only state, so this is structural by construction) ──
     check("Switching away from List and back preserves the sort BY CONSTRUCTION: sortBy/sortOrder are plain URL params untouched by the view toggle's own setView() (proven by reading its source directly)", !/sortBy|sortOrder/.test(viewToggleSrc));

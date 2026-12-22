@@ -329,6 +329,57 @@ async function main() {
       check("Canonical redirect preserves other active filters", result.redirectTo.includes(`ownerId=${ownerB.id}`) && result.redirectTo.includes("page=1"));
     } else check("Canonical redirect preserves filters", false);
 
+    console.log("\nExpected date filters / sort (stored expected dates only)...\n");
+    {
+      const D = (iso: string) => new Date(`${iso}T00:00:00.000Z`);
+      // p1 both, p2 start only, p3 finish only, p4 none (but HAS actual dates
+      // inside every expected window — must never be used as a fallback),
+      // p5 both (earlier).
+      await prisma.project.update({ where: { id: p1.id }, data: { expectedStartDate: D("2031-03-01"), expectedFinishDate: D("2031-03-31") } });
+      await prisma.project.update({ where: { id: p2.id }, data: { expectedStartDate: D("2031-03-10"), expectedFinishDate: null } });
+      await prisma.project.update({ where: { id: p3.id }, data: { expectedStartDate: null, expectedFinishDate: D("2031-04-15") } });
+      await prisma.project.update({ where: { id: p4.id }, data: { expectedStartDate: null, expectedFinishDate: null, startDate: D("2031-03-05"), endDate: D("2031-03-20") } });
+      await prisma.project.update({ where: { id: p5.id }, data: { expectedStartDate: D("2031-02-15"), expectedFinishDate: D("2031-03-01") } });
+      const ids = async (q: Record<string, string>) => {
+        const r = await callPage(q);
+        return "element" in r ? getProjectIds(r.element) : ["<redirect>"];
+      };
+      const same = (a: string[], b: string[]) => [...a].sort().join(",") === [...b].sort().join(",");
+
+      check("E1 expectedStartDateAfter=2031-03-01 -> p1 (inclusive boundary), p2; nulls and actual dates never match", same(await ids({ expectedStartDateAfter: "2031-03-01" }), [p1.id, p2.id]));
+      check("E2 expectedStartDateBefore=2031-03-01 -> p1 (inclusive), p5", same(await ids({ expectedStartDateBefore: "2031-03-01" }), [p1.id, p5.id]));
+      check("E3 expectedFinishDateAfter=2031-03-31 -> p1 (inclusive), p3", same(await ids({ expectedFinishDateAfter: "2031-03-31" }), [p1.id, p3.id]));
+      check("E4 expectedFinishDateBefore=2031-03-01 -> p5 only (inclusive)", same(await ids({ expectedFinishDateBefore: "2031-03-01" }), [p5.id]));
+      check("E5 start window 2031-03-01..2031-03-10 -> p1, p2", same(await ids({ expectedStartDateAfter: "2031-03-01", expectedStartDateBefore: "2031-03-10" }), [p1.id, p2.id]));
+      check("E6 start after 03-01 AND finish before 03-31 -> p1 (p2 has no finish -> excluded)", same(await ids({ expectedStartDateAfter: "2031-03-01", expectedFinishDateBefore: "2031-03-31" }), [p1.id]));
+      check("E7 all four together -> p1", same(await ids({ expectedStartDateAfter: "2031-03-01", expectedStartDateBefore: "2031-03-01", expectedFinishDateAfter: "2031-03-31", expectedFinishDateBefore: "2031-03-31" }), [p1.id]));
+      check("E8 combined with status=IN_PROGRESS -> p2", same(await ids({ expectedStartDateAfter: "2031-03-01", status: "IN_PROGRESS" }), [p2.id]));
+      check("E9 combined with status=PLANNING -> p1 only", same(await ids({ expectedStartDateAfter: "2031-03-01", status: "PLANNING" }), [p1.id]));
+      check("E10 combined with actual startDateAfter (AND) -> p4 excluded, none of the expected-start rows have actual 2031 start", same(await ids({ expectedStartDateAfter: "2031-01-01", startDateAfter: "2031-01-01" }), []));
+      check("E11 actual startDateAfter=2031-01-01 alone -> p4 (actual filter unchanged)", same(await ids({ startDateAfter: "2031-01-01" }), [p4.id]));
+      check("E12 combined with ownerId=ownerA -> p1, p5 (p2 owner A too but start 03-10 > 03-01)", same(await ids({ expectedStartDateBefore: "2031-03-01", ownerId: ownerA.id }), [p1.id, p5.id]));
+      check("E13 malformed expectedStartDateAfter is ignored (all 5)", same(await ids({ expectedStartDateAfter: "not-a-date" }), allIds));
+      check("E14 malformed expectedFinishDateBefore=2031-3-1 (not YYYY-MM-DD) is ignored (all 5)", same(await ids({ expectedFinishDateBefore: "2031-3-1" }), allIds));
+      check("E15 impossible date 2031-13-45 is ignored (all 5)", same(await ids({ expectedStartDateBefore: "2031-13-45" }), allIds));
+      check("E16 no expected filter -> rows with null expected dates remain (all 5)", same(await ids({}), allIds));
+      const nullsTail = [p3.id, p4.id].sort();
+      const asc = await ids({ sortBy: "expectedStartDate", sortOrder: "asc" });
+      check("E17 sortBy=expectedStartDate asc -> p5, p1, p2, then nulls last (id tie-break)", asc.join(",") === [p5.id, p1.id, p2.id, ...nullsTail].join(","));
+      const desc = await ids({ sortBy: "expectedStartDate", sortOrder: "desc" });
+      check("E18 sortBy=expectedStartDate desc -> p2, p1, p5, then nulls last (id tie-break)", desc.join(",") === [p2.id, p1.id, p5.id, ...nullsTail].join(","));
+      const r = await callPage({ page: "9", expectedStartDateAfter: "2031-03-01" });
+      check("E19 out-of-range page redirect keeps the expected filter in the URL", "redirectTo" in r && r.redirectTo.includes("expectedStartDateAfter=2031-03-01") && r.redirectTo.includes("page=1"));
+
+      // Display rules of the shared cell.
+      const { renderToStaticMarkup } = await import("react-dom/server");
+      const { ExpectedDateRange } = await import("@/components/shared/expected-date-range");
+      const html = (start: Date | null, finish: Date | null) => renderToStaticMarkup(React.createElement(ExpectedDateRange, { start, finish })).replace(/<[^>]+>/g, "");
+      check("E20 both dates -> 'start → finish'", html(D("2031-03-01"), D("2031-03-31")) === "01/03/2031 → 31/03/2031");
+      check("E21 start only -> 'start → —'", html(D("2031-03-10"), null) === "10/03/2031 → —");
+      check("E22 finish only -> '— → finish'", html(null, D("2031-04-15")) === "— → 15/04/2031");
+      check("E23 neither -> single '—'", html(null, null) === "—");
+    }
+
     console.log("\nRBAC — a department member without project.view sees nothing, regardless of filters...\n");
     currentSession = { user: { id: rbacUser.id, role: Role.IT_AGENT, customRoleId: null } };
     currentCookieDepartmentId = deptB.id;
@@ -343,6 +394,9 @@ async function main() {
         findText(result.element, "Access denied")
       );
     } else check("URL manipulation cannot widen RBAC access", false);
+
+    result = await callPage({ departmentId: deptA.id, expectedStartDateAfter: "2000-01-01", expectedFinishDateBefore: "2100-01-01" });
+    check("Expected date filters cannot widen RBAC access (still Access denied)", "element" in result && findText(result.element, "Access denied") && getProjectIds(result.element).length === 0);
 
     console.log("\nEmpty result state...\n");
     currentSession = { user: { id: adminUser.id, role: Role.ADMIN, customRoleId: null } };

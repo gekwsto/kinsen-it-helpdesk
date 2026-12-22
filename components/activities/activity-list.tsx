@@ -1,5 +1,6 @@
 "use client";
 
+import { ExpectedDateRange } from "@/components/shared/expected-date-range";
 import { useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { toast } from "sonner";
@@ -91,9 +92,11 @@ interface ActivityListProps {
   activities: SerializedActivity[];
   /** Matches the ViewToggle's own `defaultView` on the SAME page (see components/ui/view-toggle.tsx's resolveViewMode) — two independent Client Components reading the same `?view=` param, not prop-linked, so both must agree. Own default stays "grid" for any FUTURE caller that doesn't opt in — every current Activity-list page (/activities, /my-activities) explicitly passes "list" at its own call site. */
   defaultView?: ViewMode;
+  /** Whether the "Expected Date Range" header is a sortable control. Pages whose query ignores `?sortBy=` (My Activities) pass false so the header renders as plain text. */
+  expectedDateSortable?: boolean;
 }
 
-export function ActivityList({ activities: initialActivities, defaultView = "grid" }: ActivityListProps) {
+export function ActivityList({ activities: initialActivities, defaultView = "grid", expectedDateSortable = true }: ActivityListProps) {
   const searchParams = useSearchParams();
   const view = resolveViewMode(searchParams.get("view"), defaultView);
   const [activities, setActivities] = useState(initialActivities);
@@ -161,6 +164,11 @@ export function ActivityList({ activities: initialActivities, defaultView = "gri
               <TableHead>Assigned</TableHead>
               <SortableTableHead sortKey="startDate">Start</SortableTableHead>
               <SortableTableHead sortKey="dueDate">Due</SortableTableHead>
+              {expectedDateSortable ? (
+                <SortableTableHead sortKey="expectedStartDate">Expected Date Range</SortableTableHead>
+              ) : (
+                <TableHead>Expected Date Range</TableHead>
+              )}
               <SortableTableHead sortKey="progress">Progress</SortableTableHead>
               <SortableTableHead sortKey="createdAt">Created</SortableTableHead>
               <TableHead className="w-24"></TableHead>
@@ -225,6 +233,9 @@ export function ActivityList({ activities: initialActivities, defaultView = "gri
                     {activity.dueDate ? formatDate(activity.dueDate) : "—"}
                     {activity.overdue && <OverdueBadge />}
                   </div>
+                </TableCell>
+                <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
+                  <ExpectedDateRange start={activity.expectedStartDate} finish={activity.expectedFinishDate} />
                 </TableCell>
                 <TableCell>
                   {activity.progress === null ? (

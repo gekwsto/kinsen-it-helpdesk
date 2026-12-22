@@ -225,6 +225,8 @@ export const PROJECT_SORT_KEYS: Record<string, SortKeyDef> = {
   status: (order) => ({ statusDefinition: { sortOrder: order } }),
   priority: (order) => ({ priority: order }),
   startDate: (order) => ({ startDate: { sort: order, nulls: "last" } }),
+  // "Expected Date Range" column — sorted by the stored expected start only.
+  expectedStartDate: (order) => ({ expectedStartDate: { sort: order, nulls: "last" } }),
   // Never null, so no `nulls` modifier needed — same as title/status/priority.
   createdAt: (order) => ({ createdAt: order }),
 };
@@ -271,6 +273,11 @@ export interface ProjectListFilterParams {
   dueDateBefore?: string;
   createdAfter?: string;
   createdBefore?: string;
+  /** Stored Project.expectedStartDate / expectedFinishDate (date-only, inclusive; a NULL expected date never matches an active bound on that field). */
+  expectedStartDateAfter?: string;
+  expectedStartDateBefore?: string;
+  expectedFinishDateAfter?: string;
+  expectedFinishDateBefore?: string;
   hasActivities?: string;
   activityStatus?: string;
   activityOverdue?: string;
@@ -387,6 +394,19 @@ export async function buildProjectListQuery(
   const createdBefore = parseStrictDate(params.createdBefore);
   if (createdAfter || createdBefore) {
     andConditions.push({ createdAt: { ...(createdAfter ? { gte: createdAfter } : {}), ...(createdBefore ? { lte: createdBefore } : {}) } });
+  }
+  // Expected dates — the stored values only, never actual dates as a
+  // fallback. A gte/lte bound excludes NULLs, so a Project with no expected
+  // date only drops out while a bound on that same field is active.
+  const expectedStartAfter = parseStrictDate(params.expectedStartDateAfter);
+  const expectedStartBefore = parseStrictDate(params.expectedStartDateBefore);
+  if (expectedStartAfter || expectedStartBefore) {
+    andConditions.push({ expectedStartDate: { ...(expectedStartAfter ? { gte: expectedStartAfter } : {}), ...(expectedStartBefore ? { lte: expectedStartBefore } : {}) } });
+  }
+  const expectedFinishAfter = parseStrictDate(params.expectedFinishDateAfter);
+  const expectedFinishBefore = parseStrictDate(params.expectedFinishDateBefore);
+  if (expectedFinishAfter || expectedFinishBefore) {
+    andConditions.push({ expectedFinishDate: { ...(expectedFinishAfter ? { gte: expectedFinishAfter } : {}), ...(expectedFinishBefore ? { lte: expectedFinishBefore } : {}) } });
   }
 
   // A snapshot (spread copy), not a live reference — see the identical

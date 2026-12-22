@@ -1,8 +1,9 @@
 "use client";
 
 import { DateInput } from "@/components/ui/date-input";
-import { useState, useCallback, useEffect, useMemo, useTransition } from "react";
-import { useRouter, usePathname, useSearchParams } from "next/navigation";
+import { useState, useEffect, useMemo } from "react";
+import { useUrlFilterNavigation } from "@/hooks/use-url-filter-navigation";
+import { FiltersUpdating } from "@/components/shared/filters-updating";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -48,7 +49,12 @@ export interface ProjectFilterOptions {
 
 interface ProjectFiltersProps {
   options: ProjectFilterOptions;
+  /** canonicalQuery() of the search params this server render was produced for (see useUrlFilterNavigation). */
+  renderedQuery?: string;
 }
+
+/** Expected-date filter params (stored Project.expectedStartDate / expectedFinishDate, date-only, inclusive). */
+const EXPECTED_DATE_PARAMS = ["expectedStartDateAfter", "expectedStartDateBefore", "expectedFinishDateAfter", "expectedFinishDateBefore"] as const;
 
 /**
  * URL-driven filter bar for the All Projects list — same architecture as
@@ -60,11 +66,12 @@ interface ProjectFiltersProps {
  * invalidates whatever the current page meant) — matches TicketFilters'
  * `push()` exactly.
  */
-export function ProjectFilters({ options }: ProjectFiltersProps) {
-  const router = useRouter();
-  const pathname = usePathname();
-  const searchParams = useSearchParams();
-  const [, startTransition] = useTransition();
+export function ProjectFilters({ options, renderedQuery }: ProjectFiltersProps) {
+  // Shared URL-filter navigation (also used by Gantt / Resource Planning):
+  // rapid successive changes compose on top of still-pending ones instead of
+  // being rebuilt from the last *rendered* URL, and stale/lost server renders
+  // are recovered (docs/known-issues.md KI-2).
+  const { push: navigate, param, isPending, searchParams, pending } = useUrlFilterNavigation({ renderedQuery });
 
   const [showAdvanced, setShowAdvanced] = useState(() =>
     !!(
@@ -83,6 +90,7 @@ export function ProjectFilters({ options }: ProjectFiltersProps) {
       searchParams.get("dueDateBefore") ||
       searchParams.get("createdAfter") ||
       searchParams.get("createdBefore") ||
+      EXPECTED_DATE_PARAMS.some((k) => searchParams.get(k)) ||
       searchParams.get("hasActivities") === "true" ||
       searchParams.get("activityStatus") ||
       searchParams.get("activityOverdue") === "true"
@@ -91,22 +99,10 @@ export function ProjectFilters({ options }: ProjectFiltersProps) {
 
   const [search, setSearch] = useState(searchParams.get("search") ?? "");
 
-  const get = (key: string) => searchParams.get(key) ?? "";
+  const get = (key: string) => param(key) ?? "";
 
-  const push = useCallback(
-    (updates: Record<string, string | null>) => {
-      const params = new URLSearchParams(searchParams.toString());
-      for (const [k, v] of Object.entries(updates)) {
-        if (v) params.set(k, v);
-        else params.delete(k);
-      }
-      params.delete("page");
-      startTransition(() => {
-        router.push(`${pathname}?${params.toString()}`);
-      });
-    },
-    [pathname, router, searchParams]
-  );
+  // Every filter change invalidates the current page.
+  const push = (updates: Record<string, string | null>) => navigate({ ...updates, page: null });
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -151,9 +147,10 @@ export function ProjectFilters({ options }: ProjectFiltersProps) {
 
   const resetAll = () => {
     setSearch("");
-    startTransition(() => {
-      router.push(pathname);
-    });
+    // Clear every committed and still-pending param -> the bare canonical route.
+    const cleared: Record<string, string | null> = {};
+    for (const k of [...searchParams.keys(), ...Object.keys(pending)]) cleared[k] = null;
+    navigate(cleared);
   };
 
   const activeFilterCount = [
@@ -175,6 +172,7 @@ export function ProjectFilters({ options }: ProjectFiltersProps) {
     get("dueDateBefore"),
     get("createdAfter"),
     get("createdBefore"),
+    ...EXPECTED_DATE_PARAMS.map((k) => get(k)),
     get("hasActivities") === "true" ? "1" : "",
     get("activityStatus"),
     get("activityOverdue") === "true" ? "1" : "",
@@ -205,6 +203,7 @@ export function ProjectFilters({ options }: ProjectFiltersProps) {
           )}
         </form>
 
+        <FiltersUpdating show={isPending} testId="project-filters-updating" />
         {hasAnyFilter && (
           <Button variant="ghost" size="sm" className="h-9 text-muted-foreground" onClick={resetAll}>
             <X className="h-3.5 w-3.5 mr-1" />
@@ -411,6 +410,24 @@ export function ProjectFilters({ options }: ProjectFiltersProps) {
             <div className="space-y-1">
               <Label className="text-xs text-muted-foreground">Due before</Label>
               <DateInput className="h-8 text-xs" value={get("dueDateBefore")} onChange={(e) => push({ dueDateBefore: e.target.value || null })} />
+            </div>
+
+            {/* Expected date range (stored expected dates only — never actual dates) */}
+            <div className="space-y-1">
+              <Label className="text-xs text-muted-foreground">Expected starts after</Label>
+              <DateInput className="h-8 text-xs" data-testid="filter-expectedStartDateAfter" value={get("expectedStartDateAfter")} onChange={(e) => push({ expectedStartDateAfter: e.target.value || null })} />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs text-muted-foreground">Expected starts before</Label>
+              <DateInput className="h-8 text-xs" data-testid="filter-expectedStartDateBefore" value={get("expectedStartDateBefore")} onChange={(e) => push({ expectedStartDateBefore: e.target.value || null })} />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs text-muted-foreground">Expected finishes after</Label>
+              <DateInput className="h-8 text-xs" data-testid="filter-expectedFinishDateAfter" value={get("expectedFinishDateAfter")} onChange={(e) => push({ expectedFinishDateAfter: e.target.value || null })} />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs text-muted-foreground">Expected finishes before</Label>
+              <DateInput className="h-8 text-xs" data-testid="filter-expectedFinishDateBefore" value={get("expectedFinishDateBefore")} onChange={(e) => push({ expectedFinishDateBefore: e.target.value || null })} />
             </div>
 
             {/* Created date range */}

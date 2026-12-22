@@ -135,7 +135,7 @@ export default async function MyActivitiesPage({
           <p className="text-muted-foreground">No activities assigned to you.</p>
         </div>
       ) : (
-        <ActivityList activities={serializedActivities} defaultView="list" />
+        <ActivityList activities={serializedActivities} defaultView="list" expectedDateSortable={false} />
       )}
     </div>
   );
