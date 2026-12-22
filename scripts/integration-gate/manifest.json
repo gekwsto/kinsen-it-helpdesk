@@ -646,6 +646,9 @@
     "test-project-organizational-audience": {
       "mode": "isolated"
     },
+    "test-manual-ownership": {
+      "mode": "isolated"
+    },
     "test-project-owner-editing": {
       "mode": "isolated"
     },

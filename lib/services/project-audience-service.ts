@@ -171,6 +171,20 @@ export function buildRecordLevelProjectReadWhere(userId: string): Prisma.Project
 }
 
 /**
+ * READ-ONLY ownership of a MANUAL Project (owner-approved 2026-12-22): every
+ * stored Owner (primary or co-owner — the canonical Project.owners relation,
+ * which always contains ownerId) of a Project that did not originate from a
+ * Project Request may READ that one Project. Deliberately NOT part of
+ * buildRecordLevelProjectReadWhere / buildProjectListWhere (the OPERATIONAL
+ * relationships that also gate Activity creation inside a Project) — it is
+ * applied only by the read layer (pm-visibility-service) and My Projects, so
+ * it never grants edit/delete/status/assignment/Activity creation.
+ */
+export function buildManualProjectOwnerReadWhere(userId: string): Prisma.ProjectWhereInput {
+  return { projectRequestId: null, owners: { some: { id: userId } } };
+}
+
+/**
  * My Projects for a user WITHOUT module-level Project read access (no
  * project.view anywhere, e.g. no Department membership): only the Projects
  * they personally hold through existing record-level rules — Responsible
@@ -179,5 +193,6 @@ export function buildRecordLevelProjectReadWhere(userId: string): Prisma.Project
  * the unchanged owner/co-owner/member definition (owner-approved 2026-12-15).
  */
 export function buildPersonalProjectAccessWhere(userId: string): Prisma.ProjectWhereInput {
-  return { OR: [{ responsiblePeople: { some: { id: userId } } }, { projectRequestId: { not: null }, owners: { some: { id: userId } } }] };
+  // Owners of manual Projects too (read-only ownership, see buildManualProjectOwnerReadWhere).
+  return { OR: [{ responsiblePeople: { some: { id: userId } } }, { projectRequestId: { not: null }, owners: { some: { id: userId } } }, buildManualProjectOwnerReadWhere(userId)] };
 }

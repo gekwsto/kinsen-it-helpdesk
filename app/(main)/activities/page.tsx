@@ -1,5 +1,5 @@
 import { auth } from "@/lib/auth";
-import { hasAnyActivityExtraRead, buildActivityReadListWhere, buildProjectReadListWhere, getEffectivePmVisibility, hasAnyActivityVisibility, restrictedProjectActivityIds, RESTRICTED_PROJECT_TITLE, withGrantedDepartmentOptions } from "@/lib/services/pm-visibility-service";
+import { hasAnyActivityExtraRead, ownsAnyManualActivity, buildActivityReadListWhere, buildProjectReadListWhere, getEffectivePmVisibility, hasAnyActivityVisibility, restrictedProjectActivityIds, RESTRICTED_PROJECT_TITLE, withGrantedDepartmentOptions } from "@/lib/services/pm-visibility-service";
 import { prisma } from "@/lib/prisma";
 import { getAccessibleDepartmentSummaries, getNavVisibilityFlags } from "@/lib/services/department-scope-service";
 import { getModuleWorkspace } from "@/lib/services/workspace-service";
@@ -133,7 +133,9 @@ export default async function ActivitiesPage({
   // only from a custom role (global or department), even though the very
   // next check below already asked the correct question.
   const activityNavFlags = await getNavVisibilityFlags(session.user.id, session.user.role, session.user.customRoleId);
-  const canView = activityNavFlags.canViewActivities;
+  // canViewActivityLists = canViewActivities OR read-only ownership of a
+  // manual Activity; buildActivityReadListWhere below still decides every row.
+  const canView = activityNavFlags.canViewActivityLists;
   if (!canView) redirect("/dashboard");
 
   // Same union sidebar's "New Activity" link uses — never derived from
@@ -146,7 +148,8 @@ export default async function ActivitiesPage({
   // Read-only Project Management visibility grants: never require the
   // header's operational workspace (grant Departments are not workspaces).
   const pmVisibility = await getEffectivePmVisibility(session.user.id, session.user.role);
-  const hasActivityGrants = hasAnyActivityVisibility(pmVisibility) || (await hasAnyActivityExtraRead(session.user.id, session.user.role));
+  const hasActivityGrants =
+    hasAnyActivityVisibility(pmVisibility) || (await hasAnyActivityExtraRead(session.user.id, session.user.role)) || (await ownsAnyManualActivity(session.user.id));
   if (!activeWorkspace.departmentId && !activeWorkspace.isAllSelected && !(hasActivityGrants && activeWorkspace.departments.length === 0)) {
     return activeWorkspace.departments.length === 0 ? (
       <NoWorkspaceState />

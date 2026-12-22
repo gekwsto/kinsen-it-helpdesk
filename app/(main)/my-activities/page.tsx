@@ -13,6 +13,7 @@ import { getActivityTerminalConfigsForDepartments, resolveActivityTerminal } fro
 import { getActivityStatusDisplayConfigsForDepartments, resolveActivityStatusDisplay } from "@/lib/services/activity-status-config";
 import { isActivityOverdue } from "@/lib/overdue";
 import { computeActivityFinancials } from "@/lib/services/project-financials-service";
+import { restrictedProjectActivityIds, RESTRICTED_PROJECT_TITLE, viewableActivityReadWhere } from "@/lib/services/pm-visibility-service";
 
 interface SearchParams { status?: string }
 
@@ -33,13 +34,20 @@ export default async function MyActivitiesPage({
   // from seeing it — a plain global-only hasPermission check here
   // previously did exactly that.
   const navFlags = await getNavVisibilityFlags(session.user.id, session.user.role, session.user.customRoleId);
-  if (!navFlags.canViewActivities) redirect("/dashboard");
+  // canViewActivityLists also admits a user whose only Activity access is
+  // read-only ownership of a manual Activity (owner-approved 2026-12-22).
+  if (!navFlags.canViewActivityLists) redirect("/dashboard");
 
   const canCreate = navFlags.canCreateActivities;
 
   const params = await searchParams;
+  // Assigned to me (unchanged) OR owned by me — an owned Activity only when
+  // it is READABLE (read scope: operational ∪ grants ∪ Creator ∪ manual
+  // Activity ownership), so a request-origin Activity's Owner sees it only
+  // through their existing access.
+  const readScope = await viewableActivityReadWhere(session.user.id, session.user.role);
   const where: any = {
-    assignedUsers: { some: { id: session.user.id } },
+    OR: [{ assignedUsers: { some: { id: session.user.id } } }, { AND: [{ ownerId: session.user.id }, readScope] }],
   };
 
   const validStatuses = Object.values(ActivityStatus) as string[];
@@ -67,6 +75,9 @@ export default async function MyActivitiesPage({
   const terminalConfigs = await getActivityTerminalConfigsForDepartments(activityDepartmentIds);
   const statusDisplayConfigs = await getActivityStatusDisplayConfigsForDepartments(activityDepartmentIds);
   const now = new Date();
+  // A parent Project the viewer cannot read is shown as a neutral placeholder
+  // (same rule as All Activities) — owning an Activity never reveals its Project.
+  const restrictedProjectIds = await restrictedProjectActivityIds(session.user.id, session.user.role, activities);
 
   const serializedActivities: SerializedActivity[] = activities.map((a) => {
     const { estimatedCost, actualCost } = computeActivityFinancials(a);
@@ -83,7 +94,7 @@ export default async function MyActivitiesPage({
       progress: a.progress /* stored historical snapshot — see lib/services/global-lifecycle-config.ts */,
       createdAt: a.createdAt.toISOString(),
       overdue: isActivityOverdue(a.dueDate, resolveActivityTerminal(terminalConfigs, a.departmentId, a.status), now),
-      project: a.project,
+      project: a.project && restrictedProjectIds.has(a.id) ? { id: a.project.id, title: RESTRICTED_PROJECT_TITLE, restricted: true } : a.project,
       department: a.department,
       implementationWorkspaces: a.implementationWorkspaces,
       assignedUsers: a.assignedUsers.map((u) => ({
@@ -114,7 +125,7 @@ export default async function MyActivitiesPage({
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-bold">My Activities</h1>
-          <p className="text-muted-foreground mt-1">Activities assigned to you</p>
+          <p className="text-muted-foreground mt-1">Activities assigned to you or owned by you</p>
         </div>
         <div className="flex items-center gap-2">
           <ViewToggle defaultView="list" />
@@ -132,7 +143,7 @@ export default async function MyActivitiesPage({
       {serializedActivities.length === 0 ? (
         <div className="text-center py-20">
           <CheckSquare className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
-          <p className="text-muted-foreground">No activities assigned to you.</p>
+          <p className="text-muted-foreground">No activities assigned to or owned by you.</p>
         </div>
       ) : (
         <ActivityList activities={serializedActivities} defaultView="list" expectedDateSortable={false} />

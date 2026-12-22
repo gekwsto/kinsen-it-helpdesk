@@ -101,6 +101,7 @@ interface ActivityDetailResponse {
   /** Server-derived on the COMPLETED transition, never editable. */
   actualDays?: number | null;
   ownerId?: string | null;
+  owner?: { id: string; name: string | null; email: string; isActive?: boolean } | null;
   /** The NEW, universally-required Task Type classification (see TaskType in prisma/schema.prisma). */
   taskTypeId?: string | null;
   /** The RENAMED former "Task Type" (see TaskSubType in prisma/schema.prisma) — request-origin-only, same optional-elsewhere semantics as before. */
@@ -130,6 +131,9 @@ export function ActivityEditClient({ id, belongsToDepartments = [] }: Props) {
   const [projects, setProjects] = useState<Project[]>([]);
   // Owner options — eligible in the implementation Workspaces (unchanged rule).
   const [assignableUsers, setAssignableUsers] = useState<AssignableUser[]>([]);
+  // True once the eligible-user list for the current selection has loaded, so
+  // a stored Owner is only labelled "(not eligible)" when that is known.
+  const [assignableLoaded, setAssignableLoaded] = useState(false);
   // Related Users options — every ACTIVE user across the organization (GET
   // /api/users), plus this Activity's current Related Users (kept even if
   // since deactivated; never offered as NEW selections). PATCH re-checks.
@@ -196,6 +200,8 @@ export function ActivityEditClient({ id, belongsToDepartments = [] }: Props) {
   // `projects`/`projectId`, same as ActivityNewForm) itself originates from
   // a Project Request.
   const [ownerId, setOwnerId] = useState("");
+  // The Owner as loaded (for the "unchanged" check and the labelled option).
+  const [storedOwner, setStoredOwner] = useState<{ id: string; name: string | null; email: string; isActive?: boolean } | null>(null);
   // Task Type (NEW, required for every Activity — not just request-origin).
   const [taskTypeId, setTaskTypeId] = useState("");
   const [taskTypes, setTaskTypes] = useState<TaskTypeOption[]>([]);
@@ -269,6 +275,7 @@ export function ActivityEditClient({ id, belongsToDepartments = [] }: Props) {
           setExpectedStartDate(activity.expectedStartDate ? activity.expectedStartDate.substring(0, 10) : "");
           setExpectedFinishDate(activity.expectedFinishDate ? activity.expectedFinishDate.substring(0, 10) : "");
           setOwnerId(activity.ownerId ?? "");
+          setStoredOwner(activity.owner ?? null);
           setTaskTypeId(activity.taskTypeId ?? "");
           setTaskSubTypeId(activity.taskSubTypeId ?? "");
           setHistoricalCost(
@@ -327,7 +334,7 @@ export function ActivityEditClient({ id, belongsToDepartments = [] }: Props) {
             // buildProjectListWhere, never unscoped).
             fetch("/api/users?assignableFor=activity")
               .then((r) => (r.ok ? r.json() : []))
-              .then((u) => setAssignableUsers(Array.isArray(u) ? u : []));
+              .then((u) => { setAssignableUsers(Array.isArray(u) ? u : []); setAssignableLoaded(true); });
             fetch("/api/projects?limit=100")
               .then((r) => (r.ok ? r.json() : null))
               .then((p) => setProjects(Array.isArray(p?.projects) ? p.projects : []));
@@ -467,11 +474,13 @@ export function ActivityEditClient({ id, belongsToDepartments = [] }: Props) {
   const implementedByKey = implementedBy.slice().sort().join(",");
   useEffect(() => {
     if (implementedBy.length === 0) return;
+    setAssignableLoaded(false);
     Promise.all(implementedBy.map((w) => fetch(`/api/users?assignableFor=activity&departmentId=${w}`).then((r) => (r.ok ? r.json() : [])).catch(() => [])))
       .then((lists) => {
         const byId = new Map<string, any>();
         for (const l of lists) if (Array.isArray(l)) for (const u of l) if (!byId.has(u.id)) byId.set(u.id, u);
         setAssignableUsers([...byId.values()]);
+        setAssignableLoaded(true);
       });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [implementedByKey]);
@@ -579,9 +588,12 @@ export function ActivityEditClient({ id, belongsToDepartments = [] }: Props) {
           // so a relink that fills in the metadata in the same request
           // works; otherwise omitted entirely so a normal/manual Project's
           // Activity edit never even mentions these keys.
-          ...(isRequestOrigin || ownerId || taskSubTypeId
+          // Owner — omitted when unchanged on a manual Activity (so a
+          // stored, no-longer-eligible Owner never blocks an unrelated
+          // edit); null clears; a new id is validated server-side.
+          ...(isRequestOrigin || ownerId !== (storedOwner?.id ?? "") ? { ownerId: ownerId || null } : {}),
+          ...(isRequestOrigin || taskSubTypeId
             ? {
-                ownerId: ownerId || null,
                 taskSubTypeId: taskSubTypeId || null,
                 // Only meaningful when the selected Task Sub Type has no
                 // configured cost — the server independently re-derives
@@ -1022,23 +1034,36 @@ export function ActivityEditClient({ id, belongsToDepartments = [] }: Props) {
                     )}
                   </div>
 
-                  <div className="space-y-2">
-                    <Label>Owner</Label>
-                    <Select value={ownerId || "__none__"} onValueChange={(v) => setOwnerId(v === "__none__" ? "" : v)}>
-                      <SelectTrigger>
-                        <SelectValue placeholder="None" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="__none__">None</SelectItem>
-                        {assignableUsers.map((u) => (
-                          <SelectItem key={u.id} value={u.id}>{u.name ?? u.email}</SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
                 </div>
               </div>
             )}
+
+            {/* Owner — every Activity (manual and standalone too). Options:
+                users assignable in a selected Implemented by Department; the
+                STORED Owner stays listed (labelled) even if since
+                deactivated or no longer eligible, and is kept unless changed. */}
+            <div className="space-y-2">
+              <Label htmlFor="activity-owner">Owner</Label>
+              <Select value={ownerId || "__none__"} onValueChange={(v) => setOwnerId(v === "__none__" ? "" : v)}>
+                <SelectTrigger id="activity-owner" data-testid="activity-owner-select">
+                  <SelectValue placeholder="None" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__none__">None</SelectItem>
+                  {storedOwner && !assignableUsers.some((u) => u.id === storedOwner.id) && (
+                    <SelectItem value={storedOwner.id}>
+                      {storedOwner.name ?? storedOwner.email} {storedOwner.isActive === false ? "(inactive)" : assignableLoaded ? "(not eligible)" : ""}
+                    </SelectItem>
+                  )}
+                  {assignableUsers.map((u) => (
+                    <SelectItem key={u.id} value={u.id}>{u.name ?? u.email}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <p className="text-xs text-muted-foreground">
+                {isRequestOrigin ? "Required for Activities of a Project Request." : "Optional."} Users who can be assigned Activities in a selected Implemented by department.
+              </p>
+            </div>
 
             <div className="space-y-2">
               <Label>{isRequestOrigin ? "Related Users" : "Assigned Users"}</Label>

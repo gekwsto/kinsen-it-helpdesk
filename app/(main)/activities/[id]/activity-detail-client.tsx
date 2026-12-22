@@ -594,12 +594,11 @@ export function ActivityDetailClient({ id, canManageDependencies, canViewTickets
               {/* People / Related Users — the exact two user relations
                   canonically loaded for an Activity (see GET
                   /api/activities/[id]'s own `include`): assignedUsers
-                  (every Activity) and owner (request-origin only). No third
-                  relation invented — Owner still only renders when this
-                  Activity's parent Project actually originates from a
-                  Project Request, same gating the old "Project Request
-                  Setup" card used for this exact field. */}
-              {(activity.assignedUsers.length > 0 || activity.project?.projectRequestId) && (
+                  (every Activity) and owner. Owner renders whenever one is
+                  stored (manual and standalone Activities too), and as
+                  "Not set" on a request-origin Activity, where it is
+                  required. */}
+              {(activity.assignedUsers.length > 0 || activity.owner || activity.project?.projectRequestId) && (
                 <div className="space-y-2">
                   <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide flex items-center gap-1">
                     <Users className="h-3 w-3" /> People
@@ -624,8 +623,8 @@ export function ActivityDetailClient({ id, canManageDependencies, canViewTickets
                           </div>
                         </div>
                       )}
-                      {activity.project?.projectRequestId && (
-                        <div>
+                      {(activity.owner || activity.project?.projectRequestId) && (
+                        <div data-testid="activity-owner">
                           <p className="text-xs text-muted-foreground mb-1.5">Owner</p>
                           {activity.owner ? (
                             <div className="flex items-center gap-1.5">

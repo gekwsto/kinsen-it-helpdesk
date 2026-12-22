@@ -274,7 +274,7 @@ async function main() {
     // All Projects / My Projects use canViewProjectLists (= canViewProjects OR
     // personal record-level access, owner-approved 2026-12-15) — still a
     // getNavVisibilityFlags view flag, never canManageProjects.
-    check("15.20 Sidebar consumes navFlags.canViewTickets/ProjectLists/Activities/Goals (not canManageProjects) for the top-level nav items", sidebarSrc.includes("navFlags.canViewTickets") && sidebarSrc.includes('{ label: "All Projects", href: "/projects", visible: navFlags.canViewProjectLists }') && sidebarSrc.includes('{ label: "My Projects", href: "/my-projects", visible: navFlags.canViewProjectLists }') && sidebarSrc.includes("navFlags.canViewActivities") && sidebarSrc.includes("navFlags.canViewGoals"));
+    check("15.20 Sidebar consumes navFlags.canViewTickets/ProjectLists/Activities/Goals (not canManageProjects) for the top-level nav items", sidebarSrc.includes("navFlags.canViewTickets") && sidebarSrc.includes('{ label: "All Projects", href: "/projects", visible: navFlags.canViewProjectLists }') && sidebarSrc.includes('{ label: "My Projects", href: "/my-projects", visible: navFlags.canViewProjectLists }') && sidebarSrc.includes("navFlags.canViewActivityLists") && sidebarSrc.includes("navFlags.canViewGoals"));
     check("15.20 app/(main)/tickets/page.tsx canView is sourced from getNavVisibilityFlags(...).canViewTickets", ticketsPageSrc.includes("navFlags.canViewTickets"));
     check("15.20 app/(main)/projects/page.tsx canView is sourced from getNavVisibilityFlags(...).canViewProjectLists", projectsPageSrc.includes("const canView = projectsNavFlags.canViewProjectLists;"));
     // "canManageProjects(role)" still appears in an explanatory comment on
@@ -282,7 +282,7 @@ async function main() {
     // checked here for an actual invocation only (a real call is followed
     // by `session.user.role`/`role)` as an argument on the SAME line right
     // after `if (!canManageProjects`, which no longer exists in either file).
-    check("15.20 app/(main)/activities/page.tsx canView is sourced from getNavVisibilityFlags(...).canViewActivities (no more canManageProjects(...) gate call)", activitiesPageSrc.includes(".canViewActivities") && !activitiesPageSrc.includes("if (!canManageProjects"));
+    check("15.20 app/(main)/activities/page.tsx canView is sourced from getNavVisibilityFlags(...).canViewActivityLists (= canViewActivities ∪ manual ownership, 2026-12-22; no canManageProjects(...) gate call)", activitiesPageSrc.includes(".canViewActivityLists") && !activitiesPageSrc.includes("if (!canManageProjects"));
     check("15.20 app/(main)/activities/gantt/page.tsx canView is sourced from getNavVisibilityFlags(...).canViewActivities (no more canManageProjects(...) gate call)", activitiesGanttPageSrc.includes(".canViewActivities") && !activitiesGanttPageSrc.includes("if (!canManageProjects"));
     check("15.20 app/(main)/goals/page.tsx canView is sourced from getNavVisibilityFlags(...).canViewGoals", goalsPageSrc.includes(".canViewGoals"));
     check("15.20 GET /api/tickets canView is sourced from getNavVisibilityFlags(...).canViewTickets", apiTicketsSrc.includes(".canViewTickets"));

@@ -2,7 +2,7 @@
 
 import { SearchableCheckList } from "@/components/shared/searchable-check-list";
 import { DateInput } from "@/components/ui/date-input";
-import { use, useState, useEffect, useRef } from "react";
+import { use, useState, useEffect, useRef, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import Link from "next/link";
@@ -98,6 +98,22 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
   // list (e.g. deactivated) are still shown so they can be removed; the
   // server rejects keeping an inactive owner.
   const [loadedOwners, setLoadedOwners] = useState<AssignableUser[]>([]);
+  // Owner picker options: every active user + any stored Owner who is no
+  // longer active (labelled "(inactive)", removable, never offered anew).
+  const ownerCandidates = useMemo(
+    () =>
+      systemWideUsers.length === 0
+        ? loadedOwners
+        : [...systemWideUsers, ...loadedOwners.filter((o) => !systemWideUsers.some((u) => u.id === o.id)).map((o) => ({ ...o, isActive: false }))],
+    [systemWideUsers, loadedOwners]
+  );
+  const toggleOwnerId = (userId: string) =>
+    setSelectedOwnerIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(userId)) next.delete(userId);
+      else next.add(userId);
+      return next;
+    });
   // Responsible People (Phase 2) — own independent relation, never
   // Audience. Same system-wide eligibility, reuses the SAME
   // systemWideUsers list (no separate fetch).
@@ -437,7 +453,7 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
       toast.error("Title is required");
       return;
     }
-    if (projectRequestId && selectedOwnerIds.size === 0) {
+    if (selectedOwnerIds.size === 0) {
       toast.error("Select at least one Owner for this Project.");
       return;
     }
@@ -568,6 +584,10 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
           // silently turn an intentionally-cleared money field into €0.00).
           // See updateProjectRequestOriginFieldsSchema's doc comment for how
           // the PATCH route tells `null` and `undefined` apart.
+          // Owner(s) — every Project (manual ones too, owner-approved
+          // 2026-12-22). Manual: a stored inactive Owner is kept unless
+          // removed; only newly added Owners are validated server-side.
+          ...(projectRequestId ? {} : { ownerIds: Array.from(selectedOwnerIds) }),
           ...(projectRequestId
             ? {
                 expectedStartDate: expectedStartDate || null,
@@ -1012,7 +1032,7 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
                 </div>
 
                 <ProjectOwnersPicker
-                  users={systemWideUsers.length === 0 ? loadedOwners : [...systemWideUsers, ...loadedOwners.filter((o) => !systemWideUsers.some((u) => u.id === o.id)).map((o) => ({ ...o, name: `${o.name ?? o.email} (inactive)` }))]}
+                  users={ownerCandidates}
                   selected={selectedOwnerIds}
                   onToggle={(userId) =>
                     setSelectedOwnerIds((prev) => {
@@ -1139,6 +1159,10 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
                 Mark this project as a yearly goal for tracking purposes.
               </p>
             </div>
+
+            {/* Owner(s) of a manual Project — request-origin Projects
+                keep theirs in "Project Request Setup" above. */}
+            {!projectRequestId && <ProjectOwnersPicker users={ownerCandidates} selected={selectedOwnerIds} onToggle={toggleOwnerId} />}
 
             <div className="space-y-2">
               <Label>Members</Label>

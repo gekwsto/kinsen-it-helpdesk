@@ -26,7 +26,9 @@
  *     Company", same list as Implemented by), creates Projects belonging to
  *     a non-member Department and to another Company's Department, gains no
  *     membership, and is taken to the Project only when its read rule allows
- *     (otherwise /projects + toast). Direct POST without any project.create
+ *     (otherwise /projects + toast; the creator is preselected as Owner and
+ *     Owners may read manual Projects, so 8e first hands ownership to
+ *     another user). Direct POST without any project.create
  *     → 403; inactive destination → 400.
  *  9. Shared search lists (components/shared/searchable-check-list.tsx):
  *     Enter in Members / Audience / Responsible People search never submits;
@@ -55,6 +57,18 @@ let passed = 0;
 let failed = 0;
 function check(label: string, ok: boolean, detail?: unknown) {
   if (ok) { passed++; console.log(`  ✓ ${label}`); } else { failed++; console.error(`  ✗ ${label}${detail !== undefined ? ` — ${typeof detail === "string" ? detail : JSON.stringify(detail)}` : ""}`); }
+}
+
+/** Manual New Project Owner(s) picker: tick `add`, untick `remove`. */
+async function setOwnersTo(page: Page, add: string, remove: string) {
+  const section = page.getByTestId("project-owners");
+  const search = section.locator("input[type=text], input[type=search], input:not([type])").first();
+  for (const [name, on] of [[add, true], [remove, false]] as const) {
+    if (await search.count()) await search.fill(name);
+    const box = section.locator("label", { hasText: name }).locator('input[type="checkbox"]');
+    if (on) await box.check(); else await box.uncheck();
+  }
+  if (await search.count()) await search.fill("");
 }
 
 async function main() {
@@ -297,11 +311,21 @@ async function main() {
     await openForm(lim.page, `${T} Limited in D`);
     await pickBelongsToByClick(lim.page, D.name);
     await pickImplementedBy(lim.page, D.name);
+    // Manual Project Owners may read their Project (owner-approved 2026-12-22)
+    // and the creator is preselected as Owner. To keep covering the
+    // "no read path → /projects + explanation" redirect, the creator hands
+    // ownership to another synthetic user before saving.
+    await setOwnersTo(lim.page, noCreate.name!, limited.name!);
     await Promise.all([lim.page.waitForURL((u) => u.pathname === "/projects", { timeout: 60000 }), lim.page.getByRole("button", { name: "Create Project" }).click()]);
-    const pD = await prisma.project.findFirst({ where: { title: `${T} Limited in D` }, select: { id: true, departmentId: true } });
+    const pD = await prisma.project.findFirst({ where: { title: `${T} Limited in D` }, select: { id: true, departmentId: true, ownerId: true } });
     const toastD = await lim.page.locator("[data-sonner-toast]").allInnerTexts().catch(() => [] as string[]);
-    check("8e. Created belonging to D (another Company) → not readable by its creator → taken to /projects with an explanation", pD?.departmentId === D.id && toastD.join(" ").includes("don't have permission to view it"), { pD, toastD });
+    check("8e. Created belonging to D (another Company), creator not an Owner → not readable by its creator → taken to /projects with an explanation", pD?.departmentId === D.id && pD?.ownerId === noCreate.id && toastD.join(" ").includes("don't have permission to view it"), { pD, toastD });
     await lim.page.screenshot({ path: path.join(SHOTS, "8-created-in-other-company-redirect.png") });
+    await openForm(lim.page, `${T} Limited in D owned`);
+    await pickBelongsToByClick(lim.page, D.name);
+    await pickImplementedBy(lim.page, D.name);
+    const pDo = await submitAndWaitCreated(lim.page, `${T} Limited in D owned`);
+    check("8e2. Same destination but the creator kept as (preselected) Owner → readable through manual ownership → taken to the Project", pDo?.departmentId === D.id && new URL(lim.page.url()).pathname === `/projects/${pDo?.id}`, { pDo, url: lim.page.url() });
     check("8f. No membership was created in C or D for the creator", (await (prisma as any).departmentMembership.count({ where: { userId: limited.id, departmentId: { in: [C.id, D.id] } } })) === 0);
     const inactive = await lim.page.request.post(`${BASE}/api/projects`, { data: { title: `${T} Inactive`, priority: 2, departmentId: OFF.id, implementationWorkspaces: [{ departmentId: A.id }], memberEligibilitySource: "workspaceMembership" } });
     const inactiveBody = await inactive.json().catch(() => ({}));

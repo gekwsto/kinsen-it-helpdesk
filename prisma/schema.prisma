@@ -1912,10 +1912,12 @@ model Project {
   // The single CANONICAL/PRIMARY owner — kept for every pre-existing
   // consumer that only ever needed one (filters, the owner-grouped
   // dashboard chart, list/detail display, seed data): NEVER nullable,
-  // NEVER auto-derived. For a manual Project this is (as always) the
-  // creator. For a request-origin Project this is simply the FIRST user
-  // the creator explicitly selected in Owner(s) at Project Setup — always
-  // a member of `owners` below, never a user who wasn't explicitly chosen.
+  // NEVER auto-derived. For a manual Project this is the first Owner
+  // selected at creation (the creator when POST omits ownerIds — the form
+  // preselects the creator, who may be removed); on edit it is kept while
+  // still selected, otherwise the first remaining Owner. For a
+  // request-origin Project this is the FIRST user explicitly selected in
+  // Owner(s) at Project Setup. Always a member of `owners` below.
   // `owners` (not this field) is the authoritative FULL owner set — see
   // its own doc comment for why both exist and how they relate.
   owner              User                    @relation("ProjectOwner", fields: [ownerId], references: [id])
@@ -2065,15 +2067,12 @@ model Project {
   members               User[]         @relation("ProjectMembers")
   // The AUTHORITATIVE full Owner set — always contains `ownerId` (the
   // canonical/primary one, see its own doc comment above). For EVERY
-  // Project (manual or request-origin) this mirrors reality exactly: a
-  // manual Project always has exactly one entry (the same single creator/
-  // owner it always had — nothing observable changes for manual Projects,
-  // this is purely an internal consistency invariant so "owners always
-  // contains ownerId" holds universally, with no per-origin special-
-  // casing needed anywhere that reads it). A request-origin Project has
-  // whichever one-or-more users the creator explicitly selected at Project
-  // Setup (see createProjectFromApprovedRequest) — NEVER auto-assigned,
-  // NEVER silently derived. Deliberately NOT `members` — an Owner is not
+  // Project (manual or request-origin) this is the one-or-more Owners
+  // selected in Owner(s) — at creation/Project Setup and on edit (manual
+  // Projects too, owner-approved 2026-12-22; a legacy manual Project has
+  // its creator as sole entry until edited). NEVER auto-assigned. Every
+  // stored Owner of a MANUAL Project may READ it (record-level, read-only —
+  // see buildManualProjectOwnerReadWhere in project-audience-service). Deliberately NOT `members` — an Owner is not
   // automatically a Member, and vice versa (see PROJECT_OWNER_AUDIENCE
   // feature's own spec: "Do not use Members as storage for Owners").
   owners                User[]         @relation("ProjectOwners")
@@ -2338,7 +2337,11 @@ model ProjectActivity {
   // owner is a SEPARATE, NEW single-user field, deliberately NOT a reuse of
   // the legacy singular `assignedUser` above (that field is unused/stale —
   // repurposing it would be silently reinterpreting an unrelated field).
-  // Named after Project's own owner/ownerId for consistency.
+  // Named after Project's own owner/ownerId for consistency. Optional
+  // (never auto-assigned) on a manual/standalone Activity, where it can be
+  // set, changed or cleared on create/edit; the stored Owner of a MANUAL
+  // Activity may READ it (read-only — see manualActivityOwnerWhere in
+  // pm-visibility-service). Comment-only change, no migration.
   owner                    User?                             @relation("ActivityOwner", fields: [ownerId], references: [id])
   ownerId                  String?
   // "Related Users" reuses the EXISTING `assignedUsers` many-to-many above

@@ -251,6 +251,12 @@ export const createProjectSchema = z.object({
   actualTotalDaysOverride: projectDurationOverrideSchema("Actual Total Days"),
   successTarget: z.string().optional(),
   memberIds: z.array(z.string()).default([]),
+  // Owner(s) of a MANUAL Project (owner-approved 2026-12-22): one or more
+  // real, active users, system-wide. Omitted on create = the creator alone
+  // (backward compatible); an explicit empty array is rejected. On PATCH
+  // omitted = unchanged. The first id becomes the primary owner (ownerId)
+  // on create; see app/api/projects/[id]/route.ts for the edit rule.
+  ownerIds: z.array(z.string().trim().min(1)).min(1, "Select at least one Owner.").optional(),
   isGoal: z.boolean().default(false),
   // Audience — available on every Project, manual or request-origin.
   // Individual Users (audienceIds) were request-origin-only through Phase
@@ -415,8 +421,8 @@ export const updateProjectRequestOriginFieldsSchema = z.object({
   expectedTotalInitialDaysOverride: projectDurationOverrideSchema("Expected Total Initial Days"),
   // Owner(s) — editable for a Request-origin Project with the SAME rule as
   // Project setup (createProjectFromRequestSchema.ownerIds): one or more
-  // real, active users, system-wide. Omitted = unchanged. Ignored for a
-  // standalone Project (its single owner is still its creator — unchanged).
+  // real, active users, system-wide. Omitted = unchanged. Manual Projects
+  // use the same key through createProjectSchema.ownerIds.
   ownerIds: z.array(z.string().trim().min(1)).min(1, "Select at least one Owner.").optional(),
   expenseTypeId: z.string().trim().min(1).nullable().optional(),
   // Budget/Estimated Cost/Actual Cost are no longer editable fields at all

@@ -7,14 +7,17 @@ interface OwnerCandidate {
   id: string;
   name: string | null;
   email: string;
+  /** false = a stored Owner who has since been deactivated: shown (labelled "(inactive)") and removable, never offered anew. */
+  isActive?: boolean;
 }
 
 /**
- * The Owner(s) selector for Request-origin Projects — shared by Project
- * setup from an approved Request (components/projects/project-form.tsx,
- * "fromRequest" mode) and the Project edit page. Eligibility is the same in
- * both places and is enforced server-side (resolveSystemWideActiveUserIds):
- * any active user in the system, at least one.
+ * The Owner(s) selector for every Project — Project setup from an approved
+ * Request, manual Project creation (standalone + inline) and the Project
+ * edit page. Eligibility is enforced server-side
+ * (resolveSystemWideActiveUserIds): any active user in the system, at least
+ * one. On a manual Project edit, an already stored inactive Owner is kept
+ * unless removed.
  */
 export function ProjectOwnersPicker({
   users,
@@ -38,7 +41,7 @@ export function ProjectOwnersPicker({
         id="project-owners"
         testId="project-owners"
         ariaDescribedBy="project-owners-helper"
-        items={users.map((u) => ({ id: u.id, label: u.name ?? u.email, searchText: u.email }))}
+        items={users.map((u) => ({ id: u.id, label: u.name ?? u.email, searchText: u.email, inactive: u.isActive === false }))}
         selected={selected}
         onToggle={onToggle}
         searchPlaceholder="Search by name or email…"

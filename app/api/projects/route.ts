@@ -8,7 +8,7 @@ import { buildProjectListWhere, getNavVisibilityFlags, hasEffectiveModulePermiss
 import { hasProjectReadAccess } from "@/lib/services/pm-visibility-service";
 import { userHasAssignablePermissionForEntity } from "@/lib/services/assignment-eligibility-service";
 import { resolveActiveDepartmentMemberIds } from "@/lib/services/department-membership-service";
-import { resolveProjectAudienceOrganizationalIds, resolveSystemWideActiveUserIds } from "@/lib/services/project-audience-service";
+import { buildManualProjectOwnerReadWhere, resolveProjectAudienceOrganizationalIds, resolveSystemWideActiveUserIds } from "@/lib/services/project-audience-service";
 import { validateSubDepartmentInDepartment } from "@/lib/services/sub-department-service";
 import { createProjectSchema, createProjectMemberEligibilitySchema, facilitiesProjectFieldsSchema } from "@/lib/validations";
 import { publishProjectListInvalidation } from "@/lib/realtime/project-list-invalidation";
@@ -51,7 +51,14 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: "You don't have access to this department" }, { status: 403 });
     }
 
-    const andConditions: any[] = [scope];
+    // Read-only ownership of manual Projects (owner-approved 2026-12-22):
+    // the unscoped list also returns Projects the caller owns, exactly like
+    // the record-level relationships already in buildProjectListWhere. An
+    // explicit Department filter (Ticket pickers) is never widened, and the
+    // unrestricted `{}` scope already covers every Project. Listing grants
+    // nothing operational — every link/create/edit is re-checked server-side.
+    const readScope = departmentId || Object.keys(scope).length === 0 ? scope : { OR: [scope, buildManualProjectOwnerReadWhere(session.user.id)] };
+    const andConditions: any[] = [readScope];
     if (subDepartmentId) andConditions.push({ subDepartmentId });
     if (search) {
       andConditions.push({
@@ -165,6 +172,7 @@ export async function POST(req: NextRequest) {
       audienceDepartmentIds,
       audienceBusinessUnitIds,
       responsiblePeopleIds,
+      ownerIds: requestedOwnerIds,
       status: requestedStatus,
       statusDefinitionId: requestedStatusDefinitionId,
       ...rest
@@ -205,6 +213,14 @@ export async function POST(req: NextRequest) {
     const resolvedResponsiblePeopleIds = await resolveSystemWideActiveUserIds(responsiblePeopleIds);
     if (resolvedResponsiblePeopleIds === null) {
       return NextResponse.json({ error: "One or more selected Responsible People are not real, active users.", code: "invalid_responsible_people" }, { status: 400 });
+    }
+
+    // Owner(s) — omitted = the creator alone (unchanged legacy behavior);
+    // otherwise every selected user must be a real, active user (any
+    // Company/Department). Order kept: the first one becomes the primary.
+    const resolvedOwnerIds = requestedOwnerIds === undefined ? [session.user.id] : await resolveSystemWideActiveUserIds(requestedOwnerIds);
+    if (resolvedOwnerIds === null || resolvedOwnerIds.length === 0) {
+      return NextResponse.json({ error: "One or more selected Owners are not real, active users.", code: "invalid_project_owner", field: "ownerIds" }, { status: 400 });
     }
 
     // Facilities Services-only metadata — rejected outright for any other
@@ -311,15 +327,10 @@ export async function POST(req: NextRequest) {
         actualTotalDays: actualDuration.value,
         actualTotalDaysOverridden: actualDuration.overridden,
         departmentId: deptResolution.departmentId,
-        ownerId: session.user.id,
-        // Mirrors the single canonical owner into the authoritative
-        // multi-owner relation too — see Project.owners' own schema doc
-        // comment for why this invariant ("owners always contains
-        // ownerId") holds for every Project, manual or request-origin.
-        // Purely internal consistency: nothing about normal/manual Project
-        // behavior changes — no UI, no permission check, reads this
-        // relation differently for a manual Project.
-        owners: { connect: [{ id: session.user.id }] },
+        // Primary owner = first selected (the creator when omitted); the
+        // full set always contains it — see Project.owners' schema comment.
+        ownerId: resolvedOwnerIds[0],
+        owners: { connect: resolvedOwnerIds.map((id) => ({ id })) },
         audience: resolvedAudienceUserIds.length ? { connect: resolvedAudienceUserIds.map((id) => ({ id })) } : undefined,
         audienceDepartments: audienceOrgResolution.departmentIds.length ? { connect: audienceOrgResolution.departmentIds.map((id) => ({ id })) } : undefined,
         audienceBusinessUnits: audienceOrgResolution.businessUnitIds.length ? { connect: audienceOrgResolution.businessUnitIds.map((id) => ({ id })) } : undefined,

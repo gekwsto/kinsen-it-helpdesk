@@ -206,7 +206,7 @@ Soft — κρατά το `PendingTicket` row (`status: REJECTED`), ποτέ δε
 
 **Body** (`createProjectSchema`): `title` (3-200 chars, **required**), `description?`, `status` (`ProjectStatus`, default `PLANNING`), `priority` (1-3, default `2`), `departmentId?`, `subDepartmentId?` (nullable), `businessUnitId?`, `startDate?`, `endDate?`, `successTarget?`, `memberIds` (array, default `[]`), `isGoal` (default `false`).
 
-- `ownerId` πάντα ο authenticated caller.
+- `ownerIds?` (array, ≥1): Owner(s) — οποιοσδήποτε ενεργός χρήστης. Παραλείπεται → ο authenticated caller (όπως πριν)· ρητό `[]` → `422`· ανενεργός/ανύπαρκτος → `400 {"code":"invalid_project_owner"}`. `ownerId` = ο πρώτος επιλεγμένος. Στο `PATCH /api/projects/[id]` το `ownerIds` ισχύει πλέον και για χειροκίνητα Projects (παραλείπεται → αμετάβλητο· αποθηκευμένοι ανενεργοί Owners διατηρούνται, μόνο οι νέοι ελέγχονται· ο primary διατηρείται αν παραμένει επιλεγμένος).
 - Department: explicit → active-workspace fallback → `resolveDepartmentForCreate`.
 - `subDepartmentId` πρέπει να ανήκει στο resolved department → `400 {"code":"subdepartment_department_mismatch"}`.
 - Κάθε `memberIds[i]` πρέπει να είναι eligible assignee για projects σε αυτό το department → `400 {"code":"assignee_not_assignable"}`.

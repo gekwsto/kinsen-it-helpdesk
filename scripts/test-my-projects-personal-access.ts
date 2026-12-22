@@ -66,6 +66,7 @@ async function main() {
   const { buildProjectAudienceWhere, buildRecordLevelProjectReadWhere, buildPersonalProjectAccessWhere } = await import("@/lib/services/project-audience-service");
   const { buildProjectListQuery } = await import("@/lib/services/project-query-service");
   const { hasProjectViewAccess } = await import("@/lib/services/project-access-service");
+  const { hasProjectReadAccess } = await import("@/lib/services/pm-visibility-service");
   const { canEditProject } = await import("@/lib/services/project-edit-authorization-service");
   const myProjectsPage = (await import("@/app/(main)/my-projects/page")).default;
   const allProjectsPage = (await import("@/app/(main)/projects/page")).default;
@@ -151,7 +152,11 @@ async function main() {
     check("N2 …no Project create / Project Gantt / Resource Planning flag gained", !fr.canCreateProjects && !fr.canViewProjectGantt && !fr.canViewResourcePlanning, JSON.stringify({ cp: fr.canCreateProjects, pg: fr.canViewProjectGantt, rp: fr.canViewResourcePlanning }));
     check("N3 request-origin Owner w/o membership: canViewProjectLists true", (await f(reqOwner)).canViewProjectLists);
     check("N4 Audience-only w/o membership: canViewProjectLists true (existing read path)", (await f(audienceOnly)).canViewProjectLists);
-    check("N5 manual-Project owner w/o membership: still false (existing rules give no record-level read)", !(await f(manualOwner)).canViewProjectLists);
+    // Superseded 2026-12-22 (owner-approved "Editable Owners for Manual
+    // Projects and Activities"): a stored Owner of a manual Project now has
+    // read-only record-level access to it — previously no access at all.
+    const fm = await f(manualOwner);
+    check("N5 manual-Project owner w/o membership: canViewProjectLists true (read-only ownership, 2026-12-22), canViewProjects/Gantt/RP false", fm.canViewProjectLists && !fm.canViewProjects && !fm.canViewProjectGantt && !fm.canViewResourcePlanning && !fm.canCreateProjects);
     check("N6 Member-only w/o membership: still false", !(await f(memberOnly)).canViewProjectLists);
     check("N7 no relationship at all: still false", !(await f(nobody)).canViewProjectLists);
     const fd = await f(deptMember);
@@ -166,7 +171,9 @@ async function main() {
     check("M4 request-origin Owner w/o membership reaches My Projects and sees PR only", m2.redirect === null && m2.text.includes(t(PR)) && !m2.text.includes(t(P1)) && !m2.text.includes(t(PU)), m2.redirect ?? "");
     const m3 = await myProjects(audienceOnly);
     check("M5 Audience-only: page reachable, empty state (Audience is not a personal My Projects relation)", m3.redirect === null && m3.text.includes("No projects found.") && !m3.text.includes(t(P1)));
-    for (const [label, u] of [["manual-Project owner", manualOwner], ["Member-only", memberOnly], ["no relationship", nobody]] as const) {
+    const m6 = await myProjects(manualOwner);
+    check("M6 manual-Project owner w/o membership reaches My Projects (2026-12-22) and sees only their manual Projects (not the request-origin PR)", m6.redirect === null && [P1, P2, PU].every((p) => m6.text.includes(t(p))) && !m6.text.includes(t(PR)), m6.redirect ?? "");
+    for (const [label, u] of [["Member-only", memberOnly], ["no relationship", nobody]] as const) {
       const r = await myProjects(u);
       check(`M6 ${label} w/o membership -> still redirected to /dashboard`, r.redirect === "/dashboard", String(r.redirect));
     }
@@ -187,7 +194,9 @@ async function main() {
     check("A1 Responsible Person w/o membership reaches All Projects (no redirect, no 'no workspace')", a1.redirect === null && !a1.text.includes("<NoWorkspaceState>") && a1.text.includes(t(P1)), a1.redirect ?? a1.text.slice(0, 200));
     check("A2 …only P1 among the fixtures (list builder)", JSON.stringify(await visibleFixtures(responsible)) === JSON.stringify([t(P1)]));
     check("A3 request-origin Owner -> only PR; Audience-only -> only P1", JSON.stringify(await visibleFixtures(reqOwner)) === JSON.stringify([t(PR)]) && JSON.stringify(await visibleFixtures(audienceOnly)) === JSON.stringify([t(P1)]));
-    for (const [label, u] of [["manual-Project owner", manualOwner], ["no relationship", nobody]] as const) {
+    const a4 = await allProjects(manualOwner);
+    check("A4 manual-Project owner w/o membership reaches All Projects (2026-12-22): owned manual Projects only, no 'no workspace'", a4.redirect === null && !a4.text.includes("<NoWorkspaceState>") && JSON.stringify(await visibleFixtures(manualOwner)) === JSON.stringify([t(P1), t(P2), t(PU)].sort()), a4.redirect ?? JSON.stringify(await visibleFixtures(manualOwner)));
+    for (const [label, u] of [["no relationship", nobody]] as const) {
       const r = await allProjects(u);
       check(`A4 ${label} w/o membership -> All Projects still redirected to /dashboard`, r.redirect === "/dashboard", String(r.redirect));
     }
@@ -197,7 +206,8 @@ async function main() {
 
     console.log("\nD — direct Project URL (record-level, unchanged)...\n");
     check("D1 Responsible Person opens P1, not PU", (await hasProjectViewAccess(responsible.id, responsible.role, null, P1)) && !(await hasProjectViewAccess(responsible.id, responsible.role, null, PU)));
-    check("D2 manual-Project owner w/o membership still cannot open their manual Project (no new path)", !(await hasProjectViewAccess(manualOwner.id, manualOwner.role, null, P1)));
+    check("D2 manual-Project owner w/o membership: still no OPERATIONAL access (hasProjectViewAccess false — gates Activity creation)", !(await hasProjectViewAccess(manualOwner.id, manualOwner.role, null, P1)));
+    check("D2b …but READ-ONLY access to their manual Project (hasProjectReadAccess, 2026-12-22), not to the request-origin PR", (await hasProjectReadAccess(manualOwner.id, manualOwner.role, null, P1)) && !(await hasProjectReadAccess(manualOwner.id, manualOwner.role, null, PR)));
 
     console.log("\nR — restrictions...\n");
     check("R1 Responsible Person gains no edit right", !(await canEditProject({ userId: responsible.id, role: responsible.role, customRoleId: null }, { id: P1.id, departmentId: P1.departmentId } as any)));

@@ -85,7 +85,9 @@ async function main() {
     await openNew(manualProject.id, manualProject.title);
     const block = page.getByTestId("activity-expected-dates");
     check("Expected Dates block shown for a manual-Project Activity", await block.isVisible());
-    check("…dates are OPTIONAL (no required marker); no request-origin-only fields", !(await page.locator('label[for="expected-start"]').innerText()).includes("*") && !(await page.locator('label[for="expected-finish"]').innerText()).includes("*") && (await page.locator("#task-sub-type").count()) === 0 && (await page.locator("#owner").count()) === 0);
+    // Owner is shown for manual Activities too (owner-approved 2026-12-22) but
+    // stays OPTIONAL there; Task Sub Type remains request-origin only.
+    check("…dates are OPTIONAL (no required marker); no request-origin-only fields; Owner optional", !(await page.locator('label[for="expected-start"]').innerText()).includes("*") && !(await page.locator('label[for="expected-finish"]').innerText()).includes("*") && (await page.locator("#task-sub-type").count()) === 0 && (await page.locator("#owner").count()) === 1 && !(await page.locator('label[for="owner"]').innerText()).includes("*"));
     check("Classification checkboxes present and unchecked by default", (await page.locator("#isExtraRequirement").isChecked()) === false && (await page.locator("#isDayToDayTask").isChecked()) === false);
     await fillCommon(`${T} A manual dated`);
     await page.fill("#expected-start", "2026-06-22");

@@ -7,7 +7,7 @@ import { prisma } from "@/lib/prisma";
 import { getProjectEditCapabilities } from "@/lib/services/project-edit-authorization-service";
 import { hasEffectiveProjectPermission } from "@/lib/services/department-scope-service";
 import { canCreateActivityInProject, hasProjectViewAccess } from "@/lib/services/project-access-service";
-import { projectVisibleByGrant } from "@/lib/services/pm-visibility-service";
+import { projectVisibleByGrant, projectVisibleByManualOwnership } from "@/lib/services/pm-visibility-service";
 import { canViewProjectRequest } from "@/lib/services/project-request-service";
 import { notFound, redirect } from "next/navigation";
 import Link from "next/link";
@@ -143,7 +143,13 @@ export default async function ProjectDetailPage({
   // Management visibility grant. The grant never feeds any mutation flag
   // below — those stay Department-permission checks.
   const operationalAccess = await hasProjectViewAccess(session.user.id, session.user.role, session.user.customRoleId, project);
-  const readOnlyViaGrant = !operationalAccess && (await projectVisibleByGrant(session.user.id, session.user.role, project));
+  // Read-only relationships: a visibility grant, or (owner-approved
+  // 2026-12-22) being a stored Owner of a MANUAL Project. Neither ever feeds
+  // a mutation flag nor Activity creation (canAddActivity below).
+  const readOnlyViaGrant =
+    !operationalAccess &&
+    ((await projectVisibleByGrant(session.user.id, session.user.role, project)) ||
+      (!project.projectRequestId && (await projectVisibleByManualOwnership(session.user.id, project.id))));
   if (!operationalAccess && !readOnlyViaGrant) redirect("/dashboard");
   const canAddActivity = !readOnlyViaGrant && (await canCreateActivityInProject(session.user.id, session.user.role, session.user.customRoleId, project)).ok;
 

@@ -25,7 +25,7 @@
  */
 import { canEditProject } from "@/lib/services/project-edit-authorization-service";
 import { canEditActivity, canViewActivity, canViewProjectByDepartment, getActivityWorkspaceIds, getProjectWorkspaceIds } from "@/lib/services/workspace-authorization-service";
-import { activityVisibleByReadRelationship, projectVisibleByGrant } from "@/lib/services/pm-visibility-service";
+import { activityVisibleByReadRelationship, projectVisibleByGrant, projectVisibleByManualOwnership } from "@/lib/services/pm-visibility-service";
 import { prisma } from "@/lib/prisma";
 import type { Role } from "@prisma/client";
 import { hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
@@ -82,7 +82,10 @@ async function authorize(actor: RelatedLinksActor, type: RelatedLinkEntityType, 
   const ref = { id: entity.id, departmentId: entity.departmentId, workspaceIds: type === "project" ? await getProjectWorkspaceIds(entity.id) : await getActivityWorkspaceIds(entity.id) };
   // View also honours the read-only relationships (Project Management
   // visibility grants; for Activities also the Creator) — modify never does.
-  if (type === "project") return level === "view" ? (await canViewProjectByDepartment(a, ref)) || projectVisibleByGrant(actor.id, actor.role, entity, ref.workspaceIds) : canEditProject(a, { ...ref, projectRequestId: entity.projectRequestId ?? null });
+  if (type === "project")
+    return level === "view"
+      ? (await canViewProjectByDepartment(a, ref)) || (await projectVisibleByGrant(actor.id, actor.role, entity, ref.workspaceIds)) || (!entity.projectRequestId && projectVisibleByManualOwnership(actor.id, entity.id))
+      : canEditProject(a, { ...ref, projectRequestId: entity.projectRequestId ?? null });
   return level === "view" ? (await canViewActivity(a, ref)) || activityVisibleByReadRelationship(actor.id, actor.role, entity, ref.workspaceIds) : canEditActivity(a, ref);
 }
 

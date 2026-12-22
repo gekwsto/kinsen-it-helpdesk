@@ -38,6 +38,7 @@ import { prisma } from "@/lib/prisma";
 import { canViewAllDepartments } from "@/lib/permissions";
 import { buildActivityListWhere, buildProjectListWhere, hasEffectiveModulePermission } from "@/lib/services/department-scope-service";
 import { hasProjectViewAccess } from "@/lib/services/project-access-service";
+import { buildManualProjectOwnerReadWhere } from "@/lib/services/project-audience-service";
 import { canViewActivity, getActivityWorkspaceIds, getProjectWorkspaceIds, type Actor } from "@/lib/services/workspace-authorization-service";
 
 export type PmVisibilityKind = "projectBelongsTo" | "projectImplementedBy" | "activityBelongsTo" | "activityImplementedBy";
@@ -114,6 +115,46 @@ function creatorWhere(userId: string, departmentId?: string | null): Prisma.Proj
   const mine: Prisma.ProjectActivityWhereInput = { createdById: userId };
   if (!departmentId) return mine;
   return { AND: [mine, { OR: [{ departmentId }, { implementationWorkspaces: { some: { departmentId } } }] }] };
+}
+
+/**
+ * READ-ONLY ownership of a MANUAL Activity (owner-approved 2026-12-22): the
+ * stored ProjectActivity.ownerId of a standalone Activity or of an Activity in
+ * a Project that did not originate from a Project Request may READ that one
+ * Activity — with no module/Department permission required. Never consulted
+ * by any operational helper (edit/delete/assign/status/notes/attachments/
+ * Ticket linking/creation) and never part of the Gantt / Resource Planning
+ * scopes (activityExtraReadWhere). It grants nothing on the parent Project.
+ */
+export function manualActivityOwnerWhere(userId: string): Prisma.ProjectActivityWhereInput {
+  return { ownerId: userId, OR: [{ projectId: null }, { project: { projectRequestId: null } }] };
+}
+
+/** Owner predicate, narrowed by an explicit/effective Department scope (owning or implementing Department). */
+function activityOwnerWhere(userId: string, departmentId?: string | null): Prisma.ProjectActivityWhereInput {
+  const mine = manualActivityOwnerWhere(userId);
+  if (!departmentId) return mine;
+  return { AND: [mine, { OR: [{ departmentId }, { implementationWorkspaces: { some: { departmentId } } }] }] };
+}
+
+/** Does the user currently own at least one manual Activity (read-only ownership)? One indexed query. */
+export const ownsAnyManualActivity = cache(async (userId: string): Promise<boolean> => {
+  return !!(await prisma.projectActivity.findFirst({ where: manualActivityOwnerWhere(userId), select: { id: true } }));
+});
+
+/** Does the user currently own at least one manual Project (read-only ownership)? One query. */
+export const ownsAnyManualProject = cache(async (userId: string): Promise<boolean> => {
+  return !!(await prisma.project.findFirst({ where: buildManualProjectOwnerReadWhere(userId), select: { id: true } }));
+});
+
+/** Is the user a stored Owner of this MANUAL Project? (read-only ownership; always read from the database) */
+export async function projectVisibleByManualOwnership(userId: string, projectId: string): Promise<boolean> {
+  return !!(await prisma.project.findFirst({ where: { id: projectId, ...buildManualProjectOwnerReadWhere(userId) }, select: { id: true } }));
+}
+
+/** Is the user the stored Owner of this MANUAL Activity? (read-only ownership; always read from the database) */
+export async function activityVisibleByManualOwnership(userId: string, activityId: string): Promise<boolean> {
+  return !!(await prisma.projectActivity.findFirst({ where: { id: activityId, ...manualActivityOwnerWhere(userId) }, select: { id: true } }));
 }
 
 /**
@@ -211,7 +252,13 @@ function unionScope(base: ScopeResult, grant: Record<string, unknown> | null): S
 type GrantFilterOpts = { grantDepartmentFilter: string | null | undefined };
 export async function buildProjectReadListWhere(userId: string, role: Role, requestedDepartmentId?: string | null, opts?: GrantFilterOpts): Promise<ScopeResult> {
   const base = await buildProjectListWhere(userId, role, requestedDepartmentId);
-  return unionScope(base as ScopeResult, projectGrantWhere(await getEffectivePmVisibility(userId, role), opts ? opts.grantDepartmentFilter : requestedDepartmentId));
+  const withGrants = unionScope(base as ScopeResult, projectGrantWhere(await getEffectivePmVisibility(userId, role), opts ? opts.grantDepartmentFilter : requestedDepartmentId));
+  // Read-only ownership of manual Projects — same placement as the existing
+  // record-level relationships in buildProjectListWhere: only the unscoped
+  // view (no explicit / single Department), never a reason to open a
+  // Department the user cannot otherwise access.
+  if (requestedDepartmentId || "denied" in (base as ScopeResult)) return withGrants;
+  return unionScope(withGrants, buildManualProjectOwnerReadWhere(userId) as Record<string, unknown>);
 }
 
 /** READ list scope for Activities — same composition as buildProjectReadListWhere, with Activity grants and the Creator relationship. */
@@ -225,7 +272,10 @@ export async function buildActivityReadListWhere(userId: string, role: Role, req
   if ("denied" in (base as ScopeResult)) {
     return unionScope(base as ScopeResult, activityGrantWhere(await getEffectivePmVisibility(userId, role), grantFilter) as Record<string, unknown> | null);
   }
-  return unionScope(base as ScopeResult, (await activityExtraReadWhere(userId, role, grantFilter, requestedDepartmentId)) as Record<string, unknown> | null);
+  const withExtra = unionScope(base as ScopeResult, (await activityExtraReadWhere(userId, role, grantFilter, requestedDepartmentId)) as Record<string, unknown> | null);
+  // Read-only ownership of manual Activities — follows the effective scope
+  // like the Creator relationship (never opens a Department of its own).
+  return unionScope(withExtra, activityOwnerWhere(userId, requestedDepartmentId) as Record<string, unknown>);
 }
 
 /** As a Prisma where (denied → no match). */
@@ -269,6 +319,7 @@ export async function activityVisibleByReadRelationship(
   workspaceIds?: string[]
 ): Promise<boolean> {
   if (await activityVisibleByGrant(userId, role, activity, workspaceIds)) return true;
+  if (await activityVisibleByManualOwnership(userId, activity.id)) return true;
   if (!(await getCreatorViewEffective(userId, role))) return false;
   const createdById = activity.createdById !== undefined
     ? activity.createdById
@@ -281,9 +332,16 @@ export async function activityVisibleByReadRelationship(
  * relationships) OR a Project visibility grant. For pages/GET endpoints only —
  * never as a gate for a mutation or for Activity creation.
  */
-export async function hasProjectReadAccess(userId: string, role: Role, customRoleId: string | null | undefined, project: { id: string; departmentId: string | null; projectRequestId: string | null }): Promise<boolean> {
+/**
+ * `opts.includeManualOwnership: false` excludes the read-only manual-Project
+ * ownership relationship — used where READ access is a PRECONDITION of an
+ * operational right (canEditProject's implementing-Department path), so
+ * ownership can never become part of an edit authorization.
+ */
+export async function hasProjectReadAccess(userId: string, role: Role, customRoleId: string | null | undefined, project: { id: string; departmentId: string | null; projectRequestId: string | null }, opts: { includeManualOwnership?: boolean } = {}): Promise<boolean> {
   if (await hasProjectViewAccess(userId, role, customRoleId, project)) return true;
-  return projectVisibleByGrant(userId, role, project);
+  if (await projectVisibleByGrant(userId, role, project)) return true;
+  return opts.includeManualOwnership !== false && !project.projectRequestId && projectVisibleByManualOwnership(userId, project.id);
 }
 
 /** READ access to one Activity: the existing canViewActivity OR a visibility grant OR the Creator relationship. Read paths only. */
@@ -296,7 +354,8 @@ export async function canReadActivity(a: Actor, activity: { id: string; departme
 /** True when the user's ONLY access to this Project is a visibility grant (UI: hide/disable mutation controls). */
 export async function isProjectReadOnlyViaGrant(userId: string, role: Role, customRoleId: string | null | undefined, project: { id: string; departmentId: string | null; projectRequestId: string | null }): Promise<boolean> {
   if (await hasProjectViewAccess(userId, role, customRoleId, project)) return false;
-  return projectVisibleByGrant(userId, role, project);
+  if (await projectVisibleByGrant(userId, role, project)) return true;
+  return !project.projectRequestId && projectVisibleByManualOwnership(userId, project.id);
 }
 
 // ─── Filter options ─────────────────────────────────────────────────────────
@@ -383,7 +442,7 @@ export async function restrictedProjectActivityIds(
   rows: { id: string; projectId: string | null }[]
 ): Promise<Set<string>> {
   const out = new Set<string>();
-  if (!(await hasAnyActivityExtraRead(userId, role))) return out;
+  if (!(await hasAnyActivityExtraRead(userId, role)) && !(await ownsAnyManualActivity(userId))) return out;
   const withProject = rows.filter((r) => r.projectId);
   if (withProject.length === 0) return out;
   const opIds = await operationalActivityIds(userId, role, withProject.map((r) => r.id));

@@ -161,10 +161,10 @@ export function Sidebar({ userRole, navFlags, kbFlags }: SidebarProps) {
       href: "/activities",
       icon: CheckSquare,
       // Same "at least one visible child" rule as Tickets above.
-      visible: navFlags.canViewActivities || navFlags.canCreateActivities,
+      visible: navFlags.canViewActivityLists || navFlags.canCreateActivities,
       children: [
-        { label: "All Activities", href: "/activities", visible: navFlags.canViewActivities },
-        { label: "My Activities", href: "/my-activities", visible: navFlags.canViewActivities },
+        { label: "All Activities", href: "/activities", visible: navFlags.canViewActivityLists },
+        { label: "My Activities", href: "/my-activities", visible: navFlags.canViewActivityLists },
         { label: "Activity Gantt", href: "/activities/gantt", visible: navFlags.canViewActivityGantt },
         { label: "New Activity", href: "/activities/new", visible: navFlags.canCreateActivities },
       ],

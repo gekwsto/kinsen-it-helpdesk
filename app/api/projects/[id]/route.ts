@@ -225,6 +225,7 @@ export async function PATCH(
         statusDefinitionId: true,
         title: true,
         ownerId: true,
+        owners: { select: { id: true } },
         expectedStartDate: true,
         expectedFinishDate: true,
         expectedTotalInitialDays: true,
@@ -443,8 +444,25 @@ export async function PATCH(
     // Ownership-derived access (hasProjectViewAccess, "My Projects") is
     // computed live from these relations, so it follows the change. The
     // Project Request (requester, approvals) and related Activities/Tickets
-    // are never touched. A standalone Project ignores ownerIds (unchanged).
+    // are never touched.
+    //
+    // Manual Projects (owner-approved 2026-12-22): same edit gate, same
+    // "primary kept if still selected" rule, but with the Responsible-People
+    // retention semantics — an owner ALREADY stored is kept even if since
+    // deactivated (never silently removed; removing it is allowed), and only
+    // NEWLY added owners must be real, active users.
     let ownerWrite: { ownerId: string; owners: { set: { id: string }[] } } | undefined;
+    if (!existing.projectRequestId && ownerIds !== undefined) {
+      const deduped = Array.from(new Set(ownerIds.map((oid) => oid.trim()).filter((oid) => oid.length > 0)));
+      const currentOwnerIds = new Set(existing.owners.map((o) => o.id));
+      const added = deduped.filter((oid) => !currentOwnerIds.has(oid));
+      const resolvedAdded = await resolveSystemWideActiveUserIds(added);
+      if (deduped.length === 0 || resolvedAdded === null) {
+        return NextResponse.json({ error: "Select at least one Owner — every newly added Owner must be a real, active user.", code: "invalid_project_owner", field: "ownerIds" }, { status: 400 });
+      }
+      const primary = deduped.includes(existing.ownerId) ? existing.ownerId : deduped[0];
+      ownerWrite = { ownerId: primary, owners: { set: deduped.map((oid) => ({ id: oid })) } };
+    }
     if (existing.projectRequestId && ownerIds !== undefined) {
       const resolvedOwners = await resolveSystemWideActiveUserIds(ownerIds);
       if (!resolvedOwners || resolvedOwners.length === 0) {

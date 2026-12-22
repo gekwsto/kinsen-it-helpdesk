@@ -85,7 +85,7 @@ export async function GET(
           select: { departmentId: true, department: { select: { id: true, name: true, isActive: true, company: { select: { name: true } } } }, subDepartment: { select: { id: true, name: true } } },
           orderBy: { department: { name: "asc" } },
         },
-        owner: { select: { id: true, name: true, email: true, image: true } },
+        owner: { select: { id: true, name: true, email: true, image: true, isActive: true } },
         taskType: { select: { id: true, name: true } },
         taskSubType: { select: { id: true, name: true } },
       },

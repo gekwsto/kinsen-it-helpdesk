@@ -5,6 +5,7 @@ import { SearchableCheckList } from "@/components/shared/searchable-check-list";
 import { DateInput } from "@/components/ui/date-input";
 import { useState, useEffect, useMemo } from "react";
 import { useRouter } from "next/navigation";
+import { useSession } from "next-auth/react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { toast } from "sonner";
@@ -308,6 +309,18 @@ export function ProjectForm({ departments, editableDepartmentIds, viewableDepart
       .catch(() => {});
   }, [fromRequest]);
 
+  // Manual Projects (standalone + inline): the creator is preselected as
+  // Owner once the session is known — removable/replaceable before saving.
+  // fromRequest keeps its own explicit choice (no preselection, unchanged).
+  const { data: sessionData } = useSession();
+  const sessionUserId = sessionData?.user?.id;
+  const [ownerPreselected, setOwnerPreselected] = useState(false);
+  useEffect(() => {
+    if (fromRequest || ownerPreselected || !sessionUserId) return;
+    setSelectedOwnerIds((prev) => (prev.size === 0 ? new Set([sessionUserId]) : prev));
+    setOwnerPreselected(true);
+  }, [fromRequest, ownerPreselected, sessionUserId]);
+
   const toggleOwner = (userId: string) => {
     setSelectedOwnerIds((prev) => {
       const next = new Set(prev);
@@ -610,6 +623,7 @@ export function ProjectForm({ departments, editableDepartmentIds, viewableDepart
     // createProjectFromRequestSchema at the server boundary re-validates
     // every one of these regardless. Budget/Estimated Cost/Actual Cost are
     // no longer among them — none is a user-entered field any more.
+    if (!fromRequest && selectedOwnerIds.size === 0) return toast.error("Select at least one Owner for this Project.");
     if (fromRequest) {
       if (selectedOwnerIds.size === 0) return toast.error("Select at least one Owner for this Project.");
       if (!expectedStartDate || !expectedFinishDate) return toast.error("Expected Start and Finish dates are required.");
@@ -723,6 +737,9 @@ export function ProjectForm({ departments, editableDepartmentIds, viewableDepart
               departmentId: effectiveDepartmentId,
               implementationWorkspaces,
               memberIds: Array.from(selectedMemberIds),
+              // Primary = first selected (the preselected creator unless
+              // removed); validated server-side (any active user).
+              ownerIds: Array.from(selectedOwnerIds),
               audienceIds: Array.from(selectedAudienceIds),
               audienceDepartmentIds: Array.from(selectedAudienceDepartmentIds),
               audienceBusinessUnitIds: Array.from(selectedAudienceBusinessUnitIds),
@@ -1343,6 +1360,10 @@ export function ProjectForm({ departments, editableDepartmentIds, viewableDepart
               Mark this project as a yearly goal for tracking purposes.
             </p>
           </div>
+
+          {/* Owner(s) of a manual Project — fromRequest renders its own
+              picker inside "Project Setup Details" above. */}
+          {!fromRequest && <ProjectOwnersPicker users={systemWideUsers} selected={selectedOwnerIds} onToggle={toggleOwner} />}
 
           <div className="space-y-2">
             <Label>Members</Label>

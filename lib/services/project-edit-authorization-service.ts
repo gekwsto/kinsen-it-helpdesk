@@ -64,7 +64,8 @@ export async function hasProjectEditInImplementingDepartment(a: Actor, workspace
 export async function canEditProject(a: Actor, p: ProjectEditRef, db?: Db): Promise<boolean> {
   if (await canManageProjectDepartments(a, p)) return true;
   if (!(await hasProjectEditInImplementingDepartment(a, p.workspaceIds, db))) return false;
-  return hasProjectReadAccess(a.userId, a.role, a.customRoleId ?? null, { id: p.id, departmentId: p.departmentId, projectRequestId: p.projectRequestId });
+  // Read-only manual-Project ownership never counts toward editing.
+  return hasProjectReadAccess(a.userId, a.role, a.customRoleId ?? null, { id: p.id, departmentId: p.departmentId, projectRequestId: p.projectRequestId }, { includeManualOwnership: false });
 }
 
 /**

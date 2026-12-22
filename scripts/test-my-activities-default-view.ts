@@ -90,7 +90,8 @@ async function main() {
   check("ProjectList's OWN default stays \"grid\" (untouched, not part of this task)", /defaultView = "grid"/.test(projectListSrc));
 
   console.log("\n=== 14a. Nothing else in /my-activities changed: sorting/filters/pagination/scope/permissions all intact (source-verified) ===\n");
-  check("Still gates on getNavVisibilityFlags(...).canViewActivities — permission check untouched", /navFlags\.canViewActivities/.test(myActivitiesSrc));
+  // 2026-12-22: canViewActivityLists = canViewActivities OR read-only manual Activity ownership.
+  check("Gates on getNavVisibilityFlags(...).canViewActivityLists (canViewActivities ∪ manual Activity ownership)", /navFlags\.canViewActivityLists/.test(myActivitiesSrc));
   check("Still scoped to assignedUsers: { some: { id: session.user.id } } — query scope untouched", /assignedUsers: \{ some: \{ id: session\.user\.id \} \}/.test(myActivitiesSrc));
   check("The `status` filter param handling is untouched", /params\.status && validStatuses\.includes\(params\.status\)/.test(myActivitiesSrc));
   check("orderBy: { createdAt: \"desc\" } is untouched — no new sort mechanism was introduced here", /orderBy: \{ createdAt: "desc" \}/.test(myActivitiesSrc));

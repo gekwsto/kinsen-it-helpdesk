@@ -3,7 +3,7 @@ import { lockTaskSubTypeCostShared } from "@/lib/services/task-sub-type-cost-ser
 import { loadWorkingCalendar } from "@/lib/services/working-calendar-service";
 import { areActiveRelatedUsers, isAssignableInAnyWorkspace } from "@/lib/services/workspace-authorization-service";
 import { canCreateActivityInProject } from "@/lib/services/project-access-service";
-import { canReadActivity, hasProjectReadAccess } from "@/lib/services/pm-visibility-service";
+import { canReadActivity, hasProjectReadAccess, manualActivityOwnerWhere, restrictedProjectActivityIds, RESTRICTED_PROJECT_TITLE } from "@/lib/services/pm-visibility-service";
 import { initializeActivityWorkspaces, auditActorFor, WorkspaceRuleError } from "@/lib/services/workspace-assignment-service";
 import { prisma } from "@/lib/prisma";
 import { requireAuth, SessionExpiredError } from "@/lib/permissions";
@@ -44,7 +44,12 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: "You don't have access to this department" }, { status: 403 });
     }
 
-    const andConditions: any[] = [scope];
+    // Read-only ownership of manual Activities (owner-approved 2026-12-22):
+    // the unscoped list also returns Activities the caller owns. An explicit
+    // Department filter (Ticket / link pickers) is never widened. Listing
+    // grants nothing operational — linking/editing is re-checked server-side.
+    const readScope = departmentId || Object.keys(scope).length === 0 ? scope : { OR: [scope, manualActivityOwnerWhere(session.user.id)] };
+    const andConditions: any[] = [readScope];
     if (subDepartmentId) andConditions.push({ subDepartmentId });
     if (projectId) andConditions.push({ projectId });
     const validStatuses = Object.values(ActivityStatus) as string[];
@@ -68,7 +73,15 @@ export async function GET(req: NextRequest) {
       },
     });
 
-    return NextResponse.json(activities);
+    // A parent Project the caller cannot read (Activity visible only through a
+    // read-only relationship) is returned with a neutral title, as on the
+    // /activities and /my-activities pages; operational rows are unchanged.
+    const restricted = await restrictedProjectActivityIds(session.user.id, session.user.role, activities.map((a) => ({ id: a.id, projectId: a.projectId })));
+    return NextResponse.json(
+      restricted.size === 0
+        ? activities
+        : activities.map((a) => (restricted.has(a.id) && a.project ? { ...a, project: { id: a.project.id, title: RESTRICTED_PROJECT_TITLE, restricted: true } } : a))
+    );
   } catch {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }

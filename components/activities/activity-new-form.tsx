@@ -159,6 +159,9 @@ interface ActivityNewFormProps {
   onCancel?: () => void;
 }
 
+/** Select sentinel for "No owner" (Radix Select forbids an empty value). */
+const OWNER_NONE = "__none__";
+
 export function ActivityNewForm({ departmentId, mode = "standalone", preselectedProjectId, implementationOptions = [], belongsToOptions = [], defaultDepartmentId, editableDepartmentIds = [], projectCreateDepartmentIds = [], projectEditDepartmentIds = [], canUploadAttachments = null, requireProject = false, projectListUnavailable: _projectListUnavailable = false, standaloneDepartmentIds, onLockChange, onCreated, onCancel }: ActivityNewFormProps) {
   // "Department Belongs to" — standalone, no Project selected. Independent of
   // "Implemented by" (neither is ever derived from the other), same as Projects.
@@ -482,13 +485,18 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
   useEffect(() => {
     if (implementedBy.length === 0) {
       setAssignableUsers([]);
+      setOwnerId("");
       return;
     }
     Promise.all(implementedBy.map((w) => fetch(`/api/users?assignableFor=activity&departmentId=${w}`).then((r) => (r.ok ? r.json() : [])).catch(() => [])))
       .then((lists) => {
         const byId = new Map<string, AssignableUser>();
         for (const l of lists) if (Array.isArray(l)) for (const u of l) if (!byId.has(u.id)) byId.set(u.id, u);
-        setAssignableUsers([...byId.values()]);
+        const users = [...byId.values()];
+        setAssignableUsers(users);
+        // An Owner no longer eligible in the selected Implemented by
+        // Departments is cleared (the server would reject it anyway).
+        setOwnerId((prev) => (prev && !users.some((u) => u.id === prev) ? "" : prev));
       })
       .catch(() => setAssignableUsers([]));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -628,9 +636,10 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
             ...(expectedDaysManualText !== null && expectedDaysParsed.ok && expectedDaysParsed.value !== null ? { expectedDaysOverride: expectedDaysParsed.value } : {}),
             isExtraRequirement,
             isDayToDayTask,
+            // Owner — optional for manual Activities, sent only when chosen.
+            ...(ownerId ? { ownerId } : {}),
             ...(isRequestOrigin
               ? {
-                  ownerId,
                   taskSubTypeId,
                   ...(taskSubTypeNeedsManualCost ? { manualEstimatedCost: Number(manualEstimatedCost) } : {}),
                 }
@@ -1063,25 +1072,34 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
                   <p className="text-xs text-muted-foreground">Task Sub Type cost × Expected Days. Calculated automatically.</p>
                 </div>
 
-                <div className="space-y-2">
-                  <Label htmlFor="owner">
-                    Owner <span className="text-destructive">*</span>
-                  </Label>
-                  <Select value={ownerId} onValueChange={setOwnerId}>
-                    <SelectTrigger id="owner">
-                      <SelectValue placeholder="Select an owner…" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {assignableUsers.map((u) => (
-                        <SelectItem key={u.id} value={u.id}>
-                          {u.name ?? u.email}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
               </div>
             )}
+
+            {/* Owner — every Activity. Required only for a request-origin
+                Project; optional (never auto-assigned) otherwise. Options:
+                users assignable to Activities in a selected Implemented by
+                Department (re-validated server-side). */}
+            <div className="space-y-2">
+              <Label htmlFor="owner">
+                Owner {isRequestOrigin && <span className="text-destructive">*</span>}
+              </Label>
+              <Select value={ownerId || OWNER_NONE} onValueChange={(v) => setOwnerId(v === OWNER_NONE ? "" : v)}>
+                <SelectTrigger id="owner" data-testid="activity-owner-select">
+                  <SelectValue placeholder="Select an owner…" />
+                </SelectTrigger>
+                <SelectContent>
+                  {!isRequestOrigin && <SelectItem value={OWNER_NONE}>No owner</SelectItem>}
+                  {assignableUsers.map((u) => (
+                    <SelectItem key={u.id} value={u.id}>
+                      {u.name ?? u.email}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <p className="text-xs text-muted-foreground">
+                {implementedBy.length === 0 ? "Select an Implemented by department first." : isRequestOrigin ? "Required for Activities of a Project Request." : "Optional."} Users who can be assigned Activities in a selected Implemented by department.
+              </p>
+            </div>
 
             <div className="space-y-2">
               <Label>{isRequestOrigin ? "Related Users" : "Assigned Users"}</Label>

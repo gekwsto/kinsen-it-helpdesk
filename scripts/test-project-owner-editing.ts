@@ -4,7 +4,7 @@
  * remove with the same eligibility as Project setup (real, active users,
  * system-wide, at least one), project.edit authorization, ownership-derived
  * access following the change, the Project Request (requester, approvals)
- * and related Activities untouched, standalone Projects unchanged.
+ * and related Activities untouched; standalone Projects now editable too (2026-12-22).
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-project-owner-editing.ts
  */
@@ -113,13 +113,16 @@ async function main() {
     check("Project still linked to the same Project Request", (await prisma.project.findUniqueOrThrow({ where: { id: ro.id } })).projectRequestId === request.id);
     check("Activity ownership NOT reassigned", (await prisma.projectActivity.findUniqueOrThrow({ where: { id: act.id } })).ownerId === o1.id);
 
-    console.log("\n=== Standalone unchanged ===\n");
+    console.log("\n=== Standalone (manual) — Owner(s) editable since 2026-12-22 ===\n");
     as(editor);
     const sa = await patch(standalone.id, { ownerIds: [o2.id] });
-    check("Standalone Project: ownerIds ignored (200, owner still the creator)", sa.status === 200 && JSON.stringify(await ownersOf(standalone.id)) === JSON.stringify({ ownerId: editor.id, owners: [editor.id] }));
+    // Superseded 2026-12-22 (owner-approved "Editable Owners for Manual
+    // Projects"): a manual Project's Owner(s) are now editable with the same
+    // edit gate — previously ownerIds was ignored here.
+    check("Standalone Project: ownerIds applied (200, creator replaced, primary = first remaining)", sa.status === 200 && JSON.stringify(await ownersOf(standalone.id)) === JSON.stringify({ ownerId: o2.id, owners: [o2.id] }));
 
     const editSrc = await fs.readFile("app/(main)/projects/[id]/edit/page.tsx", "utf8");
-    check("Edit page: Owner(s) picker lives in the Request-origin-only section and ownerIds is sent only there", /\{projectRequestId && \([\s\S]*?<ProjectOwnersPicker/.test(editSrc) && /expectedTotalInitialDaysOverride: expectedOverride\.value,\s*ownerIds: Array\.from\(selectedOwnerIds\)/.test(editSrc));
+    check("Edit page: request-origin Owner(s) picker stays in its Request Setup section (ownerIds in its block); manual Projects get their own picker (2026-12-22)", /\{projectRequestId && \([\s\S]*?<ProjectOwnersPicker/.test(editSrc) && /expectedTotalInitialDaysOverride: expectedOverride\.value,\s*ownerIds: Array\.from\(selectedOwnerIds\)/.test(editSrc) && /\{!projectRequestId && <ProjectOwnersPicker/.test(editSrc));
   } finally {
     const steps: [string, () => Promise<unknown>][] = [
       ["activities", () => prisma.projectActivity.deleteMany({ where: { id: { in: ids.activities } } })],

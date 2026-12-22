@@ -617,6 +617,13 @@ export interface NavVisibilityFlags {
    */
   canViewProjectLists: boolean;
   canViewActivities: boolean;
+  /**
+   * All Activities / My Activities (pages, sidebar entries, prefetch):
+   * canViewActivities OR read-only ownership of a manual Activity
+   * (owner-approved 2026-12-22). Separate flag: canViewActivities still gates
+   * the Activity Gantt and every other surface exactly as before.
+   */
+  canViewActivityLists: boolean;
   canViewGoals: boolean;
   /**
    * Gates the "Project Gantt"/"Activity Gantt" sidebar entries specifically
@@ -768,6 +775,7 @@ export const getNavVisibilityFlags = cache(async (
       canViewProjects: true,
       canViewProjectLists: true,
       canViewActivities: true,
+      canViewActivityLists: true,
       canViewGoals: true,
       canViewProjectGantt: canViewGantt,
       canViewActivityGantt: canViewGantt,
@@ -864,14 +872,20 @@ export const getNavVisibilityFlags = cache(async (
   // Read-only Project Management visibility grants (pm-visibility-service)
   // open the Projects / Activities READ surfaces — never a create flag.
   // Dynamic import: pm-visibility-service itself imports this module.
-  const { getEffectivePmVisibility, hasAnyProjectVisibility, hasAnyActivityVisibility } = await import("@/lib/services/pm-visibility-service");
+  const { getEffectivePmVisibility, hasAnyProjectVisibility, hasAnyActivityVisibility, ownsAnyManualProject, ownsAnyManualActivity } = await import("@/lib/services/pm-visibility-service");
   const pmVisibility = await getEffectivePmVisibility(userId, role);
   const canViewProjectsEffective = canViewProjects || hasAnyProjectVisibility(pmVisibility);
   const canViewActivitiesEffective = canViewActivities || hasAnyActivityVisibility(pmVisibility);
   // Personal record-level access — only queried when module access is absent.
+  // Read-only ownership of a manual Project counts too (owner-approved
+  // 2026-12-22) — list access only, never canViewProjects (Gantt etc.).
   const canViewProjectLists =
     canViewProjectsEffective ||
-    !!(await prisma.project.findFirst({ where: buildRecordLevelProjectReadWhere(userId), select: { id: true } }));
+    !!(await prisma.project.findFirst({ where: buildRecordLevelProjectReadWhere(userId), select: { id: true } })) ||
+    (await ownsAnyManualProject(userId));
+  // All / My Activities: module access OR read-only ownership of a manual
+  // Activity. canViewActivities (Activity Gantt etc.) is never widened by it.
+  const canViewActivityLists = canViewActivitiesEffective || (await ownsAnyManualActivity(userId));
 
   return {
     canViewAdminSubDepartments: accessibleSubDeptDepartments.length > 0,
@@ -883,6 +897,7 @@ export const getNavVisibilityFlags = cache(async (
     canViewProjects: canViewProjectsEffective,
     canViewProjectLists,
     canViewActivities: canViewActivitiesEffective,
+    canViewActivityLists,
     canViewGoals,
     canViewProjectGantt: canViewGantt && canViewProjectsEffective,
     canViewActivityGantt: canViewGantt && canViewActivitiesEffective,
