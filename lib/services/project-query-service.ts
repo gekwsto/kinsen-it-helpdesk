@@ -21,6 +21,7 @@
  * statuses per department), never by row count. No project/activity rows
  * are ever loaded into memory to be filtered client-side.
  */
+import { dateStatusWhere, parseDateStatus } from "@/lib/date-status-filter";
 import { prisma } from "@/lib/prisma";
 import {
   getProjectTerminalConfigsForDepartments,
@@ -278,6 +279,10 @@ export interface ProjectListFilterParams {
   expectedStartDateBefore?: string;
   expectedFinishDateAfter?: string;
   expectedFinishDateBefore?: string;
+  /** "none" | "partial" | "complete" on the stored startDate / endDate pair (omitted / other = Any dates). */
+  actualDateStatus?: string;
+  /** "none" | "partial" | "complete" on the stored expectedStartDate / expectedFinishDate pair. */
+  expectedDateStatus?: string;
   hasActivities?: string;
   activityStatus?: string;
   activityOverdue?: string;
@@ -408,6 +413,12 @@ export async function buildProjectListQuery(
   if (expectedFinishAfter || expectedFinishBefore) {
     andConditions.push({ expectedFinishDate: { ...(expectedFinishAfter ? { gte: expectedFinishAfter } : {}), ...(expectedFinishBefore ? { lte: expectedFinishBefore } : {}) } });
   }
+  // Date Status (lib/date-status-filter.ts) — each date group on its own
+  // stored fields; AND-ed, so a contradictory combination only narrows.
+  const actualStatusWhere = dateStatusWhere("startDate", "endDate", parseDateStatus(params.actualDateStatus));
+  if (actualStatusWhere) andConditions.push(actualStatusWhere);
+  const expectedStatusWhere = dateStatusWhere("expectedStartDate", "expectedFinishDate", parseDateStatus(params.expectedDateStatus));
+  if (expectedStatusWhere) andConditions.push(expectedStatusWhere);
 
   // A snapshot (spread copy), not a live reference — see the identical
   // rationale this had inline on the page before extraction: a LATER

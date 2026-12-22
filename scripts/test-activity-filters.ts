@@ -261,6 +261,31 @@ async function main() {
       check("E15 sortBy=expectedStartDate desc -> a2, a1, a4, then nulls last (id tie-break)", (await ids({ sortBy: "expectedStartDate", sortOrder: "desc" })).join(",") === [a2.id, a1.id, a4.id, ...nullsTail].join(","));
       const r = await callPage({ page: "9", expectedFinishDateAfter: "2031-03-31" });
       check("E16 out-of-range page redirect keeps the expected filter in the URL", "redirectTo" in r && r.redirectTo.includes("expectedFinishDateAfter=2031-03-31") && r.redirectTo.includes("page=1"));
+      // ── Actual / Expected Date Status (stored pairs only, never substituted) ──
+      // Actual (startDate/dueDate): a1 none, a2 start only, a3 due only, a4 (standalone) both, a5 both.
+      // Expected (from above): a1 both, a2 start only, a3 finish only, a4 both, a5 none.
+      await prisma.projectActivity.update({ where: { id: a1.id }, data: { startDate: null, dueDate: null } });
+      await prisma.projectActivity.update({ where: { id: a2.id }, data: { startDate: D("2030-05-01"), dueDate: null } });
+      await prisma.projectActivity.update({ where: { id: a3.id }, data: { startDate: null, dueDate: D("2030-06-01") } });
+      await prisma.projectActivity.update({ where: { id: a4.id }, data: { startDate: D("2030-01-01"), dueDate: D("2030-02-01") } });
+      check("DS1 actualDateStatus=none -> a1", same(await ids({ actualDateStatus: "none" }), [a1.id]));
+      check("DS2 actualDateStatus=partial -> a2 (start only), a3 (due only)", same(await ids({ actualDateStatus: "partial" }), [a2.id, a3.id]));
+      check("DS3 actualDateStatus=complete -> a4 (standalone), a5", same(await ids({ actualDateStatus: "complete" }), [a4.id, a5.id]));
+      check("DS4 expectedDateStatus=none -> a5 (its actual dates never count)", same(await ids({ expectedDateStatus: "none" }), [a5.id]));
+      check("DS5 expectedDateStatus=partial -> a2, a3", same(await ids({ expectedDateStatus: "partial" }), [a2.id, a3.id]));
+      check("DS6 expectedDateStatus=complete -> a1, a4", same(await ids({ expectedDateStatus: "complete" }), [a1.id, a4.id]));
+      check("DS7 actual=complete AND expected=complete -> a4 (standalone included)", same(await ids({ actualDateStatus: "complete", expectedDateStatus: "complete" }), [a4.id]));
+      check("DS8 actual=complete AND expected=none -> a5", same(await ids({ actualDateStatus: "complete", expectedDateStatus: "none" }), [a5.id]));
+      check("DS9 actual=none AND expected=none -> none", same(await ids({ actualDateStatus: "none", expectedDateStatus: "none" }), []));
+      check("DS10 combined with status=IN_PROGRESS -> a2", same(await ids({ expectedDateStatus: "partial", status: "IN_PROGRESS" }), [a2.id]));
+      check("DS11 combined with projectId -> a1 (a4 is standalone)", same(await ids({ expectedDateStatus: "complete", projectId: project.id }), [a1.id]));
+      check("DS12 combined with assignedUserId=assigneeA -> a2 (partial)", same(await ids({ actualDateStatus: "partial", assignedUserId: assigneeA.id }), [a2.id]));
+      check("DS13 contradictory: actual=none + startDateAfter never widens -> none", same(await ids({ actualDateStatus: "none", startDateAfter: "2000-01-01" }), []));
+      check("DS14 contradictory: expected=none + expectedStartDateAfter never widens -> none", same(await ids({ expectedDateStatus: "none", expectedStartDateAfter: "2000-01-01" }), []));
+      check("DS15 unsupported values ignored (all 5)", same(await ids({ actualDateStatus: "bogus", expectedDateStatus: "" }), allIds));
+      const rds = await callPage({ page: "9", actualDateStatus: "complete", expectedDateStatus: "none" });
+      check("DS16 out-of-range page redirect keeps both date-status filters in the URL", "redirectTo" in rds && rds.redirectTo.includes("actualDateStatus=complete") && rds.redirectTo.includes("expectedDateStatus=none") && rds.redirectTo.includes("page=1"));
+      check("DS17 sorting preserved: expected=complete + sortBy=expectedStartDate asc -> a4, a1", (await ids({ expectedDateStatus: "complete", sortBy: "expectedStartDate", sortOrder: "asc" })).join(",") === [a4.id, a1.id].join(","));
       const res = await callPage({ expectedStartDateAfter: "2031-03-01" });
       const [listEl] = "element" in res ? findElementsByType(res.element, ActivityList) : [];
       const row = (listEl?.props.activities as any[] | undefined)?.find((a) => a.id === a1.id);
@@ -280,6 +305,10 @@ async function main() {
     check("Expected date filters cannot widen access (explicit deptA still denied)", "element" in result && findText(result.element, "Access denied") && getActivityIds(result).length === 0);
     result = await callPage({ expectedStartDateAfter: "2000-01-01" });
     check("Expected date filter on deptB default browsing returns none of deptA's activities", getActivityIds(result).every((id) => !allIds.includes(id)));
+    result = await callPage({ departmentId: deptA.id, actualDateStatus: "complete", expectedDateStatus: "complete" });
+    check("Date Status filters cannot widen access (explicit deptA still denied)", "element" in result && findText(result.element, "Access denied") && getActivityIds(result).length === 0);
+    result = await callPage({ actualDateStatus: "complete" });
+    check("Date Status filter on deptB default browsing returns none of deptA's activities", getActivityIds(result).every((id) => !allIds.includes(id)));
 
     console.log("\n4. Keyboard accessibility / clickable card structure (structural check)...\n");
     const { readFileSync } = await import("node:fs");

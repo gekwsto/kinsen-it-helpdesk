@@ -15,6 +15,10 @@
  *  P6. Manipulated URL (inaccessible Department + wide expected window)
  *      surfaces nothing from that Department.
  *  P7. Export honours the expected filters + sort, beyond one page.
+ *  DS. Actual / Expected Date Status dropdowns: rapid changes, "No dates"
+ *      clears + disables only its own range inputs, badge, persistence,
+ *      Reset, contradictory / unsupported / manipulated URLs, pagination and
+ *      (Projects) export parity.
  *  A1–A5. Same for Activities (standalone + Project-linked).
  *  R.  390 / 768 / 1440: no horizontal PAGE overflow; screenshots of both
  *      pages with the filter panel open (written to $SCREENSHOT_DIR when set).
@@ -149,7 +153,10 @@ async function main() {
       const lb = await labels();
       const order = ["Expected starts after", "Expected starts before", "Expected finishes after", "Expected finishes before"];
       const i0 = lb.indexOf(order[0]);
-      check(`${tag}3a. four Expected filters present, in order, right after "Due before"`, i0 > 0 && lb[i0 - 1] === "Due before" && order.every((l, k) => lb[i0 + k] === l), lb.slice(Math.max(0, i0 - 1), i0 + 4));
+      // (Actual / Expected Date Status dropdowns sit at the head of each date group.)
+      check(`${tag}3a. four Expected filters present, in order, after "Due before" + "Expected Date Status"`, i0 > 1 && lb[i0 - 1] === "Expected Date Status" && lb[i0 - 2] === "Due before" && order.every((l, k) => lb[i0 + k] === l), lb.slice(Math.max(0, i0 - 2), i0 + 4));
+      const iS = lb.indexOf("Starts after");
+      check(`${tag}3a2. "Actual Date Status" directly before "Starts after"`, iS > 0 && lb[iS - 1] === "Actual Date Status", lb.slice(Math.max(0, iS - 1), iS + 1));
 
       // Page reset: start on page 2 of the unfiltered (26+ rows) list.
       await page.goto(`${listUrl}&pageSize=20&page=2`, { waitUntil: "domcontentloaded" });
@@ -187,6 +194,78 @@ async function main() {
       await page.getByRole("button", { name: "Reset" }).click();
       await page.waitForURL((u) => ![...u.searchParams.keys()].some((k) => k.startsWith("expected") || k === "search"), { timeout: 30000 });
       check(`${tag}3l. Reset clears the expected filters (bare route)`, new URL(page.url()).search === "", page.url());
+
+      // ── Actual / Expected Date Status ──
+      // Expected: one/early both, s/f partial, none none. Actual: only "none" row has both; others none.
+      const pick = async (key: "actualDateStatus" | "expectedDateStatus", label: string) => {
+        await page.getByTestId(`filter-${key}`).click();
+        await page.getByRole("option", { name: label, exact: true }).click();
+      };
+      const rangeInput = (label: string) => page.locator("div.space-y-1", { has: page.getByText(label, { exact: true }) }).locator("input").first();
+      const coreOf = (t: string[]) => t.filter((x) => core.includes(x));
+      await page.goto(`${listUrl}&pageSize=50&page=2&startDateAfter=2031-01-01&expectedStartDateAfter=2031-01-01`, { waitUntil: "domcontentloaded" });
+      await page.locator("main").waitFor();
+      await openMore();
+      // RAPID: two dropdown selections back to back.
+      await pick("actualDateStatus", "Complete dates");
+      await pick("expectedDateStatus", "No dates");
+      await page.waitForURL((u) => u.searchParams.get("actualDateStatus") === "complete" && u.searchParams.get("expectedDateStatus") === "none", { timeout: 30000 });
+      const d1 = await waitTitles((t) => t.length === 1 && t[0] === X.none);
+      const du = new URL(page.url());
+      check(`${tag}DS1. two rapid dropdown changes both kept in the URL; rows = ${X.none} only`, d1.length === 1 && d1[0] === X.none, { d1, search: du.search });
+      check(`${tag}DS2. "No dates" cleared the Expected ranges only; actual Start range kept; page reset`, !du.searchParams.has("expectedStartDateAfter") && du.searchParams.get("startDateAfter") === "2031-01-01" && !du.searchParams.has("page"), du.search);
+      check(`${tag}DS3. Expected range inputs disabled + empty; actual inputs enabled`, (await page.getByTestId("filter-expectedStartDateAfter").isDisabled()) && (await page.getByTestId("filter-expectedFinishDateBefore").isDisabled()) && (await page.getByTestId("filter-expectedStartDateAfter").inputValue()) === "" && !(await rangeInput("Starts after").isDisabled()) && (await rangeInput("Starts after").inputValue()) === "01/01/2031");
+      await page.getByTestId(isP ? "project-filters-updating" : "activity-filters-updating").waitFor({ state: "detached", timeout: 30000 }).catch(() => undefined);
+      check(`${tag}DS4. active-filter badge counts startDateAfter + both statuses = 3`, (await badge()) === "3", await badge());
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await waitTitles((t) => t.length === 1);
+      await openMore();
+      check(`${tag}DS5. URL persistence: dropdowns show the selections after reload`, (await page.getByTestId("filter-actualDateStatus").innerText()).includes("Complete dates") && (await page.getByTestId("filter-expectedDateStatus").innerText()).includes("No dates"));
+      // Back to Any on Expected re-enables its inputs.
+      await pick("expectedDateStatus", "Any dates");
+      await page.waitForURL((u) => !u.searchParams.has("expectedDateStatus"), { timeout: 30000 });
+      check(`${tag}DS6. "Any dates" removes the param and re-enables the Expected inputs`, !(await page.getByTestId("filter-expectedStartDateAfter").isDisabled()));
+      // Individual options.
+      await page.goto(`${listUrl}&pageSize=50&expectedDateStatus=partial`, { waitUntil: "domcontentloaded" });
+      const dp = coreOf(await waitTitles((t) => t.includes(X.s) && t.includes(X.f)));
+      check(`${tag}DS7. Expected = Incomplete → ${X.s}, ${X.f} (of the core rows)`, same(dp, [X.s, X.f]), dp);
+      await page.goto(`${listUrl}&pageSize=50&expectedDateStatus=complete`, { waitUntil: "domcontentloaded" });
+      const dc = await waitTitles((t) => t.length === 2);
+      check(`${tag}DS8. Expected = Complete → ${X.one}, ${X.early}`, same(dc, [X.one, X.early]), dc);
+      await page.goto(`${listUrl}&pageSize=50&actualDateStatus=none&expectedDateStatus=none`, { waitUntil: "domcontentloaded" });
+      await page.getByText(/No (projects|activities) match/i).first().waitFor({ timeout: 60000 }).catch(() => undefined);
+      check(`${tag}DS9. Actual = None AND Expected = None → no row (${X.none} has actual dates)`, (await titles()).length === 0, await titles());
+      await page.goto(`${listUrl}&pageSize=50&actualDateStatus=none&startDateAfter=2000-01-01`, { waitUntil: "domcontentloaded" });
+      await page.getByText(/No (projects|activities) match/i).first().waitFor({ timeout: 60000 }).catch(() => undefined);
+      check(`${tag}DS10. contradictory URL (No dates + a Start range) never widens → no row`, (await titles()).length === 0, await titles());
+      await page.goto(`${listUrl}&pageSize=50&actualDateStatus=bogus`, { waitUntil: "domcontentloaded" });
+      check(`${tag}DS11. unsupported value ignored, no error`, coreOf(await waitTitles((t) => core.every((c) => t.includes(c)))).length === 5);
+      await page.goto(`${BASE}/${kind}?departmentId=${H.id}&actualDateStatus=none&expectedDateStatus=complete`, { waitUntil: "domcontentloaded" });
+      await page.locator("main").waitFor();
+      await page.waitForLoadState("networkidle").catch(() => undefined);
+      check(`${tag}DS12. inaccessible Department + date status → nothing from it`, !(await page.locator("main").innerText()).includes(`${T} Hidden`));
+      // Reset
+      await page.goto(`${listUrl}&actualDateStatus=none&expectedDateStatus=partial`, { waitUntil: "domcontentloaded" });
+      await waitTitles((t) => t.length >= 1);
+      await page.getByRole("button", { name: "Reset" }).click();
+      await page.waitForURL((u) => !u.searchParams.has("actualDateStatus") && !u.searchParams.has("expectedDateStatus") && !u.searchParams.has("search"), { timeout: 30000 });
+      check(`${tag}DS13. Reset clears both date-status filters (bare route)`, new URL(page.url()).search === "", page.url());
+      if (isP) {
+        // Pagination over the filtered set: s, f + 21 fillers (expected start only) = 23.
+        await page.goto(`${listUrl}&expectedDateStatus=partial&actualDateStatus=none&pageSize=20&sortBy=expectedStartDate&sortOrder=asc`, { waitUntil: "domcontentloaded" });
+        const pp1 = await waitTitles((t) => t.length === 20);
+        await page.goto(`${listUrl}&expectedDateStatus=partial&actualDateStatus=none&pageSize=20&sortBy=expectedStartDate&sortOrder=asc&page=2`, { waitUntil: "domcontentloaded" });
+        const pp2 = await waitTitles((t) => t.length === 3);
+        check("PDS14. filtered pagination 20 + 3 (P2, P3 + 21 fillers), no overlap", pp1.length === 20 && pp2.length === 3 && new Set([...pp1, ...pp2]).size === 23, [pp1.length, pp2.length]);
+        await page.goto(`${listUrl}&expectedDateStatus=partial&actualDateStatus=none&pageSize=20&sortBy=expectedStartDate&sortOrder=asc`, { waitUntil: "domcontentloaded" });
+        await waitTitles((t) => t.length === 20);
+        const [dl] = await Promise.all([page.waitForEvent("download", { timeout: 60000 }), page.getByTestId("export-projects-button").click()]);
+        const wbs = new ExcelJS.Workbook();
+        await wbs.xlsx.load((await readFile((await dl.path())!)) as any);
+        const ex: string[] = [];
+        wbs.getWorksheet("Projects")!.eachRow((row, n) => { if (n > 1) ex.push(String(row.getCell(1).value).replace(`${T} `, "")); });
+        check("PDS15. export = full filtered set (23) in list order, beyond one page", ex.length === 23 && JSON.stringify(ex.slice(0, 20)) === JSON.stringify(pp1) && JSON.stringify(ex.slice(20)) === JSON.stringify(pp2), [ex.length]);
+      }
 
       // Sort by header
       await page.goto(`${listUrl}&pageSize=50`, { waitUntil: "domcontentloaded" });

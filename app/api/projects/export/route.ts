@@ -62,6 +62,8 @@ export async function GET(request: NextRequest) {
     expectedStartDateBefore: searchParams.get("expectedStartDateBefore") ?? undefined,
     expectedFinishDateAfter: searchParams.get("expectedFinishDateAfter") ?? undefined,
     expectedFinishDateBefore: searchParams.get("expectedFinishDateBefore") ?? undefined,
+    actualDateStatus: searchParams.get("actualDateStatus") ?? undefined,
+    expectedDateStatus: searchParams.get("expectedDateStatus") ?? undefined,
     hasActivities: searchParams.get("hasActivities") ?? undefined,
     activityStatus: searchParams.get("activityStatus") ?? undefined,
     activityOverdue: searchParams.get("activityOverdue") ?? undefined,

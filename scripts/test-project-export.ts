@@ -328,6 +328,33 @@ async function main() {
       check("X8 export columns unchanged (Expected Start/Finish present; Requester between Members and Activities)", header.includes("Expected Start") && header.includes("Expected Finish") && iR === iM + 1 && iA === iR + 1 && !header.includes("Expected Date Range"));
     }
 
+    console.log("\n5c. Actual / Expected Date Status filters are honored, full set, parity with the list query...\n");
+    {
+      const [q0, q1, q2, q3] = pagProjects;
+      const base = `?search=${encodeURIComponent(pagTag)}&departmentId=${deptA.id}`;
+      const exportTitles = async (q: string) => readSheetTitles(Buffer.from(await (await callListExport(base + q)).arrayBuffer()), "Projects");
+      const same = (a: string[], b: string[]) => [...a].sort().join(",") === [...b].sort().join(",");
+      // Expected dates as set in 5b: q0, q2 both; q1 start only; q3 finish only; the other 21 none.
+      check("XS1 expectedDateStatus=complete -> q0, q2", same(await exportTitles("&expectedDateStatus=complete"), [q0.title, q2.title]));
+      check("XS2 expectedDateStatus=partial -> q1, q3", same(await exportTitles("&expectedDateStatus=partial"), [q1.title, q3.title]));
+      check("XS3 expectedDateStatus=none -> the other 21 (no pagination)", (await exportTitles("&expectedDateStatus=none")).length === 21);
+      check("XS4 unsupported value ignored -> all 25", (await exportTitles("&expectedDateStatus=bogus&actualDateStatus=1")).length === 25);
+      const { buildProjectListQuery } = await import("@/lib/services/project-query-service");
+      let parity = true;
+      const detail: string[] = [];
+      for (const actual of ["", "none", "partial", "complete"]) {
+        for (const expected of ["", "none", "partial", "complete"]) {
+          const listQ = await buildProjectListQuery(adminUser.id, Role.ADMIN, deptA.id, { search: pagTag, actualDateStatus: actual || undefined, expectedDateStatus: expected || undefined, sortBy: "expectedStartDate", sortOrder: "asc" });
+          if (listQ.denied) { parity = false; continue; }
+          const rows = (await prisma.project.findMany({ where: listQ.where, orderBy: listQ.orderBy as any, select: { title: true } })).map((r) => r.title);
+          const ex = await exportTitles(`${actual ? `&actualDateStatus=${actual}` : ""}${expected ? `&expectedDateStatus=${expected}` : ""}&sortBy=expectedStartDate&sortOrder=asc`);
+          if (rows.join("|") !== ex.join("|")) { parity = false; detail.push(`${actual}/${expected}: list ${rows.length} vs export ${ex.length}`); }
+        }
+      }
+      check("XS5 all 16 Actual x Expected status combinations: export rows/order == canonical list query", parity, detail.join("; "));
+      check("XS6 contradictory URL (expectedDateStatus=none + expectedStartDateAfter) never widens -> 0", (await exportTitles("&expectedDateStatus=none&expectedStartDateAfter=2000-01-01")).length === 0);
+    }
+
     console.log("\n6. Detail export — 3 worksheets, correct Financials totals, Activities rows...\n");
     res = await callDetailExport(p1.id);
     check("Detail export responds 200", res.status === 200);

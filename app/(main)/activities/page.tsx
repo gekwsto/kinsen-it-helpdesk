@@ -1,3 +1,4 @@
+import { dateStatusWhere, parseDateStatus } from "@/lib/date-status-filter";
 import { auth } from "@/lib/auth";
 import { hasAnyActivityExtraRead, ownsAnyManualActivity, buildActivityReadListWhere, buildProjectReadListWhere, getEffectivePmVisibility, hasAnyActivityVisibility, restrictedProjectActivityIds, RESTRICTED_PROJECT_TITLE, withGrantedDepartmentOptions } from "@/lib/services/pm-visibility-service";
 import { prisma } from "@/lib/prisma";
@@ -95,6 +96,10 @@ interface SearchParams {
   expectedStartDateBefore?: string;
   expectedFinishDateAfter?: string;
   expectedFinishDateBefore?: string;
+  /** "none" | "partial" | "complete" on the stored startDate / dueDate pair (omitted / other = Any dates). */
+  actualDateStatus?: string;
+  /** "none" | "partial" | "complete" on the stored expectedStartDate / expectedFinishDate pair. */
+  expectedDateStatus?: string;
 }
 
 const ACTIVITY_STATUS_VALUES = new Set<string>(Object.values(ActivityStatus));
@@ -223,6 +228,12 @@ export default async function ActivitiesPage({
   if (expectedFinishAfter || expectedFinishBefore) {
     andConditions.push({ expectedFinishDate: { ...(expectedFinishAfter ? { gte: expectedFinishAfter } : {}), ...(expectedFinishBefore ? { lte: expectedFinishBefore } : {}) } });
   }
+  // Date Status (lib/date-status-filter.ts) — each date group on its own
+  // stored fields; AND-ed, so a contradictory combination only narrows.
+  const actualStatusWhere = dateStatusWhere("startDate", "dueDate", parseDateStatus(params.actualDateStatus));
+  if (actualStatusWhere) andConditions.push(actualStatusWhere);
+  const expectedStatusWhere = dateStatusWhere("expectedStartDate", "expectedFinishDate", parseDateStatus(params.expectedDateStatus));
+  if (expectedStatusWhere) andConditions.push(expectedStatusWhere);
 
   // Origin — canonical rule is activity.project.projectRequestId != null,
   // the SAME relation path every existing isRequestOrigin derivation in

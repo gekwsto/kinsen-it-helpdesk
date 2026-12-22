@@ -1,6 +1,7 @@
 "use client";
 
 import { DateInput } from "@/components/ui/date-input";
+import { DATE_STATUS_OPTIONS, parseDateStatus } from "@/lib/date-status-filter";
 import { useState, useEffect } from "react";
 import { useUrlFilterNavigation } from "@/hooks/use-url-filter-navigation";
 import { FiltersUpdating } from "@/components/shared/filters-updating";
@@ -45,6 +46,7 @@ interface ActivityFiltersProps {
 
 /** Expected-date filter params (stored ProjectActivity.expectedStartDate / expectedFinishDate, date-only, inclusive). */
 const EXPECTED_DATE_PARAMS = ["expectedStartDateAfter", "expectedStartDateBefore", "expectedFinishDateAfter", "expectedFinishDateBefore"] as const;
+const ACTUAL_RANGE_PARAMS = ["startDateAfter", "startDateBefore", "dueDateAfter", "dueDateBefore"] as const;
 
 /**
  * URL-driven filter bar for the All Activities list — same architecture as
@@ -74,7 +76,9 @@ export function ActivityFilters({ options, renderedQuery }: ActivityFiltersProps
       searchParams.get("startDateBefore") ||
       searchParams.get("dueDateAfter") ||
       searchParams.get("dueDateBefore") ||
-      EXPECTED_DATE_PARAMS.some((k) => searchParams.get(k))
+      EXPECTED_DATE_PARAMS.some((k) => searchParams.get(k)) ||
+      !!parseDateStatus(searchParams.get("actualDateStatus")) ||
+      !!parseDateStatus(searchParams.get("expectedDateStatus"))
     )
   );
 
@@ -84,6 +88,16 @@ export function ActivityFilters({ options, renderedQuery }: ActivityFiltersProps
 
   // Every filter change invalidates the current page.
   const push = (updates: Record<string, string | null>) => navigate({ ...updates, page: null });
+
+  // Date Status (lib/date-status-filter.ts): "No dates" clears and disables
+  // only its own group's range inputs — the other date group is untouched.
+  const actualNone = parseDateStatus(get("actualDateStatus")) === "none";
+  const expectedNone = parseDateStatus(get("expectedDateStatus")) === "none";
+  const handleDateStatus = (key: "actualDateStatus" | "expectedDateStatus", value: string) => {
+    const status = parseDateStatus(value) ?? null;
+    const ranges = key === "actualDateStatus" ? ACTUAL_RANGE_PARAMS : EXPECTED_DATE_PARAMS;
+    push({ [key]: status, ...(status === "none" ? Object.fromEntries(ranges.map((k) => [k, null])) : {}) });
+  };
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -148,6 +162,8 @@ export function ActivityFilters({ options, renderedQuery }: ActivityFiltersProps
     get("dueDateAfter"),
     get("dueDateBefore"),
     ...EXPECTED_DATE_PARAMS.map((k) => get(k)),
+    parseDateStatus(get("actualDateStatus")) ? "1" : "",
+    parseDateStatus(get("expectedDateStatus")) ? "1" : "",
   ].filter(Boolean).length;
 
   const hasAnyFilter = !!(get("search") || activeFilterCount > 0);
@@ -374,38 +390,72 @@ export function ActivityFilters({ options, renderedQuery }: ActivityFiltersProps
             )}
 
             <div className="space-y-1">
+              <Label className="text-xs text-muted-foreground">Actual Date Status</Label>
+              <Select value={parseDateStatus(get("actualDateStatus")) ?? "any"} onValueChange={(v) => handleDateStatus("actualDateStatus", v)}>
+                <SelectTrigger className="h-8 text-xs" aria-label="Actual Date Status" data-testid="filter-actualDateStatus">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="any">Any dates</SelectItem>
+                  {DATE_STATUS_OPTIONS.map((o) => (
+                    <SelectItem key={o.value} value={o.value}>
+                      {o.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="space-y-1">
               <Label className="text-xs text-muted-foreground">Starts after</Label>
-              <DateInput className="h-8 text-xs" value={get("startDateAfter")} onChange={(e) => push({ startDateAfter: e.target.value || null })} />
+              <DateInput className="h-8 text-xs" disabled={actualNone} value={get("startDateAfter")} onChange={(e) => push({ startDateAfter: e.target.value || null })} />
             </div>
             <div className="space-y-1">
               <Label className="text-xs text-muted-foreground">Starts before</Label>
-              <DateInput className="h-8 text-xs" value={get("startDateBefore")} onChange={(e) => push({ startDateBefore: e.target.value || null })} />
+              <DateInput className="h-8 text-xs" disabled={actualNone} value={get("startDateBefore")} onChange={(e) => push({ startDateBefore: e.target.value || null })} />
             </div>
             <div className="space-y-1">
               <Label className="text-xs text-muted-foreground">Due after</Label>
-              <DateInput className="h-8 text-xs" value={get("dueDateAfter")} onChange={(e) => push({ dueDateAfter: e.target.value || null })} />
+              <DateInput className="h-8 text-xs" disabled={actualNone} value={get("dueDateAfter")} onChange={(e) => push({ dueDateAfter: e.target.value || null })} />
             </div>
             <div className="space-y-1">
               <Label className="text-xs text-muted-foreground">Due before</Label>
-              <DateInput className="h-8 text-xs" value={get("dueDateBefore")} onChange={(e) => push({ dueDateBefore: e.target.value || null })} />
+              <DateInput className="h-8 text-xs" disabled={actualNone} value={get("dueDateBefore")} onChange={(e) => push({ dueDateBefore: e.target.value || null })} />
+            </div>
+
+            <div className="space-y-1">
+              <Label className="text-xs text-muted-foreground">Expected Date Status</Label>
+              <Select value={parseDateStatus(get("expectedDateStatus")) ?? "any"} onValueChange={(v) => handleDateStatus("expectedDateStatus", v)}>
+                <SelectTrigger className="h-8 text-xs" aria-label="Expected Date Status" data-testid="filter-expectedDateStatus">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="any">Any dates</SelectItem>
+                  {DATE_STATUS_OPTIONS.map((o) => (
+                    <SelectItem key={o.value} value={o.value}>
+                      {o.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
 
             {/* Expected date range (stored expected dates only — never actual dates) */}
             <div className="space-y-1">
               <Label className="text-xs text-muted-foreground">Expected starts after</Label>
-              <DateInput className="h-8 text-xs" data-testid="filter-expectedStartDateAfter" value={get("expectedStartDateAfter")} onChange={(e) => push({ expectedStartDateAfter: e.target.value || null })} />
+              <DateInput className="h-8 text-xs" data-testid="filter-expectedStartDateAfter" disabled={expectedNone} value={get("expectedStartDateAfter")} onChange={(e) => push({ expectedStartDateAfter: e.target.value || null })} />
             </div>
             <div className="space-y-1">
               <Label className="text-xs text-muted-foreground">Expected starts before</Label>
-              <DateInput className="h-8 text-xs" data-testid="filter-expectedStartDateBefore" value={get("expectedStartDateBefore")} onChange={(e) => push({ expectedStartDateBefore: e.target.value || null })} />
+              <DateInput className="h-8 text-xs" data-testid="filter-expectedStartDateBefore" disabled={expectedNone} value={get("expectedStartDateBefore")} onChange={(e) => push({ expectedStartDateBefore: e.target.value || null })} />
             </div>
             <div className="space-y-1">
               <Label className="text-xs text-muted-foreground">Expected finishes after</Label>
-              <DateInput className="h-8 text-xs" data-testid="filter-expectedFinishDateAfter" value={get("expectedFinishDateAfter")} onChange={(e) => push({ expectedFinishDateAfter: e.target.value || null })} />
+              <DateInput className="h-8 text-xs" data-testid="filter-expectedFinishDateAfter" disabled={expectedNone} value={get("expectedFinishDateAfter")} onChange={(e) => push({ expectedFinishDateAfter: e.target.value || null })} />
             </div>
             <div className="space-y-1">
               <Label className="text-xs text-muted-foreground">Expected finishes before</Label>
-              <DateInput className="h-8 text-xs" data-testid="filter-expectedFinishDateBefore" value={get("expectedFinishDateBefore")} onChange={(e) => push({ expectedFinishDateBefore: e.target.value || null })} />
+              <DateInput className="h-8 text-xs" data-testid="filter-expectedFinishDateBefore" disabled={expectedNone} value={get("expectedFinishDateBefore")} onChange={(e) => push({ expectedFinishDateBefore: e.target.value || null })} />
             </div>
           </div>
 
