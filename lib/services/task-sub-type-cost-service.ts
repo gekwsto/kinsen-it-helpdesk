@@ -143,8 +143,8 @@ export async function propagateTaskSubTypeCost(tx: Tx, taskSubTypeId: string, ne
     await tx.projectActivity.updateMany({ where: { id: { in: toUpdate.map((a) => a.id) }, taskSubTypeId }, data: { taskSubTypeCost: newCost } });
   }
   const dec = (v: string | null) => (v === null ? null : new Prisma.Decimal(v));
-  const before = computeProjectFinancials(toUpdate.map((a) => ({ taskSubTypeCost: dec(a.taskSubTypeCost), expectedDays: a.expectedDays, actualDays: a.actualDays })));
-  const after = computeProjectFinancials(toUpdate.map((a) => ({ taskSubTypeCost: newCost, expectedDays: a.expectedDays, actualDays: a.actualDays })));
+  const before = computeProjectFinancials(toUpdate.map((a) => ({ taskSubTypeCost: dec(a.taskSubTypeCost), expectedDays: a.expectedDays, actualDays: a.actualDays, status: a.status })));
+  const after = computeProjectFinancials(toUpdate.map((a) => ({ taskSubTypeCost: newCost, expectedDays: a.expectedDays, actualDays: a.actualDays, status: a.status })));
   summary.updated = toUpdate.length;
   summary.affectedProjectIds = Array.from(new Set(toUpdate.map((a) => a.projectId).filter((x): x is string => !!x))).sort();
   summary.estimatedCostBefore = before.estimatedCost.toFixed(2);

@@ -356,7 +356,7 @@ export function ActivityList({ activities: initialActivities, defaultView = "gri
                       .join("  ·  ")}
                   />
                 )}
-                {previewTarget.actualDays !== null && <PreviewField label="Actual Days" value={`${previewTarget.actualDays} day(s)`} />}
+                {previewTarget.actualDays !== null && <PreviewField label="Total Actual Days" value={`${previewTarget.actualDays} working day(s)`} />}
                 {estimatedCostLine && <PreviewField label="Cost" value={estimatedCostLine} />}
                 <PreviewField
                   label="Related Users"

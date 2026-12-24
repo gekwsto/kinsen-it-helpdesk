@@ -6,11 +6,12 @@
  *  T2. Toggle ON: URL gains eligible=1; the eligible non-participant appears
  *      exactly once with the "Eligible" marker; participants are unmarked
  *      and not duplicated; another department's eligible member is absent.
- *  T3. Drag-reassign the activity onto the previously non-participating
- *      eligible user: one PATCH, 200, assignedUserIds = [that user]; DB updated.
- *  T4. After reassignment they participate: with the toggle OFF they keep a
- *      row (unmarked) and the bar sits on it; the former assignee, no longer
- *      participating, has no row.
+ *  T3. Drag the activity onto the previously non-participating eligible
+ *      user: one PATCH, 200, ownerId = that user (Owner-based board,
+ *      owner-approved 2026-12-24); Related Users untouched; DB updated.
+ *  T4. After the move they OWN it: with the toggle OFF they keep a row
+ *      (unmarked) and the bar sits on it; the former Owner — still a Related
+ *      User of the Activity — has no row (Related Users never qualify).
  *  T5. Scope isolation: department B's board (ON) shows its own eligible
  *      member and none of department A's people.
  *  T6. Reset filters keeps the toggle (it's a view preference, not a filter).
@@ -68,7 +69,7 @@ async function main() {
   await attachOwnDepartmentWorkspaces({ projectIds: [project.id] });
   const activity = await fixtureCreateActivity(prisma, {
     data: { title: `BVET Bar ${RUN}`, projectId: project.id, departmentId: deptA.id, status: ActivityStatus.IN_PROGRESS,
-      startDate: today, dueDate: today, assignedUsers: { connect: [{ id: assignee.id }] } },
+      startDate: today, dueDate: today, ownerId: assignee.id, assignedUsers: { connect: [{ id: assignee.id }] } },
   });
   await attachOwnDepartmentWorkspaces({ activityIds: [activity.id] });
   const N = { owner: owner.name!, assignee: assignee.name!, eligible: eligible.name!, otherDept: otherDept.name! };
@@ -105,7 +106,7 @@ async function main() {
     let names = await rowNames();
     check("T1a. switch is OFF by default", (await switchState()) === "false");
     // Strict rule: department membership AND Activity participation — the non-member Project owner never qualifies.
-    check("T1b. the member assignee has a row; the non-member Project owner has none", names.includes(N.assignee) && !names.includes(N.owner), names);
+    check("T1b. the member Activity Owner has a row; the non-member Project owner has none", names.includes(N.assignee) && !names.includes(N.owner), names);
     check("T1c. eligible non-participant has NO row", !names.includes(N.eligible), names);
     check("T1d. no 'Eligible' marker anywhere", (await page.getByTestId("rp-eligible-marker").count()) === 0);
     if (SHOTS) await page.screenshot({ path: `${SHOTS}/rp-eligible-off.png` });
@@ -142,19 +143,19 @@ async function main() {
     await response;
     check("T3a. exactly one PATCH, 200", patches.length === 1 && patches[0].status === 200, patches);
     const body = patches[0] ? JSON.parse(patches[0].body) : {};
-    check("T3b. PATCH reassigns to the eligible user, dates unchanged", JSON.stringify(body.assignedUserIds) === JSON.stringify([eligible.id]) && body.startDate === today.toISOString(), body);
-    const db = await prisma.projectActivity.findUnique({ where: { id: activity.id }, select: { assignedUsers: { select: { id: true } }, startDate: true } });
-    check("T3c. DB: assigned to the eligible user only", JSON.stringify(db?.assignedUsers.map((u) => u.id)) === JSON.stringify([eligible.id]) && db?.startDate?.getTime() === today.getTime());
+    check("T3b. PATCH changes the Owner to the eligible user (ownerId), never sends Related Users; dates unchanged", body.ownerId === eligible.id && !("assignedUserIds" in body) && body.startDate === today.toISOString(), body);
+    const db = await prisma.projectActivity.findUnique({ where: { id: activity.id }, select: { ownerId: true, assignedUsers: { select: { id: true } }, startDate: true } });
+    check("T3c. DB: Owner = the eligible user; Related Users unchanged (still the former Owner only)", db?.ownerId === eligible.id && JSON.stringify(db?.assignedUsers.map((u) => u.id)) === JSON.stringify([assignee.id]) && db?.startDate?.getTime() === today.getTime(), db);
 
     console.log("\n=== T4. Now a participant — toggle OFF ===\n");
     await page.goto(boardUrl(deptA.id, false));
     await waitReady(`BVET Bar ${RUN}`);
     names = await rowNames();
-    check("T4a. previously eligible user keeps a row with the toggle OFF", names.includes(N.eligible), names);
-    check("T4b. ...unmarked (participant now)", (await markerCount(N.eligible)) === 0 && (await page.getByTestId("rp-eligible-marker").count()) === 0);
-    check("T4c. former assignee (no longer participating) has no row", !names.includes(N.assignee), names);
+    check("T4a. previously eligible user (now the Owner) keeps a row with the toggle OFF", names.includes(N.eligible), names);
+    check("T4b. ...unmarked (Owner now)", (await markerCount(N.eligible)) === 0 && (await page.getByTestId("rp-eligible-marker").count()) === 0);
+    check("T4c. former Owner — still a Related User — has no row", !names.includes(N.assignee), names);
     const [barBox, eligRow] = await Promise.all([page.getByText(`BVET Bar ${RUN}`, { exact: false }).first().boundingBox(), rowOf(N.eligible).boundingBox()]);
-    check("T4d. the bar sits on the new assignee's row", !!barBox && !!eligRow && Math.abs(barBox.y + barBox.height / 2 - (eligRow.y + eligRow.height / 2)) < 40, { barBox, eligRow });
+    check("T4d. the bar sits on the new Owner's row", !!barBox && !!eligRow && Math.abs(barBox.y + barBox.height / 2 - (eligRow.y + eligRow.height / 2)) < 40, { barBox, eligRow });
     if (SHOTS) await page.screenshot({ path: `${SHOTS}/rp-eligible-after.png` });
 
     console.log("\n=== T5. Scope isolation (department B, ON) ===\n");

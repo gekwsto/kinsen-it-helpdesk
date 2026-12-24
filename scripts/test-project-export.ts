@@ -167,6 +167,10 @@ async function main() {
         taskSubTypeCost: 100,
         expectedDays: 5,
         actualDays: 3,
+        // Actual Cost is recognized only while COMPLETED.
+        status: "COMPLETED",
+        isCompleted: true,
+        completedAt: new Date("2026-10-01T10:00:00Z"),
       },
     });
     await attachOwnDepartmentWorkspaces({ activityIds: [a1.id] });
@@ -179,6 +183,10 @@ async function main() {
         taskSubTypeCost: 250,
         expectedDays: 2,
         actualDays: 2,
+        // Actual Cost is recognized only while COMPLETED.
+        status: "COMPLETED",
+        isCompleted: true,
+        completedAt: new Date("2026-10-01T10:00:00Z"),
       },
     });
     await attachOwnDepartmentWorkspaces({ activityIds: [a2.id] });

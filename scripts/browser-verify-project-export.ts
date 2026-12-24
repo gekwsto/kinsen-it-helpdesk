@@ -18,6 +18,7 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-project-export.ts
  */
+import { browserTestEmail, browserTestPassword } from "./browser-test-credentials";
 import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { chromium, type Page } from "playwright";
@@ -28,8 +29,8 @@ import { createDepartment } from "@/lib/services/department-service";
 import { ProjectStatus } from "@prisma/client";
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:3000";
-const ADMIN_EMAIL = process.env.VERIFY_EMAIL || "admin@kinsen.gr";
-const ADMIN_PASSWORD = process.env.VERIFY_PASSWORD || "Kinsen123!";
+const ADMIN_EMAIL = browserTestEmail();
+const ADMIN_PASSWORD = browserTestPassword();
 const RUN_ID = Date.now();
 const TAG = `bvpe-${RUN_ID}`;
 
@@ -123,7 +124,7 @@ async function main() {
     // Activities on manualProject for the detail export's Financials sheet:
     // 150/day * 4 expected = 600 estimated, 150 * 2 actual = 300 actual.
     await attachOwnDepartmentWorkspaces({ activityIds: [(await fixtureCreateActivity(prisma, {
-      data: { title: `${TAG} Activity A`, projectId: manualProject.id, departmentId: dept.id, taskSubTypeId: costSubType.id, taskSubTypeCost: 150, expectedDays: 4, actualDays: 2 },
+      data: { title: `${TAG} Activity A`, projectId: manualProject.id, departmentId: dept.id, taskSubTypeId: costSubType.id, taskSubTypeCost: 150, expectedDays: 4, actualDays: 2, status: "COMPLETED", isCompleted: true, completedAt: new Date("2026-10-01T10:00:00Z") } // Actual Cost is recognized only while COMPLETED,
     })).id] });
 
     const browserContext = await browser.newContext({ viewport: { width: 1440, height: 1000 }, acceptDownloads: true });

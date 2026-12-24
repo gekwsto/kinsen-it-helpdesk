@@ -14,6 +14,7 @@
  *
  * Usage: BASE_URL=http://localhost:3001 npx tsx scripts/browser-verify-project-feedback-post-submit.ts
  */
+import { browserTestEmail } from "./browser-test-credentials";
 import { fixtureCreateProject, attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { chromium, type Page } from "playwright";
 import { prisma } from "@/lib/prisma";
@@ -65,7 +66,7 @@ async function main() {
     };
     const dept = await createDepartment({ name: `${TAG} Dept`, slug: `bv-fbpost-${RUN_ID}` });
     ids.depts.push(dept.id);
-    const admin = await prisma.user.findUniqueOrThrow({ where: { email: "admin@kinsen.gr" }, select: { id: true } });
+    const admin = await prisma.user.findUniqueOrThrow({ where: { email: browserTestEmail() }, select: { id: true } });
     const owner = await mkUser("owner");
     const rp = await mkUser("rp");
     for (const u of [owner, rp]) await membershipFixture.create({ data: { userId: u.id, departmentId: dept.id, role: DepartmentRole.VIEWER, source: MembershipSource.MANUAL, isPrimary: true, isActive: true } });

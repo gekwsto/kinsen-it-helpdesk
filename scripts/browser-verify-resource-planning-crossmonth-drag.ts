@@ -9,12 +9,16 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-resource-planning-crossmonth-drag.ts
  */
+import { browserTestEmail, browserTestPassword } from "./browser-test-credentials";
 import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { chromium, type Page } from "playwright";
 import { PrismaClient, Role, AuthProvider, DepartmentRole, MembershipSource, ProjectStatus, ActivityStatus, ActivityPriority } from "@prisma/client";
 
+// Synthetic test admin only (created by the runner) — never a real account.
+const ADMIN_EMAIL = browserTestEmail();
+const ADMIN_PASSWORD = browserTestPassword();
 const prisma = new PrismaClient();
 const BASE_URL = process.env.BASE_URL || "http://localhost:3000";
 const RUN_ID = Date.now();
@@ -51,8 +55,8 @@ async function gotoBoard(page: Page, url: string, readyText: string) {
 async function login(page: Page) {
   await page.goto(`${BASE_URL}/login`);
   await page.locator("#credentials-email").waitFor({ state: "visible", timeout: 15000 });
-  await page.fill("#credentials-email", "admin@kinsen.gr");
-  await page.fill("#credentials-password", "Kinsen123!");
+  await page.fill("#credentials-email", ADMIN_EMAIL);
+  await page.fill("#credentials-password", ADMIN_PASSWORD);
   await page.click('button:has-text("Sign in as Admin")');
   await page.waitForURL((url) => !url.pathname.includes("/login"), { timeout: 15000 });
 }
@@ -118,7 +122,7 @@ async function main() {
           priority: ActivityPriority.MEDIUM,
           startDate: start,
           dueDate: end,
-          assignedUsers: { connect: [{ id: agent1!.id }] },
+          ownerId: agent1!.id, assignedUsers: { connect: [{ id: agent1!.id }] },
         },
       });
       await attachOwnDepartmentWorkspaces({ activityIds: [a.id] });

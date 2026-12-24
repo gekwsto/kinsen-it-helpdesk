@@ -473,7 +473,7 @@ export async function buildProjectDetailWorkbook(data: ProjectDetailExportData):
   let totalExpectedDays = 0;
   let totalActualDays = 0;
   for (const a of data.activities) {
-    const { estimatedCost, actualCost } = computeActivityFinancials({ taskSubTypeCost: a.taskSubTypeCost, expectedDays: a.expectedDays, actualDays: a.actualDays });
+    const { estimatedCost, actualCost } = computeActivityFinancials({ taskSubTypeCost: a.taskSubTypeCost, expectedDays: a.expectedDays, actualDays: a.actualDays, status: a.status });
     const estimatedNum = decimalToNumber(estimatedCost);
     const actualNum = decimalToNumber(actualCost);
     totalEstimated += estimatedNum;

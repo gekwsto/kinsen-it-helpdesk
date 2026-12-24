@@ -15,6 +15,7 @@
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-gantt-today-position.ts
  * Requires a reachable DATABASE_URL and a running dev/production server.
  */
+import { browserTestEmail, browserTestPassword } from "./browser-test-credentials";
 import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { chromium, type Page } from "playwright";
@@ -23,8 +24,8 @@ import { createDepartment } from "@/lib/services/department-service";
 import { ActivityStatus, ActivityPriority, ProjectStatus } from "@prisma/client";
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:3000";
-const ADMIN_EMAIL = process.env.VERIFY_EMAIL || "admin@kinsen.gr";
-const ADMIN_PASSWORD = process.env.VERIFY_PASSWORD || "Kinsen123!";
+const ADMIN_EMAIL = browserTestEmail();
+const ADMIN_PASSWORD = browserTestPassword();
 const RUN_ID = Date.now();
 const TAG = `bvgt-${RUN_ID}`;
 const WEEK_PX_PER_DAY = 16; // components/gantt/gantt-chart.tsx PX_PER_DAY.week — default view mode on open

@@ -9,6 +9,7 @@
  *
  * Usage: BASE_URL=http://localhost:3001 node --env-file=.env --require ./scripts/test-support-server-only-stub.cjs --import tsx scripts/browser-verify-project-request-department-remote-search.ts
  */
+import { browserTestEmail, browserTestPassword } from "./browser-test-credentials";
 import { chromium, type Page, type ConsoleMessage } from "playwright";
 import { prisma } from "@/lib/prisma";
 import { createDepartment } from "@/lib/services/department-service";
@@ -19,8 +20,8 @@ import { waitForAppShellReady, waitForHydrated } from "./browser-readiness";
 const TAG = `bvprdrs-${Date.now()}`;
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:3000";
-const ADMIN_EMAIL = process.env.VERIFY_EMAIL || "admin@kinsen.gr";
-const ADMIN_PASSWORD = process.env.VERIFY_PASSWORD || "Kinsen123!";
+const ADMIN_EMAIL = browserTestEmail();
+const ADMIN_PASSWORD = browserTestPassword();
 
 let passed = 0;
 let failed = 0;

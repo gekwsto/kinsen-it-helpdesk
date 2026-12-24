@@ -68,7 +68,7 @@ async function main() {
   const patch = async (id: string, body: unknown) => res(await itemRoute.PATCH(req(body, "PATCH"), { params: Promise.resolve({ id }) }));
   const del = async (id: string) => { const r = await itemRoute.DELETE(req(undefined, "DELETE"), { params: Promise.resolve({ id }) }); return { status: r.status }; };
   const patchActivity = async (id: string, body: unknown) => res(await activityRoute.PATCH(req(body, "PATCH", `http://localhost/api/activities/${id}`), { params: Promise.resolve({ id }) }));
-  const activityRow = (id: string) => prisma.projectActivity.findUniqueOrThrow({ where: { id }, select: { startDate: true, dueDate: true, expectedStartDate: true, expectedFinishDate: true, expectedDays: true, actualDays: true, taskSubTypeCost: true, status: true, updatedAt: true, assignedUsers: { select: { id: true } } } });
+  const activityRow = (id: string) => prisma.projectActivity.findUniqueOrThrow({ where: { id }, select: { startDate: true, dueDate: true, expectedStartDate: true, expectedFinishDate: true, expectedDays: true, actualDays: true, taskSubTypeCost: true, status: true, updatedAt: true, ownerId: true, assignedUsers: { select: { id: true } } } });
   const snap = async (id: string) => JSON.stringify(await activityRow(id));
 
   const ids = { users: [] as string[], depts: [] as string[], types: [] as string[] };
@@ -102,9 +102,12 @@ async function main() {
     const mkActivity = async (title: string, assignee: string, start: string, end: string, projectId = project.id) =>
       (await fixtureCreateActivity(prisma, {
         data: {
-          title: `${T} ${title}`, departmentId: D1.id, projectId, status: "IN_PROGRESS", ownerId: admin.id, createdById: admin.id,
+          title: `${T} ${title}`, departmentId: D1.id, projectId, status: "IN_PROGRESS", ownerId: assignee, createdById: admin.id,
           startDate: D(start), dueDate: D(end), expectedStartDate: D(start), expectedFinishDate: D(end), expectedDays: 2,
-          taskSubTypeId: type.id, taskSubTypeCost: "100.00", assignedUsers: { connect: [{ id: assignee }] },
+          taskSubTypeId: type.id, taskSubTypeCost: "100.00",
+          // Owner-based Resource Planning (owner-approved 2026-12-24): the Owner
+          // is the resource; the same person is also a Related User here.
+          assignedUsers: { connect: [{ id: assignee }] },
         },
       })).id;
 
@@ -261,14 +264,21 @@ async function main() {
     const onto = await rpMove(actX, "expected", "2027-03-10", "2027-03-11");
     check("8e. No overlap → overlap (new conflict) → 409 naming employee + dates; nothing written", onto.status === 409 && onto.body.error.includes(`${T} bob`) && onto.body.error.includes("09/03/2027 – 10/03/2027") && !onto.body.error.includes("grow") && (await snap(actX)) === pre, JSON.stringify(onto.body));
     pre = await snap(actW);
-    const sameDaysOtherPerson = await rpMove(actW, "expected", "2027-03-10", "2027-03-11", { assignedUserIds: [alice.id] });
+    const sameDaysOtherPerson = await rpMove(actW, "expected", "2027-03-10", "2027-03-11", { ownerId: alice.id });
     check("8f. Reassignment keeping the SAME overlap size (1 day) but to another absent employee → 409 (new affected employee); nothing written", sameDaysOtherPerson.status === 409 && sameDaysOtherPerson.body.error.includes(`${T} alice`) && sameDaysOtherPerson.body.error.includes("11/03/2027 – 12/03/2027") && (await snap(actW)) === pre, JSON.stringify(sameDaysOtherPerson.body));
     pre = await snap(actY);
-    const toAlice = await rpMove(actY, "expected", "2027-03-12", "2027-03-12", { assignedUserIds: [alice.id] });
+    const toAlice = await rpMove(actY, "expected", "2027-03-12", "2027-03-12", { ownerId: alice.id });
     check("8g. Reassignment (same dates) from an available slot to an absent employee → 409; still bob", toAlice.status === 409 && (await snap(actY)) === pre, JSON.stringify(toAlice.body));
-    const toErin = await rpMove(actY, "expected", "2027-03-12", "2027-03-12", { assignedUserIds: [erin.id] });
-    check("8h. Reassignment to an available employee → 200", toErin.status === 200 && (await activityRow(actY)).assignedUsers.map((u) => u.id).join() === erin.id, JSON.stringify(toErin.body));
-    const wAway = await rpMove(actW, "expected", "2027-03-10", "2027-03-11", { assignedUserIds: [erin.id] });
+    const toErin = await rpMove(actY, "expected", "2027-03-12", "2027-03-12", { ownerId: erin.id });
+    const yAfter = await activityRow(actY);
+    check("8h. Owner reassignment to an available employee → 200; Owner = erin, Related Users unchanged (bob)", toErin.status === 200 && yAfter.ownerId === erin.id && yAfter.assignedUsers.map((u) => u.id).join() === bob.id, JSON.stringify(toErin.body));
+    // actY: Owner erin (available), Related User bob (absent 9–10 Mar). Moving
+    // it onto bob's absence is judged on the OWNER only → allowed.
+    const ontoRelatedAbsence = await rpMove(actY, "expected", "2027-03-09", "2027-03-10");
+    check("8h2. An unavailable Related User (bob) does NOT block an Owner-based Resource Planning move → 200", ontoRelatedAbsence.status === 200, JSON.stringify(ontoRelatedAbsence.body));
+    const backY = await rpMove(actY, "expected", "2027-03-12", "2027-03-12");
+    check("8h3. (restore actY to 12 Mar) → 200", backY.status === 200, JSON.stringify(backY.body));
+    const wAway = await rpMove(actW, "expected", "2027-03-10", "2027-03-11", { ownerId: erin.id });
     check("8i. Reassignment that REMOVES the conflict (bob → available erin, same dates) → 200", wAway.status === 200, JSON.stringify(wAway.body));
     pre = await snap(actV);
     const actualGrow = await rpMove(actV, "actual", "2027-03-08", "2027-03-10");
@@ -288,7 +298,7 @@ async function main() {
     const x = await activityRow(actX);
     check("9a. Expected Days after a Resource Planning move = plain working days (absence days NOT subtracted)", x.expectedDays === calculateWorkingDays(x.expectedStartDate!, x.expectedFinishDate!, calendar), `${x.expectedDays}`);
     check("9b. Cost snapshot untouched by absences and moves (100.00)", x.taskSubTypeCost?.toFixed(2) === "100.00" && (await activityRow(actY)).taskSubTypeCost?.toFixed(2) === "100.00");
-    const fin = computeActivityFinancials({ taskSubTypeCost: x.taskSubTypeCost, expectedDays: x.expectedDays, actualDays: x.actualDays });
+    const fin = computeActivityFinancials({ taskSubTypeCost: x.taskSubTypeCost, expectedDays: x.expectedDays, actualDays: x.actualDays, status: x.status });
     check("9c. Estimated cost = snapshot × Expected Days (no absence adjustment)", fin.estimatedCost.toFixed(2) === (100 * (x.expectedDays ?? 0)).toFixed(2), fin.estimatedCost.toString());
     const actCount = await prisma.projectActivity.count({ where: { title: { startsWith: T } } });
     check("9d. No Activity/Ticket was created for any absence", actCount === 5 && (await prisma.ticket.count({ where: { title: { contains: "Out of Office" }, createdAt: { gte: new Date(RUN) } } })) === 0, String(actCount));

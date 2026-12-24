@@ -24,12 +24,13 @@
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-route-prefetch-performance.ts
  * Requires a reachable DATABASE_URL and a running PRODUCTION server.
  */
+import { browserTestEmail, browserTestPassword } from "./browser-test-credentials";
 import { chromium, type Page, type Request } from "playwright";
 import { prisma } from "@/lib/prisma";
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:3000";
-const ADMIN_EMAIL = process.env.VERIFY_EMAIL || "admin@kinsen.gr";
-const ADMIN_PASSWORD = process.env.VERIFY_PASSWORD || "Kinsen123!";
+const ADMIN_EMAIL = browserTestEmail();
+const ADMIN_PASSWORD = browserTestPassword();
 
 let passed = 0;
 let failed = 0;

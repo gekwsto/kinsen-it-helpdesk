@@ -186,7 +186,7 @@ async function main() {
     await attachOwnDepartmentWorkspaces({ projectIds: [p1.id] });
     ids.projects.push(p1.id);
     const mk = async (t: string, data: Record<string, unknown>) => {
-      const a = await fixtureCreateActivity(prisma, { data: { title: `${t} ${RUN_ID}`, projectId: p1.id, departmentId: dept.id, status: ActivityStatus.IN_PROGRESS, priority: ActivityPriority.MEDIUM, assignedUsers: { connect: [{ id: agent.id }] }, ...data } });
+      const a = await fixtureCreateActivity(prisma, { data: { title: `${t} ${RUN_ID}`, projectId: p1.id, departmentId: dept.id, status: ActivityStatus.IN_PROGRESS, priority: ActivityPriority.MEDIUM, ownerId: agent.id, assignedUsers: { connect: [{ id: agent.id }] }, ...data } });
       await attachOwnDepartmentWorkspaces({ activityIds: [a.id] });
       ids.activities.push(a.id);
       return a;

@@ -15,6 +15,7 @@
  *
  * Usage: BASE_URL=http://localhost:3001 node --env-file=.env --require ./scripts/test-support-server-only-stub.cjs --import tsx scripts/browser-verify-activity-expected-days-related-users.ts
  */
+import { browserTestEmail, browserTestPassword } from "./browser-test-credentials";
 import { chromium, type Browser, type Page } from "playwright";
 import { prisma } from "@/lib/prisma";
 import { createDepartment } from "@/lib/services/department-service";
@@ -26,8 +27,8 @@ import { calculateWorkingDays, type WorkingCalendar } from "@/lib/date-only";
 import { loadWorkingCalendar } from "@/lib/services/working-calendar-service";
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:3001";
-const ADMIN_EMAIL = process.env.VERIFY_EMAIL || "admin@kinsen.gr";
-const ADMIN_PASSWORD = process.env.VERIFY_PASSWORD || "Kinsen123!";
+const ADMIN_EMAIL = browserTestEmail();
+const ADMIN_PASSWORD = browserTestPassword();
 const RUN_ID = Date.now();
 const T = `BVEDRU ${RUN_ID}`;
 let passed = 0;

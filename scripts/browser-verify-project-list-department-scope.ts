@@ -15,6 +15,7 @@
  *
  * Usage: BASE_URL=http://localhost:3001 node --env-file=.env --require ./scripts/test-support-server-only-stub.cjs --import tsx scripts/browser-verify-project-list-department-scope.ts
  */
+import { browserTestEmail, browserTestPassword } from "./browser-test-credentials";
 import { chromium, type Browser, type Page } from "playwright";
 import bcrypt from "bcryptjs";
 import ExcelJS from "exceljs";
@@ -26,8 +27,8 @@ import { membershipFixture } from "./membership-test-fixture";
 import { fixtureCreateProject } from "./workspace-test-fixture";
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:3001";
-const ADMIN_EMAIL = process.env.VERIFY_EMAIL || "admin@kinsen.gr";
-const ADMIN_PASSWORD = process.env.VERIFY_PASSWORD || "Kinsen123!";
+const ADMIN_EMAIL = browserTestEmail();
+const ADMIN_PASSWORD = browserTestPassword();
 const PASSWORD = "BvpldsPass123!";
 const RUN_ID = Date.now();
 const T = `BVPLDS ${RUN_ID}`;

@@ -217,76 +217,66 @@ async function main() {
     currentSession = { user: { id: worker1.id, role: Role.USER, customRoleId: null } };
     const project = await makeRequestOriginProject("main");
 
-    async function createActivity(title: string, expectedStartDate: string, expectedFinishDate: string) {
+    async function createActivity(title: string, expectedStartDate: string, expectedFinishDate: string, actual: { startDate?: string; dueDate?: string } = {}) {
       const res = await activitiesPOST(
-        jsonReq({ title, projectId: project, departmentId: dept.id, expectedStartDate, expectedFinishDate, taskTypeId: reqType.id, taskSubTypeId: taskType.id, ownerId: worker1.id, assignedUserIds: [worker1.id] })
+        jsonReq({ title, projectId: project, departmentId: dept.id, expectedStartDate, expectedFinishDate, ...actual, taskTypeId: reqType.id, taskSubTypeId: taskType.id, ownerId: worker1.id, assignedUserIds: [worker1.id] })
       );
       if (res.status !== 201) throw new Error(`Fixture activity create failed: ${res.status}: ${JSON.stringify(await res.json())}`);
       const activity = await res.json();
       activityIds.push(activity.id);
       return activity;
     }
+    const complete = async (id: string) => (await activitiesPATCH(jsonReq({ isCompleted: true, status: "COMPLETED" }, "PATCH"), { params: Promise.resolve({ id }) })).json();
 
-    // ══════════════════════ 1-3. End-to-end: complete BEFORE Expected Start ══════════════════════
-    console.log("\n=== 1-3. Completing an Activity before its own Expected Start never goes negative, end to end ===\n");
+    // Since migration 20261227090000 Total Actual Days is date-based (the
+    // Activity's own Start → Due Date, automatic/manual) and the completion
+    // transition never computes it — so "completed before Expected Start" can
+    // no longer produce any duration, let alone a negative one.
+    // ══════════════════════ 1-3. Completing before Expected Start ══════════════════════
+    console.log("\n=== 1-3. Completing before Expected Start never creates (or negates) a duration ===\n");
     const earlyAct = await createActivity(`${TAG} Early`, dateOffset(5), dateOffset(7));
-    const completeEarlyRes = await activitiesPATCH(jsonReq({ isCompleted: true, status: "COMPLETED" }, "PATCH"), { params: Promise.resolve({ id: earlyAct.id }) });
-    check("(fixture) Completing -> 200", completeEarlyRes.status === 200);
-    const completedEarly = await completeEarlyRes.json();
-    check("1. actualDays = 0 (Expected Start is 5 days in the future; completed today)", completedEarly.actualDays === 0);
+    const completedEarly = await complete(earlyAct.id);
+    check("(fixture) Completing -> completedAt set", !!completedEarly.completedAt);
+    check("1. actualDays stays null (no Start/Due; never derived from Expected Start or the completion date)", completedEarly.actualDays === null);
     check("2. Activity Actual Cost = '0' (never negative)", completedEarly.actualCost === "0");
 
-    const projAfterEarly = await prisma.projectActivity.findMany({ where: { projectId: project }, select: { taskSubTypeCost: true, expectedDays: true, actualDays: true } });
+    const projAfterEarly = await prisma.projectActivity.findMany({ where: { projectId: project }, select: { taskSubTypeCost: true, expectedDays: true, actualDays: true, status: true } });
     const totalsAfterEarly = computeProjectFinancials(projAfterEarly);
     check("3. Project Actual Cost does not become negative", Number(totalsAfterEarly.actualCost) >= 0 && totalsAfterEarly.actualCost.toString() === "0");
 
-    // ══════════════════════ 4. Expected Start === completion date ══════════════════════
-    console.log("\n=== 4. Expected Start exactly equal to the completion date ===\n");
-    const sameDayAct = await createActivity(`${TAG} SameDay`, dateOffset(0), dateOffset(2));
-    const completeSameDayRes = await activitiesPATCH(jsonReq({ isCompleted: true, status: "COMPLETED" }, "PATCH"), { params: Promise.resolve({ id: sameDayAct.id }) });
-    const completedSameDay = await completeSameDayRes.json();
-    // Inclusive rule: completed on the start day = 1 on a working day, 0 on a weekend day / holiday.
-    const sameDayExpected = naiveWorkingDays(dateOffset(0), completedSameDay.completedAt);
-    check(`4. actualDays = ${sameDayExpected} (same day, both days included — 1 on a working day, 0 on a weekend/holiday)`, completedSameDay.actualDays === sameDayExpected);
+    // ══════════════════════ 4. Same-day Start and Due ══════════════════════
+    console.log("\n=== 4. Start Date equal to Due Date ===\n");
+    const sameDayAct = await createActivity(`${TAG} SameDay`, dateOffset(0), dateOffset(2), { startDate: dateOffset(0), dueDate: dateOffset(0) });
+    const completedSameDay = await complete(sameDayAct.id);
+    const sameDayExpected = naiveWorkingDays(dateOffset(0), dateOffset(0));
+    check(`4. actualDays = ${sameDayExpected} (same day, both days included — 1 on a working day, 0 on a weekend/holiday), unchanged by completion`, sameDayAct.actualDays === sameDayExpected && completedSameDay.actualDays === sameDayExpected);
 
-    // ══════════════════════ 5. Completed after Expected Start — unaffected ══════════════════════
-    console.log("\n=== 5. A normal (positive) completion is completely unaffected by the clamp ===\n");
-    const normalAct = await createActivity(`${TAG} Normal`, dateOffset(-9), dateOffset(3));
-    const completeNormalRes = await activitiesPATCH(jsonReq({ isCompleted: true, status: "COMPLETED" }, "PATCH"), { params: Promise.resolve({ id: normalAct.id }) });
-    const completedNormal = await completeNormalRes.json();
-    // Dates are relative to "today", so the working-day count depends on the
-    // weekday the test runs — compared against an independent day-by-day count.
-    const normalExpected = naiveWorkingDays(completedNormal.expectedStartDate, completedNormal.completedAt);
-    check(`5. actualDays = ${normalExpected} working days (real positive value, not touched by the fix)`, completedNormal.actualDays === normalExpected && normalExpected > 0);
-    check(`...Activity Actual Cost = 150 × ${normalExpected}`, completedNormal.actualCost === String(150 * normalExpected));
+    // ══════════════════════ 5. Normal range ══════════════════════
+    console.log("\n=== 5. A normal Start → Due range ===\n");
+    const normalAct = await createActivity(`${TAG} Normal`, dateOffset(-9), dateOffset(3), { startDate: dateOffset(-9), dueDate: dateOffset(3) });
+    const normalExpected = naiveWorkingDays(dateOffset(-9), dateOffset(3));
+    check(`5. actualDays = ${normalExpected} working days before completion (Actual Cost 0 while open)`, normalAct.actualDays === normalExpected && normalExpected > 0 && normalAct.actualCost === "0");
+    const completedNormal = await complete(normalAct.id);
+    check(`...completed: same ${normalExpected} days, Activity Actual Cost = 150 × ${normalExpected}`, completedNormal.actualDays === normalExpected && completedNormal.actualCost === String(150 * normalExpected));
 
     // ══════════════════════ 6-7. Client cannot forge actualDays/actualCost ══════════════════════
-    console.log("\n=== 6-7. Client-forged actualDays/actualCost are silently ignored ===\n");
+    console.log("\n=== 6-7. Client-forged actualDays/actualCost are ignored; negative overrides rejected ===\n");
     const forgedAct = await createActivity(`${TAG} Forged`, dateOffset(5), dateOffset(7));
-    const forgedRes = await activitiesPATCH(jsonReq({ isCompleted: true, status: "COMPLETED", actualDays: -999, actualCost: -999999 } as any, "PATCH"), { params: Promise.resolve({ id: forgedAct.id }) });
-    const forged = await forgedRes.json();
-    check("6. A forged actualDays: -999 in the body is ignored — the server's own clamped value (0) persists", forged.actualDays === 0);
+    const forged = await (await activitiesPATCH(jsonReq({ isCompleted: true, status: "COMPLETED", actualDays: -999, actualCost: -999999 } as any, "PATCH"), { params: Promise.resolve({ id: forgedAct.id }) })).json();
+    check("6. A forged actualDays: -999 in the body is ignored — nothing persisted (null)", forged.actualDays === null && (await prisma.projectActivity.findUniqueOrThrow({ where: { id: forgedAct.id } })).actualDays === null);
     check("7. A forged actualCost: -999999 is ignored — the server's own derived value ('0') persists", forged.actualCost === "0");
+    const negOverride = await activitiesPATCH(jsonReq({ actualDaysOverride: -5 }, "PATCH"), { params: Promise.resolve({ id: forgedAct.id }) });
+    check("7b. A negative manual Total Actual Days is rejected (422)", negOverride.status === 422);
 
     // ══════════════════════ 8-10. Reopen / re-complete lifecycle ══════════════════════
-    console.log("\n=== 8-10. Reopen clears it; re-completing recomputes with the SAME clamp ===\n");
-    const reopenRes = await activitiesPATCH(jsonReq({ isCompleted: false, status: "IN_PROGRESS" }, "PATCH"), { params: Promise.resolve({ id: normalAct.id }) });
-    const reopened = await reopenRes.json();
-    check("8. Reopen clears actualDays back to null", reopened.actualDays === null);
-
-    // 9: re-complete BEFORE expected start (shift Expected Start into the future first).
+    console.log("\n=== 8-10. Reopen keeps the duration; re-completing reuses it ===\n");
+    const reopened = await (await activitiesPATCH(jsonReq({ isCompleted: false, status: "IN_PROGRESS" }, "PATCH"), { params: Promise.resolve({ id: normalAct.id }) })).json();
+    check("8. Reopen keeps actualDays and drops Actual Cost to '0'", reopened.actualDays === normalExpected && reopened.actualCost === "0");
     await activitiesPATCH(jsonReq({ expectedStartDate: dateOffset(5), expectedFinishDate: dateOffset(7) }, "PATCH"), { params: Promise.resolve({ id: normalAct.id }) });
-    const recompleteEarlyRes = await activitiesPATCH(jsonReq({ isCompleted: true, status: "COMPLETED" }, "PATCH"), { params: Promise.resolve({ id: normalAct.id }) });
-    const recompletedEarly = await recompleteEarlyRes.json();
-    check("9. Re-completing BEFORE the (now-future) Expected Start still produces actualDays = 0", recompletedEarly.actualDays === 0);
-
-    // 10: reopen again, shift Expected Start back into the past, re-complete.
-    await activitiesPATCH(jsonReq({ isCompleted: false, status: "IN_PROGRESS" }, "PATCH"), { params: Promise.resolve({ id: normalAct.id }) });
-    await activitiesPATCH(jsonReq({ expectedStartDate: dateOffset(-4), expectedFinishDate: dateOffset(3) }, "PATCH"), { params: Promise.resolve({ id: normalAct.id }) });
-    const recompleteLaterRes = await activitiesPATCH(jsonReq({ isCompleted: true, status: "COMPLETED" }, "PATCH"), { params: Promise.resolve({ id: normalAct.id }) });
-    const recompletedLater = await recompleteLaterRes.json();
-    const laterExpected = naiveWorkingDays(recompletedLater.expectedStartDate, recompletedLater.completedAt);
-    check(`10. Re-completing AFTER Expected Start produces the correct positive working-day value (${laterExpected})`, recompletedLater.actualDays === laterExpected && laterExpected > 0);
+    const recompletedEarly = await complete(normalAct.id);
+    check("9. Re-completing after moving Expected Start into the future keeps the date-based value (never 0 / negative)", recompletedEarly.actualDays === normalExpected);
+    const reversed = await activitiesPATCH(jsonReq({ startDate: dateOffset(10) }, "PATCH"), { params: Promise.resolve({ id: normalAct.id }) });
+    check("10. A Start Date after the Due Date is rejected (400) — a negative range can never be stored", reversed.status === 400 && (await prisma.projectActivity.findUniqueOrThrow({ where: { id: normalAct.id } })).actualDays === normalExpected);
 
     // ══════════════════════ 11. Legacy negative-row reconciliation mechanism ══════════════════════
     console.log("\n=== 11. The reconciliation mechanism (migration SQL) correctly fixes a negative row ===\n");
@@ -303,7 +293,7 @@ async function main() {
 
     // ══════════════════════ 12. No negative contribution to Project aggregation ══════════════════════
     console.log("\n=== 12. Project financial aggregation contains no negative contribution, across a mixed set ===\n");
-    const allActivities = await prisma.projectActivity.findMany({ where: { projectId: project }, select: { taskSubTypeCost: true, expectedDays: true, actualDays: true } });
+    const allActivities = await prisma.projectActivity.findMany({ where: { projectId: project }, select: { taskSubTypeCost: true, expectedDays: true, actualDays: true, status: true } });
     check("(sanity) This Project now has a mix of zero, positive, and a reconciled-legacy actualDays", allActivities.some((a) => a.actualDays === 0) && allActivities.some((a) => (a.actualDays ?? 0) > 0));
     const finalTotals = computeProjectFinancials(allActivities);
     check("12. Project Actual Cost is non-negative", Number(finalTotals.actualCost) >= 0);

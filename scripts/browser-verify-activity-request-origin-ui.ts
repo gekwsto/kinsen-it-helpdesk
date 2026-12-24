@@ -5,12 +5,12 @@
  *
  * Verifies: a request-origin Project's Activity creation shows Expected
  * Start/Finish/Task Type/Owner (required, with asterisks) and Related Users
- * (relabeled, required); a manual Project shows NONE of it; and, after
- * completing a request-origin Activity, its detail page shows the
- * calculated Actual Days.
+ * (relabeled, required); a manual Project shows NONE of it; and the detail
+ * page shows Total Actual Days (date-based) unchanged by completion.
  *
  * Usage: node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/browser-verify-activity-request-origin-ui.ts
  */
+import { browserTestEmail, browserTestPassword } from "./browser-test-credentials";
 import { fixtureCreateProject } from "./workspace-test-fixture";
 import { withImplementedBy } from "./workspace-test-fixture";
 import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
@@ -27,8 +27,8 @@ let fixtureSession: { user: { id: string; role: Role; customRoleId: string | nul
 mock.module("@/lib/auth", { namedExports: { auth: async () => fixtureSession, handlers: {}, signIn: async () => {}, signOut: async () => {} } });
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:3000";
-const ADMIN_EMAIL = process.env.VERIFY_EMAIL || "admin@kinsen.gr";
-const ADMIN_PASSWORD = process.env.VERIFY_PASSWORD || "Kinsen123!";
+const ADMIN_EMAIL = browserTestEmail();
+const ADMIN_PASSWORD = browserTestPassword();
 const RUN_ID = Date.now();
 const TAG = `bvaro-${RUN_ID}`;
 
@@ -195,7 +195,9 @@ async function main() {
     await page.goto(`${BASE_URL}/activities/new`, { waitUntil: "load" });
     await page.waitForTimeout(500);
 
-    check("(sanity) None of the request-origin-only fields show before a project is picked (optional Expected dates are always shown)", (await page.locator("#task-sub-type").count()) === 0 && (await page.locator("#owner").count()) === 0 && (await page.locator("#expected-start").count()) === 1);
+    // Owner is shown for EVERY Activity since the approved manual-ownership
+    // change (optional unless request-origin) — only its asterisk is gated.
+    check("(sanity) None of the request-origin-only fields show before a project is picked (Owner optional, Expected dates always shown)", (await page.locator("#task-sub-type").count()) === 0 && (await page.locator("#owner").count()) === 1 && !(await page.locator('label[for="owner"]').innerText()).includes("*") && (await page.locator("#expected-start").count()) === 1);
     check("Task Type field (NEW, universal) is present even before any Project is picked", (await page.locator("#task-type").count()) === 1);
 
     const projectSelect = page.getByRole("combobox").filter({ hasText: /no project/i });
@@ -304,7 +306,7 @@ async function main() {
     await projectSelect2.click();
     await projectOption(page, manualProject.title).click();
     await page.waitForTimeout(400);
-    check("A manual Project shows NONE of the request-origin-only fields (Task Sub Type, Owner); Expected dates are shown as OPTIONAL", (await page.locator("#task-sub-type").count()) === 0 && (await page.locator("#owner").count()) === 0 && (await page.locator("#expected-start").count()) === 1 && !(await page.locator('label[for="expected-start"]').innerText()).includes("*"));
+    check("A manual Project shows NONE of the request-origin-only fields (no Task Sub Type; Owner OPTIONAL); Expected dates are shown as OPTIONAL", (await page.locator("#task-sub-type").count()) === 0 && (await page.locator("#owner").count()) === 1 && !(await page.locator('label[for="owner"]').innerText()).includes("*") && (await page.locator("#expected-start").count()) === 1 && !(await page.locator('label[for="expected-start"]').innerText()).includes("*"));
     check("...but Task Type (NEW, universal) is STILL shown — it's required for every Activity, manual or not", (await page.locator("#task-type").count()) === 1);
     check("...and the users section is still labeled 'Assigned Users', not 'Related Users'", (await page.getByText("Assigned Users", { exact: true }).count()) === 1);
 
@@ -317,7 +319,11 @@ async function main() {
     // The former "Project Request Setup" card is now the "Financial
     // Information" section, with the same request-origin-only gating.
     check("Request-origin-only Financial Information section appears on the detail page for a request-origin Activity", (await page.getByText("Financial Information", { exact: true }).count()) > 0);
-    check("Actual Days shows 'Not set until completion' before completion", (await page.getByText(/Not set until completion/).count()) > 0);
+    // Total Actual Days is date-based (Start/Due) since migration
+    // 20261227090000 and shown in the Timeline for every Activity.
+    const totalActual = page.getByTestId("activity-total-actual-days");
+    const totalActualBefore = (await totalActual.innerText().catch(() => "")).trim();
+    check("Total Actual Days is shown in the Timeline before completion (no 'Not set until completion' wording)", (await totalActual.count()) === 1 && /Total Actual Days/.test(totalActualBefore) && (await page.getByText(/Not set until completion/).count()) === 0, totalActualBefore);
 
     // Complete it via the quick-status dropdown (the same real UI control a
     // user would use — not a direct API call). It's a DropdownMenu
@@ -335,8 +341,9 @@ async function main() {
       page.waitForResponse((r) => r.url().includes(`/api/activities/${newActivityId}`) && r.request().method() === "PATCH", { timeout: 15000 }),
       completedItem.click(),
     ]);
-    await page.getByText(/Not set until completion/).first().waitFor({ state: "detached", timeout: 15000 }).catch(() => undefined);
-    check("After marking COMPLETED via the real quick-status control, Actual Days shows a real calculated value", !(await page.getByText(/Not set until completion/).count()));
+    await page.getByRole("button", { name: /change activity status/i }).filter({ hasText: /completed/i }).first().waitFor({ state: "visible", timeout: 15000 }).catch(() => undefined);
+    const totalActualAfter = (await totalActual.innerText().catch(() => "")).trim();
+    check("After marking COMPLETED via the real quick-status control, Total Actual Days is unchanged (date-based, not derived from completion)", totalActualAfter === totalActualBefore, `${totalActualBefore} → ${totalActualAfter}`);
   } finally {
     await browser.close();
     try {

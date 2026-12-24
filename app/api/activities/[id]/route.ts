@@ -12,7 +12,8 @@ class DestinationDepartmentAuthorizationError extends WorkspaceAuthorizationErro
 /** A Resource Planning move that would introduce an Out of Office conflict (409). */
 class OutOfOfficeConflictError extends Error {}
 import { prisma } from "@/lib/prisma";
-import { requireAuth, hasDepartmentPermission } from "@/lib/permissions";
+import { requireAuth, hasDepartmentPermission, SessionExpiredError } from "@/lib/permissions";
+import { unauthorizedResponse, sessionExpiredResponse } from "@/lib/api-errors";
 import { canActOnEntity, hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
 import { getMembership } from "@/lib/services/department-membership-service";
 import { userHasAssignablePermissionForEntity } from "@/lib/services/assignment-eligibility-service";
@@ -24,8 +25,8 @@ import { getActivityStatusDisplay } from "@/lib/services/activity-status-config"
 import { getDefaultLegacyDepartmentId } from "@/lib/services/department-service";
 import { publishActivityListInvalidation } from "@/lib/realtime/activity-list-invalidation";
 import { publishProjectListInvalidation } from "@/lib/realtime/project-list-invalidation";
-import { actualDaysFromCompletion, isSameDateOnly } from "@/lib/date-only";
-import { resolveActivityExpectedDays } from "@/lib/project-duration";
+import { isSameDateOnly } from "@/lib/date-only";
+import { calculateProjectDurationDays, resolveActivityActualDays, resolveActivityExpectedDays } from "@/lib/project-duration";
 import { computeActivityFinancials } from "@/lib/services/project-financials-service";
 import { getAppendSequenceLocked, normalizeProjectSequenceLocked, isRequestOriginProject } from "@/lib/services/activity-sequence-service";
 import { Role, ActivityStatus } from "@prisma/client";
@@ -55,6 +56,8 @@ const ACTIVITY_LIST_RELEVANT_FIELDS = [
   // Explicit Expected Days edit — the Activity list shows Expected Days and
   // the Estimated Cost derived from it.
   "expectedDaysOverride",
+  // Explicit Total Actual Days edit — shown on the lists, drives Actual Cost.
+  "actualDaysOverride",
   // Expected Start/Finish are shown on the Activity list too, and are what
   // an Expected-mode timeline drag writes — they refresh viewers exactly
   // like an Actual-date change does.
@@ -143,6 +146,8 @@ export async function GET(
     const canManageDepartmentsViaPermission = canEditActivityFlag && (await canManageActivityDepartmentsViaPermission(viewerRef, activityAuthRef));
     const viewerCanChangeImplementedBy = canManageDepartmentsViaPermission || (await canAddActivityWorkspace(viewerRef, activityAuthRef, ""));
     const viewerCanChangeBelongsTo = canManageDepartmentsViaPermission || (!activity.projectId && canEditActivityFlag);
+    // UI hint for the cost-driver fields (Total Actual Days): PATCH re-checks.
+    const viewerCanEditCostDrivers = canEditActivityFlag && (await canEditActivityCostDrivers(viewerRef, activityAuthRef));
 
     // Lets the Activity detail client know whether to render the Delete
     // control without a second round-trip — DELETE /api/activities/[id]
@@ -180,7 +185,7 @@ export async function GET(
     const costSnapshotFrozen = await isCostSnapshotFrozen(prisma, { departmentId: activity.departmentId, status: activity.status, projectId: activity.projectId });
 
     const projectForViewer = projectRestricted ? { id: activity.project!.id, title: "Restricted project", projectRequestId: null, restricted: true } : activity.project;
-    return NextResponse.json({ ...activity, project: projectForViewer, readOnlyViaGrant: grantView, estimatedCost: estimatedCost.toString(), actualCost: actualCost.toString(), progress, progressConfigError, statusLabel: statusDisplay.label, statusColor: statusDisplay.color, canCreateProjectInDept, canEditActivity: canEditActivityFlag, canDeleteActivity: canDeleteActivityFlag, viewerCanManageActivityDepartmentsViaPermission: canManageDepartmentsViaPermission, viewerCanChangeActivityBelongsTo: viewerCanChangeBelongsTo, viewerCanChangeActivityImplementedBy: viewerCanChangeImplementedBy, effectiveDepartmentId, costSnapshotFrozen });
+    return NextResponse.json({ ...activity, project: projectForViewer, readOnlyViaGrant: grantView, estimatedCost: estimatedCost.toString(), actualCost: actualCost.toString(), progress, progressConfigError, statusLabel: statusDisplay.label, statusColor: statusDisplay.color, canCreateProjectInDept, canEditActivity: canEditActivityFlag, canDeleteActivity: canDeleteActivityFlag, viewerCanEditCostDrivers, viewerCanManageActivityDepartmentsViaPermission: canManageDepartmentsViaPermission, viewerCanChangeActivityBelongsTo: viewerCanChangeBelongsTo, viewerCanChangeActivityImplementedBy: viewerCanChangeImplementedBy, effectiveDepartmentId, costSnapshotFrozen });
   } catch {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
@@ -206,6 +211,8 @@ export async function PATCH(
         expectedFinishDate: true,
         expectedDays: true,
         expectedDaysOverridden: true,
+        actualDays: true,
+        actualDaysOverridden: true,
         ownerId: true,
         taskSubTypeId: true,
         taskTypeId: true,
@@ -228,8 +235,9 @@ export async function PATCH(
     //  - operational fields (title, dates, status, completion/reopening, …):
     //    activity.edit in the business Department or any of THIS Activity's
     //    own implementation Workspaces;
-    //  - cost drivers (Task Type / Sub Type, Expected Days override, manual
-    //    estimated cost): activity.edit in one of its implementation Workspaces;
+    //  - cost drivers (Task Type / Sub Type, Expected Days / Total Actual Days
+    //    override, manual estimated cost): activity.edit in one of its
+    //    implementation Workspaces;
     //  - assignees / Owner: the caller holds activity.edit in a Workspace where
     //    the user is activity.assignable;
     //  - "Implemented by" add / remove / implementation Sub-department:
@@ -237,7 +245,9 @@ export async function PATCH(
     const actorRef = { userId: session.user.id, role: session.user.role, customRoleId: session.user.customRoleId };
     const currentWorkspaceIds = await getActivityWorkspaceIds(id);
     const activityRef = { id, departmentId: existing.departmentId, workspaceIds: currentWorkspaceIds };
-    const COST_DRIVER_KEYS = ["taskTypeId", "taskSubTypeId", "expectedDaysOverride", "manualEstimatedCost"] as const;
+    const COST_DRIVER_KEYS = ["taskTypeId", "taskSubTypeId", "expectedDaysOverride", "actualDaysOverride", "manualEstimatedCost"] as const;
+    // Working Days Calendar: one query for every duration of this request.
+    const workingCalendar = await loadWorkingCalendar();
     const touched = Object.keys(data).filter((k) => (data as Record<string, unknown>)[k] !== undefined);
     const operationalKeys = touched.filter((k) => k !== "implementationWorkspaces");
     if ((operationalKeys.length > 0 || touched.length === 0) && !(await canEditActivity(actorRef, activityRef))) {
@@ -256,10 +266,25 @@ export async function PATCH(
         Math.round(Number(existing.taskSubTypeCost) * 100) === Math.round(data.manualEstimatedCost * 100) &&
         (data.taskSubTypeId === undefined || (data.taskSubTypeId ?? null) === existing.taskSubTypeId),
       expectedDaysOverride: false,
+      // Re-sending the CURRENT state changes nothing: manual N while already
+      // manual N, or a reset while already automatic AND already equal to the
+      // calculation (a reset that FILLS a missing historical value is a real
+      // cost-driver change).
+      actualDaysOverride:
+        data.actualDaysOverride !== undefined &&
+        (data.actualDaysOverride === null
+          ? !existing.actualDaysOverridden &&
+            existing.actualDays ===
+              calculateProjectDurationDays(
+                data.startDate !== undefined ? data.startDate : existing.startDate,
+                data.dueDate !== undefined ? data.dueDate : existing.dueDate,
+                workingCalendar
+              )
+          : existing.actualDaysOverridden && existing.actualDays === data.actualDaysOverride),
     };
     const costDriversChanging = touched.some((k) => (COST_DRIVER_KEYS as readonly string[]).includes(k) && !costDriverUnchanged[k as (typeof COST_DRIVER_KEYS)[number]]);
     if (costDriversChanging && !(await canEditActivityCostDrivers(actorRef, activityRef))) {
-      return NextResponse.json({ error: "Changing cost drivers (task type, expected days, estimated cost) requires activity edit rights in one of the implementing departments.", code: "missing_permission" }, { status: 403 });
+      return NextResponse.json({ error: "Changing cost drivers (task type, expected days, total actual days, estimated cost) requires activity edit rights in one of the implementing departments.", code: "missing_permission" }, { status: 403 });
     }
     const effectiveWorkspaceIds = data.implementationWorkspaces ? data.implementationWorkspaces.map((w) => w.departmentId) : currentWorkspaceIds;
 
@@ -347,6 +372,7 @@ export async function PATCH(
       expectedStartDate,
       expectedFinishDate,
       expectedDaysOverride,
+      actualDaysOverride,
       ownerId,
       taskTypeId,
       taskSubTypeId,
@@ -534,20 +560,11 @@ export async function PATCH(
     const expectedDatesChanging =
       (expectedStartDate !== undefined && !isSameDateOnly(effectiveExpectedStart, existing.expectedStartDate)) ||
       (expectedFinishDate !== undefined && !isSameDateOnly(effectiveExpectedFinish, existing.expectedFinishDate));
-    // Origin is the Activity's EFFECTIVE Project after this request (a
-    // project move in the same PATCH is honoured), resolved server-side —
-    // used for the Actual Days reference below.
-    const effectiveProjectId = data.projectId !== undefined ? data.projectId : existing.projectId;
-    const effectiveProjectIsRequestOrigin = effectiveProjectId
-      ? !!(await prisma.project.findUnique({ where: { id: effectiveProjectId }, select: { projectRequestId: true } }))?.projectRequestId
-      : false;
     // Expected Days — THE single backend rule for every caller and every
     // Activity origin (edit form, inline date edit, Project Gantt / Resource
     // Planning drag, API): a manual value (expectedDaysOverridden) survives
     // Expected date changes; an automatic one is recalculated when a date
     // changes; expectedDaysOverride sets (number) or resets (null) it.
-    // Working Days Calendar: one query for every duration of this request.
-    const workingCalendar = await loadWorkingCalendar();
     const expectedDaysResolution = resolveActivityExpectedDays({
       calendar: workingCalendar,
       override: expectedDaysOverride,
@@ -555,6 +572,24 @@ export async function PATCH(
       start: effectiveExpectedStart,
       finish: effectiveExpectedFinish,
       current: { value: existing.expectedDays, overridden: existing.expectedDaysOverridden },
+    });
+    // Total Actual Days — the same contract on the Activity's OWN Start/Due
+    // dates, for every caller (edit form, inline date edit, Actual-mode Gantt
+    // / Resource Planning drag, API) and every status: a manual value
+    // survives date changes; an automatic one is recalculated only when Start
+    // or Due actually changed (an unrelated edit never recalculates it);
+    // actualDaysOverride sets (number) or resets (null) it. Completing or
+    // reopening never touches it.
+    const actualDatesChanging =
+      (startDate !== undefined && !isSameDateOnly(effectiveStart, existing.startDate)) ||
+      (dueDate !== undefined && !isSameDateOnly(effectiveDue, existing.dueDate));
+    const actualDaysResolution = resolveActivityActualDays({
+      calendar: workingCalendar,
+      override: actualDaysOverride,
+      actualDatesChanged: actualDatesChanging,
+      start: effectiveStart,
+      finish: effectiveDue,
+      current: { value: existing.actualDays, overridden: existing.actualDaysOverridden },
     });
 
     if (rest.subDepartmentId) {
@@ -602,39 +637,15 @@ export async function PATCH(
     // THE authoritative COMPLETED-transition boundary — isCompleted and
     // completedAt are derived HERE from the real status transition, never
     // from the client-sent `isCompleted` flag (which updateActivitySchema
-    // still accepts, for the consistency pre-check above, but this write no
-    // longer trusts directly — see this route's own audit finding: the OLD
-    // behavior let isCompleted/completedAt silently drift out of sync with
-    // status whenever a caller, like the Activity edit form, sent `status`
-    // without also sending `isCompleted`). actualDays is computed ONLY at
-    // the moment of a genuine TODO/IN_PROGRESS/etc. -> COMPLETED transition
-    // (never retroactively just because expectedStartDate/startDate is
-    // edited while already completed), using Expected Start when present —
-    // never Expected Finish — falling back to Actual Start (startDate) only
-    // when Expected Start is absent (see actualDaysStartReference below;
-    // true for every manual-Project Activity by design, so completing one
-    // is no longer silently left with actualDays: null merely because it
-    // was never a request-origin Activity) — and the server's own clock
-    // (never a client-submitted date). Reopening
-    // (COMPLETED -> anything else) clears it; completing again later
-    // recomputes it fresh from the NEW completion date — this repository's
-    // Activity domain does allow COMPLETED -> another status (no DB/service
-    // guard forbids it; see ActivityStatus's own enum and the quick-status
-    // dropdown, which offers every status unconditionally), so this project
-    // deliberately implements the reopen-clears/recompute-on-recomplete
-    // behavior rather than the "forbidden to reopen" alternative.
+    // still accepts, for the consistency pre-check above, but this write
+    // does not trust directly). Reopening (COMPLETED -> anything else)
+    // clears completedAt; completing again records the new moment. Total
+    // Actual Days is NOT part of this lifecycle (see actualDaysResolution):
+    // reopening keeps it, and Actual Cost recognizes it only while the
+    // Activity is COMPLETED (lib/services/project-financials-service.ts).
     const justCompleted = existing.status !== ActivityStatus.COMPLETED && effectiveStatus === ActivityStatus.COMPLETED;
     const justReopened = existing.status === ActivityStatus.COMPLETED && effectiveStatus !== ActivityStatus.COMPLETED;
     const completionDate = justCompleted ? new Date() : null;
-    // Actual Days start reference — origin is the Activity's EFFECTIVE
-    // Project after this request (resolved server-side above):
-    //  - request-origin: Expected Start (the planning baseline) wins when
-    //    present, else Actual Start — unchanged existing behaviour;
-    //  - any other Activity: the (already-resolved, see effectiveStart above)
-    //    Actual Start ONLY; Expected Start never substitutes for it, so no
-    //    Actual Start → Actual Days stays null. Same rule as POST.
-    const actualDaysStartReference = effectiveProjectIsRequestOrigin ? (effectiveExpectedStart ?? effectiveStart) : effectiveStart;
-    const newActualDays = justCompleted && actualDaysStartReference ? actualDaysFromCompletion(actualDaysStartReference, completionDate!, workingCalendar) : null;
 
     // Sequence — ONLY touched when the PROJECT itself is changing (a plain
     // field edit, status change, etc. never alters it; reordering within a
@@ -688,16 +699,19 @@ export async function PATCH(
         if (ownerId && ownerId !== cur.ownerId && !(await canAssignActivityUser(actorRef, assignWs, ownerId))) throw new WorkspaceAuthorizationError("The selected Owner is not a valid user for Activities in this department.");
       }
       // Resource Planning availability (Activity row locked above): reject a
-      // move — new dates and/or reassignment — that introduces a new Out of
-      // Office conflict (another absence or another employee) or increases
-      // an existing one's overlapping days. Removing or reducing a conflict,
-      // or keeping it at the same severity, is allowed; nothing is
+      // move — new dates and/or Owner reassignment — that introduces a new
+      // Out of Office conflict (another absence or another employee) or
+      // increases an existing one's overlapping days. Removing or reducing a
+      // conflict, or keeping it at the same severity, is allowed; nothing is
       // rescheduled. Dates are the board's own mode (lib/timeline-mode.ts),
-      // before vs after this write — Expected and Actual alike.
+      // before vs after this write — Expected and Actual alike. The board is
+      // Owner-based (owner-approved 2026-12-24): availability is evaluated for
+      // the Activity OWNER (the target Owner on a reassignment) only — an
+      // unavailable Related User never blocks a Resource Planning move.
       if (resourcePlanningMode) {
         const before = await tx.projectActivity.findUniqueOrThrow({
           where: { id },
-          select: { startDate: true, dueDate: true, expectedStartDate: true, expectedFinishDate: true, assignedUsers: { select: { id: true } } },
+          select: { startDate: true, dueDate: true, expectedStartDate: true, expectedFinishDate: true, ownerId: true },
         });
         const after = {
           startDate: startDate !== undefined ? (startDate ? new Date(startDate) : null) : before.startDate,
@@ -707,11 +721,12 @@ export async function PATCH(
         };
         const beforeDates = resolveResourcePlanningActivityDates(before, resourcePlanningMode);
         const afterDates = resolveResourcePlanningActivityDates(after, resourcePlanningMode);
-        const beforeUsers = before.assignedUsers.map((u) => u.id);
+        const beforeOwner = before.ownerId ? [before.ownerId] : [];
+        const afterOwnerId = ownerId !== undefined ? ownerId : before.ownerId;
         const introduced = await findIntroducedOutOfOfficeConflicts(
           tx,
-          { userIds: beforeUsers, start: beforeDates.start, end: beforeDates.end },
-          { userIds: assignedUserIds !== undefined ? Array.from(new Set(assignedUserIds)) : beforeUsers, start: afterDates.start, end: afterDates.end }
+          { userIds: beforeOwner, start: beforeDates.start, end: beforeDates.end },
+          { userIds: afterOwnerId ? [afterOwnerId] : [], start: afterDates.start, end: afterDates.end }
         );
         if (introduced.length > 0) throw new OutOfOfficeConflictError(outOfOfficeConflictMessage(introduced));
       }
@@ -781,7 +796,8 @@ export async function PATCH(
           dueDate: dueDate ? new Date(dueDate) : dueDate === null ? null : undefined,
           isCompleted: effectiveStatus === ActivityStatus.COMPLETED,
           completedAt: justCompleted ? completionDate : justReopened ? null : undefined,
-          actualDays: justCompleted ? newActualDays : justReopened ? null : undefined,
+          actualDays: actualDaysResolution ? actualDaysResolution.value : undefined,
+          actualDaysOverridden: actualDaysResolution ? actualDaysResolution.overridden : undefined,
           ownerId: ownerId !== undefined ? ownerId : undefined,
           taskTypeId: taskTypeId !== undefined ? taskTypeId : undefined,
           taskSubTypeId: taskSubTypeId !== undefined ? taskSubTypeId : undefined,
@@ -879,6 +895,10 @@ export async function PATCH(
     const { estimatedCost, actualCost } = computeActivityFinancials(activity);
     return NextResponse.json({ ...activity, estimatedCost: estimatedCost.toString(), actualCost: actualCost.toString(), statusLabel: statusDisplay.label, statusColor: statusDisplay.color, projectRollups });
   } catch (error: any) {
+    // requireAuth() is the only source of these two: no session → 401
+    // (previously fell through to 500). Authorization itself is unchanged.
+    if (error instanceof SessionExpiredError) return sessionExpiredResponse();
+    if (error?.message === "Unauthorized") return unauthorizedResponse();
     if (error instanceof DestinationDepartmentAuthorizationError) return NextResponse.json({ error: error.message, code: "forbidden_department", field: "projectId" }, { status: 403 });
     if (error instanceof WorkspaceAuthorizationError) return NextResponse.json({ error: error.message, code: "forbidden_workspace" }, { status: 403 });
     if (error instanceof OutOfOfficeConflictError) return NextResponse.json({ error: error.message, code: "out_of_office_conflict" }, { status: 409 });

@@ -14,6 +14,7 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-resource-planning-drag.ts
  */
+import { browserTestEmail, browserTestPassword } from "./browser-test-credentials";
 import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
@@ -22,8 +23,9 @@ import { PrismaClient, Role, AuthProvider, DepartmentRole, MembershipSource, Pro
 
 const prisma = new PrismaClient();
 const BASE_URL = process.env.BASE_URL || "http://localhost:3000";
-const ADMIN_EMAIL = "admin@kinsen.gr";
-const ADMIN_PASSWORD = "Kinsen123!";
+// Synthetic test admin only (created by the runner) — never a real account.
+const ADMIN_EMAIL = browserTestEmail();
+const ADMIN_PASSWORD = browserTestPassword();
 const RUN_ID = Date.now();
 const REPEAT_COUNT = 20;
 
@@ -143,7 +145,7 @@ async function main() {
           priority: ActivityPriority.MEDIUM,
           startDate: start,
           dueDate: end,
-          assignedUsers: { connect: [{ id: agentId }] },
+          ownerId: agentId, assignedUsers: { connect: [{ id: agentId }] },
         },
       });
       await attachOwnDepartmentWorkspaces({ activityIds: [a.id] });
@@ -241,7 +243,7 @@ async function main() {
     console.log(`\n=== Cross-row (vertical) reassignment drag, repeated ${REPEAT_COUNT}x ===\n`);
     let crossRowOk = 0;
     for (let i = 0; i < REPEAT_COUNT; i++) {
-      await prisma.projectActivity.update({ where: { id: crossRowActivity.id }, data: { startDate: monday, dueDate: wed, assignedUsers: { set: [{ id: agent1.id }] } } });
+      await prisma.projectActivity.update({ where: { id: crossRowActivity.id }, data: { startDate: monday, dueDate: wed, ownerId: agent1.id, assignedUsers: { set: [{ id: agent1.id }] } } });
       await gotoBoard();
       const row1 = await page.locator("text=Verify Agent One").first().boundingBox();
       const row2 = await page.locator("text=Verify Agent Two").first().boundingBox();
@@ -249,7 +251,9 @@ async function main() {
       const before = patchLog.length;
       await dragBar(page, page.getByText("CrossRow", { exact: false }), { dyPx: dy, steps: 10 });
       const newPatches = patchLog.slice(before);
-      const bodyOk = newPatches[0]?.body?.includes(agent2.id);
+      // Owner-based board: the vertical move sends ownerId only, never Related Users.
+      const sent = newPatches[0]?.body ? JSON.parse(newPatches[0].body) : {};
+      const bodyOk = sent.ownerId === agent2.id && !("assignedUserIds" in sent);
       if (newPatches.length === 1 && newPatches[0].status === 200 && bodyOk) crossRowOk++;
     }
     check(`Cross-row drag produced exactly one successful, correctly-targeted PATCH in all ${REPEAT_COUNT} repetitions`, crossRowOk === REPEAT_COUNT);
@@ -277,7 +281,7 @@ async function main() {
 
     // ── 5. Scroll DURING an active drag (the confirmed rowBounds-staleness scenario) ──
     console.log("\n=== Cross-row drag while the page scrolls mid-gesture ===\n");
-    await prisma.projectActivity.update({ where: { id: crossRowActivity.id }, data: { startDate: monday, dueDate: wed, assignedUsers: { set: [{ id: agent1.id }] } } });
+    await prisma.projectActivity.update({ where: { id: crossRowActivity.id }, data: { startDate: monday, dueDate: wed, ownerId: agent1.id, assignedUsers: { set: [{ id: agent1.id }] } } });
     await gotoBoard();
     {
       // Same below-the-fold concern as dragBar: centre the bar before measuring.
@@ -304,7 +308,7 @@ async function main() {
     {
       const newPatches = patchLog.slice(before);
       check("Drag with a mid-gesture scroll fires exactly one PATCH", newPatches.length === 1);
-      check("...and it lands on the intended target row (not a stale-row misfire)", !!newPatches[0]?.body?.includes(agent2.id));
+      check("...and it lands on the intended target row (not a stale-row misfire)", newPatches[0]?.body ? JSON.parse(newPatches[0].body).ownerId === agent2.id : false);
     }
 
     // ── 6. Small movement (<5px) is a click, not a drag — opens the activity ──
@@ -386,7 +390,7 @@ async function main() {
 
     // ── 9. Failed PATCH rolls back fully (dates + assignee) ──
     console.log("\n=== Failed PATCH rolls back the optimistic update ===\n");
-    await prisma.projectActivity.update({ where: { id: crossRowActivity.id }, data: { startDate: monday, dueDate: wed, assignedUsers: { set: [{ id: agent1.id }] } } });
+    await prisma.projectActivity.update({ where: { id: crossRowActivity.id }, data: { startDate: monday, dueDate: wed, ownerId: agent1.id, assignedUsers: { set: [{ id: agent1.id }] } } });
     await gotoBoard();
     await context.route("**/api/activities/**", (route) => route.fulfill({ status: 500, body: JSON.stringify({ error: "injected failure" }) }));
     {
@@ -396,9 +400,9 @@ async function main() {
       await dragBar(page, page.getByText("CrossRow", { exact: false }), { dyPx: dy, steps: 8 });
     }
     await context.unroute("**/api/activities/**");
-    const dbAfterFailure = await prisma.projectActivity.findUnique({ where: { id: crossRowActivity.id }, select: { startDate: true, assignedUsers: { select: { id: true } } } });
+    const dbAfterFailure = await prisma.projectActivity.findUnique({ where: { id: crossRowActivity.id }, select: { startDate: true, ownerId: true, assignedUsers: { select: { id: true } } } });
     check("DB write never happened for the injected-failure drag", dbAfterFailure?.startDate?.getTime() === monday.getTime());
-    check("Assignee unchanged after the injected failure", dbAfterFailure?.assignedUsers.some((u) => u.id === agent1!.id) === true);
+    check("Owner (and Related Users) unchanged after the injected failure", dbAfterFailure?.ownerId === agent1!.id && dbAfterFailure?.assignedUsers.map((u) => u.id).join() === agent1!.id);
     // reload and confirm the UI shows the reverted (original) position, not the failed optimistic one
     await page.reload();
     await page.getByText("CrossRow", { exact: false }).first().waitFor({ state: "visible", timeout: 10000 });

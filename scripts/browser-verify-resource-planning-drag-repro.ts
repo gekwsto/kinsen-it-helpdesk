@@ -15,6 +15,7 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-resource-planning-drag-repro.ts
  */
+import { browserTestEmail, browserTestPassword } from "./browser-test-credentials";
 import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
@@ -23,8 +24,9 @@ import { PrismaClient, Role, AuthProvider, DepartmentRole, MembershipSource, Pro
 
 const prisma = new PrismaClient();
 const BASE_URL = process.env.BASE_URL || "http://localhost:3000";
-const ADMIN_EMAIL = "admin@kinsen.gr";
-const ADMIN_PASSWORD = "Kinsen123!";
+// Synthetic test admin only (created by the runner) — never a real account.
+const ADMIN_EMAIL = browserTestEmail();
+const ADMIN_PASSWORD = browserTestPassword();
 const RUN_ID = Date.now();
 
 async function login(page: Page, email: string, password: string) {
@@ -126,7 +128,7 @@ async function main() {
         priority: ActivityPriority.MEDIUM,
         startDate: monday,
         dueDate: wed,
-        assignedUsers: { connect: [{ id: agent1.id }] },
+        ownerId: agent1.id, assignedUsers: { connect: [{ id: agent1.id }] },
       },
     });
     await attachOwnDepartmentWorkspaces({ activityIds: [activity1.id] });
@@ -142,7 +144,7 @@ async function main() {
         priority: ActivityPriority.HIGH,
         startDate: oneDay,
         dueDate: oneDay,
-        assignedUsers: { connect: [{ id: agent2.id }] },
+        ownerId: agent2.id, assignedUsers: { connect: [{ id: agent2.id }] },
       },
     });
     await attachOwnDepartmentWorkspaces({ activityIds: [activity2.id] });
@@ -191,8 +193,8 @@ async function main() {
     // reassign the activities; without the reset, drift accumulates until the
     // bar sits on the week's last column and later scenarios measure nothing).
     async function resetFixture() {
-      await prisma.projectActivity.update({ where: { id: activity1.id }, data: { startDate: monday, dueDate: wed, assignedUsers: { set: [{ id: agent1!.id }] } } });
-      await prisma.projectActivity.update({ where: { id: activity2.id }, data: { startDate: monday, dueDate: monday, assignedUsers: { set: [{ id: agent2!.id }] } } });
+      await prisma.projectActivity.update({ where: { id: activity1.id }, data: { startDate: monday, dueDate: wed, ownerId: agent1!.id, assignedUsers: { set: [{ id: agent1!.id }] } } });
+      await prisma.projectActivity.update({ where: { id: activity2.id }, data: { startDate: monday, dueDate: monday, ownerId: agent2!.id, assignedUsers: { set: [{ id: agent2!.id }] } } });
     }
     async function gotoBoard() {
       await resetFixture();

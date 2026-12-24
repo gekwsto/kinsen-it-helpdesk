@@ -7,6 +7,7 @@
  *
  * Usage: BASE_URL=http://localhost:3001 node --env-file=.env --import tsx scripts/browser-verify-activity-expected-dates-classification.ts
  */
+import { browserTestEmail, browserTestPassword } from "./browser-test-credentials";
 import { chromium, type Page } from "playwright";
 import { prisma } from "@/lib/prisma";
 import { createDepartment } from "@/lib/services/department-service";
@@ -15,8 +16,8 @@ import { membershipFixture } from "./membership-test-fixture";
 import { fixtureCreateProject } from "./workspace-test-fixture";
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:3001";
-const ADMIN_EMAIL = process.env.VERIFY_EMAIL || "admin@kinsen.gr";
-const ADMIN_PASSWORD = process.env.VERIFY_PASSWORD || "Kinsen123!";
+const ADMIN_EMAIL = browserTestEmail();
+const ADMIN_PASSWORD = browserTestPassword();
 const RUN_ID = Date.now();
 const T = `BVAEC ${RUN_ID}`;
 let passed = 0;

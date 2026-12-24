@@ -169,7 +169,7 @@ async function main() {
     await attachOwnDepartmentWorkspaces({ projectIds: [p3.id] });
     ids.projects.push(p1.id, p2.id, p3.id);
     const mk = async (title: string, data: Record<string, unknown>) => {
-      const a = await fixtureCreateActivity(prisma, { data: { title: `${title} ${RUN_ID}`, projectId: p1.id, departmentId: dept.id, status: ActivityStatus.IN_PROGRESS, priority: ActivityPriority.MEDIUM, assignedUsers: { connect: [{ id: agent.id }] }, ...data } });
+      const a = await fixtureCreateActivity(prisma, { data: { title: `${title} ${RUN_ID}`, projectId: p1.id, departmentId: dept.id, status: ActivityStatus.IN_PROGRESS, priority: ActivityPriority.MEDIUM, ownerId: agent.id, assignedUsers: { connect: [{ id: agent.id }] }, ...data } });
       await attachOwnDepartmentWorkspaces({ activityIds: [a.id] });
       ids.activities.push(a.id);
       return a;
@@ -205,18 +205,18 @@ async function main() {
     check("Expected Mar week: A1, A3, A5 placed at their EXPECTED dates; A2 (Mar 10) range-filtered out", em.has(a1.id) && em.has(a3.id) && em.has(a5.id) && !em.has(a2.id) && em.get(a1.id)!.start === iso("2027-03-01") && em.get(a1.id)!.end === iso("2027-03-03") && em.get(a3.id)!.start === iso("2027-03-02"));
     const reasons = new Map(expMar.unscheduled.map((e) => [e.id, e.unscheduledReason]));
     check("Expected: A4 (Expected Finish missing), A6 (no Expected), M1 (Expected Start missing) unscheduled 'no-expected-dates'", reasons.get(a4.id) === "no-expected-dates" && reasons.get(a6.id) === "no-expected-dates" && reasons.get(m1.id) === "no-expected-dates");
-    check("Expected: no event is a single-day estimate; no unscheduled item carries fabricated dates", expMar.events.every((e) => e.isFallbackDate === false) && expMar.unscheduled.filter((e) => e.unscheduledReason !== "no-assignee").every((e) => e.start === null && e.end === null));
+    check("Expected: no event is a single-day estimate; no unscheduled item carries fabricated dates", expMar.events.every((e) => e.isFallbackDate === false) && expMar.unscheduled.filter((e) => e.unscheduledReason !== "no-owner").every((e) => e.start === null && e.end === null));
     const actMar = await getResourcePlanningEvents({ ...marWeek, timelineMode: "actual" });
     check("Actual Mar week: nothing placed (Expected dates never used in Actual)", actMar.events.length === 0);
 
-    const lanes = (r: { events: any[] }) => assignLanes(new Map([[agent.id, r.events.filter((e) => e.assignedUserIds.includes(agent.id)).map((e) => ({ id: e.id, start: e.start!, end: e.end!, title: e.title, priority: e.priority }))]]));
+    const lanes = (r: { events: any[] }) => assignLanes(new Map([[agent.id, r.events.filter((e) => e.ownerId === agent.id).map((e) => ({ id: e.id, start: e.start!, end: e.end!, title: e.title, priority: e.priority }))]]));
     const actLanes = lanes(actJan), expLanes = lanes(expMar);
     // assignLanes gives every activity its own lane, ordered by priority
     // then START date — so lane count and order must follow the mode.
     const laneOrder = (l: ReturnType<typeof assignLanes>, ids: string[]) => ids.map((id) => l.laneByKey.get(`${agent.id}:${id}`));
     check("Actual lanes: 5 lanes in Actual start order (A1 Jan 4, A2 Jan 5, A6 Jan 7, A4/M1 Jan 9)", actLanes.laneCountByResource.get(agent.id) === 5 && JSON.stringify(laneOrder(actLanes, [a1.id, a2.id, a6.id])) === JSON.stringify([0, 1, 2]));
     check("Expected lanes: 3 lanes in Expected start order (A1/A5 Mar 1, A3 Mar 2) — overlapping Expected bars stacked, not superimposed", expLanes.laneCountByResource.get(agent.id) === 3 && expLanes.laneByKey.get(`${agent.id}:${a3.id}`) === 2 && new Set(laneOrder(expLanes, [a1.id, a3.id, a5.id])).size === 3);
-    check("Utilization count follows the mode (Actual Jan: 5, Expected Mar: 3)", actJan.events.filter((e) => e.assignedUserIds.includes(agent.id)).length === 5 && expMar.events.length === 3);
+    check("Utilization count follows the mode (Actual Jan: 5, Expected Mar: 3)", actJan.events.filter((e) => e.ownerId === agent.id).length === 5 && expMar.events.length === 3);
     check("Expected Mar sort is by Expected start (A1/A5 Mar 1 before A3 Mar 2)", expMar.events.findIndex((e) => e.id === a3.id) === 2);
 
     console.log("\n=== 3. Server-rendered pages ===\n");
@@ -379,11 +379,11 @@ async function main() {
     const pFin = await (await projectRoute.GET(new NextRequest("http://localhost/x"), { params: Promise.resolve({ id: p1.id }) })).json();
     check("Project financial rollup = Σ cost × expectedDays (150×1 + 100×5) and Σ cost × actualDays (100×5)", Number(pFin.estimatedCost) === 150 * finDays + 100 * doneAfter.expectedDays! && Number(pFin.actualCost) === 500);
 
-    // Reassignment between resources in Expected (Resource Planning drag).
+    // Owner reassignment between resources in Expected (Resource Planning drag — Owner-based board).
     const a2Before = await getA(a2.id);
-    const ra = await patchActivity(a2.id, { ...tm.buildSchedulingPatch("activity", "expected", iso("2027-03-11"), iso("2027-03-13")), assignedUserIds: [admin.id] });
+    const ra = await patchActivity(a2.id, { ...tm.buildSchedulingPatch("activity", "expected", iso("2027-03-11"), iso("2027-03-13")), ownerId: admin.id, resourcePlanningMode: "expected" });
     const a2After = await getA(a2.id);
-    check("Expected move + reassignment → 200; assignee changed exactly as in Actual mode, Expected dates shifted", ra.status === 200 && JSON.stringify(a2After.assignedUsers.map((u) => u.id)) === JSON.stringify([admin.id]) && +a2After.expectedStartDate! === +D("2027-03-11"));
+    check("Expected move + Owner reassignment → 200; Owner changed, Related Users untouched, Expected dates shifted", ra.status === 200 && a2After.ownerId === admin.id && JSON.stringify(a2After.assignedUsers.map((u) => u.id)) === JSON.stringify(a2Before.assignedUsers.map((u) => u.id)) && +a2After.expectedStartDate! === +D("2027-03-11"), JSON.stringify({ s: ra.status, o: a2After.ownerId }));
     check("...Actual dates untouched by the Expected reassignment", sameAll(actualOf(a2After), actualOf(a2Before)));
 
     // Server-side date validation.
@@ -408,7 +408,7 @@ async function main() {
       const roProject = await fixtureCreateProject(prisma, { data: { title: `TL RO Project ${RUN_ID}`, ownerId: admin.id, departmentId: dept.id, status: ProjectStatus.IN_PROGRESS, projectRequestId: pr.id } });
       await attachOwnDepartmentWorkspaces({ projectIds: [roProject.id] });
       ids.projects.push(roProject.id);
-      const ro = await fixtureCreateActivity(prisma, { data: { title: `TL RO Activity ${RUN_ID}`, projectId: roProject.id, departmentId: dept.id, status: ActivityStatus.IN_PROGRESS, priority: ActivityPriority.MEDIUM, assignedUsers: { connect: [{ id: agent.id }] }, startDate: D("2027-01-04"), dueDate: D("2027-01-08"), expectedStartDate: D("2027-03-01"), expectedFinishDate: D("2027-03-05"), expectedDays: 4, taskSubTypeCost: "250.00", actualDays: null } });
+      const ro = await fixtureCreateActivity(prisma, { data: { title: `TL RO Activity ${RUN_ID}`, projectId: roProject.id, departmentId: dept.id, status: ActivityStatus.IN_PROGRESS, priority: ActivityPriority.MEDIUM, ownerId: agent.id, assignedUsers: { connect: [{ id: agent.id }] }, startDate: D("2027-01-04"), dueDate: D("2027-01-08"), expectedStartDate: D("2027-03-01"), expectedFinishDate: D("2027-03-05"), expectedDays: 4, taskSubTypeCost: "250.00", actualDays: null } });
       await attachOwnDepartmentWorkspaces({ activityIds: [ro.id] });
       ids.activities.push(ro.id);
       // The user's manual estimate (differs from the 4 working days the dates imply).
@@ -422,7 +422,7 @@ async function main() {
         // (the real form also resends the current Task Sub Type; this fixture has none, so it's omitted rather than sent as an explicit clear)
         ["edit-form save (title + both dates, no override)", { title: `TL RO Activity ${RUN_ID}`, expectedStartDate: "2027-03-03", expectedFinishDate: "2027-03-15" }],
         ["Project Gantt Expected drag", tm.buildSchedulingPatch("activity", "expected", shiftDateOnly(D("2027-03-03"), 4), shiftDateOnly(D("2027-03-15"), 4))],
-        ["Resource Planning Expected drag + reassignment", { ...tm.buildSchedulingPatch("activity", "expected", shiftDateOnly(D("2027-03-07"), -2), shiftDateOnly(D("2027-03-19"), -2)), assignedUserIds: [admin.id] }],
+        ["Resource Planning Expected drag + reassignment", { ...tm.buildSchedulingPatch("activity", "expected", shiftDateOnly(D("2027-03-07"), -2), shiftDateOnly(D("2027-03-19"), -2)), ownerId: admin.id, resourcePlanningMode: "expected" }],
       ];
       for (const [label, body] of paths) {
         const before = await getA(ro.id);
@@ -453,7 +453,7 @@ async function main() {
     check("Project Gantt (Actual) shows the moved Actual dates (A1 Jan 5–7)", child(gaAfter.groups.find((g: any) => g.id === p1.id), a1.id).startDate === iso("2027-01-05"));
     const rpAfter = await getResourcePlanningEvents({ departmentId: dept.id, rangeStart: D("2027-03-08"), rangeEnd: new Date("2027-03-14T23:59:59.999Z"), timelineMode: "expected" });
     const rpA1 = rpAfter.events.find((e) => e.id === a1.id), rpA2 = rpAfter.events.find((e) => e.id === a2.id);
-    check("Resource Planning (Expected) shows A1 at Mar 8–10 and A2 on its NEW resource", rpA1?.start === iso("2027-03-08") && rpA1?.end === iso("2027-03-10") && JSON.stringify(rpA2?.assignedUserIds) === JSON.stringify([admin.id]));
+    check("Resource Planning (Expected) shows A1 at Mar 8–10 and A2 on its NEW resource", rpA1?.start === iso("2027-03-08") && rpA1?.end === iso("2027-03-10") && rpA2?.ownerId === admin.id);
     const detail = await (await activityRoute.GET(new NextRequest("http://localhost/x"), { params: Promise.resolve({ id: a1.id }) })).json();
     check("Activity detail endpoint returns the moved Expected AND Actual dates", detail.expectedStartDate === iso("2027-03-08") && detail.startDate === iso("2027-01-05"));
     const pDetail = await (await projectRoute.GET(new NextRequest("http://localhost/x"), { params: Promise.resolve({ id: p1.id }) })).json();

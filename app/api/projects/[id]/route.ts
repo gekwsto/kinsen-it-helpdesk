@@ -116,7 +116,7 @@ const PROJECT_INCLUDE = {
 // the response's `activities` holds only Activities this viewer may see, and
 // the Project-wide rollup is returned only when that is every Activity of
 // the Project (otherwise null, with financialsRestricted: true).
-async function withViewerActivityData<T extends { id: string; activities: { id: string; taskSubTypeCost: any; expectedDays: number | null; actualDays: number | null }[] }>(
+async function withViewerActivityData<T extends { id: string; activities: { id: string; status: string; taskSubTypeCost: any; expectedDays: number | null; actualDays: number | null }[] }>(
   userId: string,
   role: Role,
   project: T
@@ -454,7 +454,10 @@ export async function PATCH(
     let ownerWrite: { ownerId: string; owners: { set: { id: string }[] } } | undefined;
     if (!existing.projectRequestId && ownerIds !== undefined) {
       const deduped = Array.from(new Set(ownerIds.map((oid) => oid.trim()).filter((oid) => oid.length > 0)));
-      const currentOwnerIds = new Set(existing.owners.map((o) => o.id));
+      // The stored primary ownerId always counts as an existing Owner: legacy
+      // manual Projects have it with an empty `owners` set, and it must be
+      // retained (even if since deactivated) like any other stored Owner.
+      const currentOwnerIds = new Set([...existing.owners.map((o) => o.id), existing.ownerId]);
       const added = deduped.filter((oid) => !currentOwnerIds.has(oid));
       const resolvedAdded = await resolveSystemWideActiveUserIds(added);
       if (deduped.length === 0 || resolvedAdded === null) {

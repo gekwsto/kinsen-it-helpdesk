@@ -151,6 +151,7 @@ async function main() {
         priority: ActivityPriority.MEDIUM,
         startDate: new Date(),
         dueDate: new Date(),
+        ownerId: ownerUser.id, // Owner-based Resource Planning: the Owner places it
         assignedUsers: { connect: [{ id: ownerUser.id }] },
       },
     });

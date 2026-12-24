@@ -161,11 +161,11 @@ check("actualDaysFromCompletion: early completion floored at 0", actualDaysFromC
 
 console.log("\n=== F. Dependent financials (cost = taskSubTypeCost × stored days) ===\n");
 const days = calculateWorkingDays("2026-12-24", "2027-01-07", GR)!;
-const one = computeActivityFinancials({ taskSubTypeCost: new Prisma.Decimal("150.00"), expectedDays: days, actualDays: actualDaysFromCompletion(D("2026-12-24"), D("2026-12-28T10:00:00Z"), GR) });
+const one = computeActivityFinancials({ taskSubTypeCost: new Prisma.Decimal("150.00"), expectedDays: days, actualDays: actualDaysFromCompletion(D("2026-12-24"), D("2026-12-28T10:00:00Z"), GR), status: "COMPLETED" });
 check("Estimated Cost = 150 × 8 = 1200.00; Actual Cost = 150 × 2 = 300.00 (exact Decimal)", one.estimatedCost.toFixed(2) === "1200.00" && one.actualCost.toFixed(2) === "300.00", `${one.estimatedCost} ${one.actualCost}`);
-const same = computeActivityFinancials({ taskSubTypeCost: new Prisma.Decimal("99.99"), expectedDays: calculateWorkingDays("2026-10-05", "2026-10-05", GR), actualDays: null });
+const same = computeActivityFinancials({ taskSubTypeCost: new Prisma.Decimal("99.99"), expectedDays: calculateWorkingDays("2026-10-05", "2026-10-05", GR), actualDays: null, status: "IN_PROGRESS" });
 check("same-day working range now costs one day (99.99), not 0", same.estimatedCost.toFixed(2) === "99.99" && same.actualCost.toFixed(2) === "0.00");
-const manualDays = computeProjectFinancials([{ taskSubTypeCost: new Prisma.Decimal("100"), expectedDays: 7, actualDays: null }, { taskSubTypeCost: new Prisma.Decimal("50"), expectedDays: calculateWorkingDays("2026-08-10", "2026-08-16", GR), actualDays: 3 }]);
+const manualDays = computeProjectFinancials([{ taskSubTypeCost: new Prisma.Decimal("100"), expectedDays: 7, actualDays: null, status: "IN_PROGRESS" }, { taskSubTypeCost: new Prisma.Decimal("50"), expectedDays: calculateWorkingDays("2026-08-10", "2026-08-16", GR), actualDays: 3, status: "COMPLETED" }]);
 check("rollup uses the STORED days (a manual 7 stays 7): 100×7 + 50×5 = 950; actual 50×3 = 150", manualDays.estimatedCost.toFixed(2) === "950.00" && manualDays.actualCost.toFixed(2) === "150.00");
 
 console.log("\n=== G. isSameDateOnly ===\n");

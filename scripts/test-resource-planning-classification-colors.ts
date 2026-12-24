@@ -100,6 +100,7 @@ async function main() {
             isDayToDayTask: combo.isDayToDayTask, isExtraRequirement: combo.isExtraRequirement,
             startDate: state.start, dueDate: state.due, completedAt: state.completedAt,
             expectedStartDate: state.start, expectedFinishDate: state.due,
+            ownerId: agent.id, // Owner-based Resource Planning: the Owner places it
             assignedUsers: { connect: [{ id: agent.id }] },
           },
         });

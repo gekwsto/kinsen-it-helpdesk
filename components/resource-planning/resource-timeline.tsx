@@ -106,14 +106,16 @@ type DragMeta = {
   originalLeft: number; // this bar's own static left, in day-grid-local px (excludes LEFT_W) — the drag boundary clamp below
   barWidth: number;
   originResourceId: string;
-  originalAssignedUserIds: string[]; // snapshot for revert-on-failure of a cross-row reassignment
+  originalOwnerId: string | null; // snapshot for revert-on-failure of a cross-row Owner reassignment
   rowBounds: RowBound[]; // snapshotted at drag-start, ONLY for resources eligible as an activity-assignment target — see findHoveredResourceId; re-snapshotted on scroll, see handleScrollDuringDrag
   hoverResourceId: string | null; // mutated during moveDrag (a ref field, not React state — no re-render per pointermove), read at drop
 };
 
-function applyMove(events: ResourceEvent[], id: string, newStart: string, newEnd: string, newAssignedUserIds?: string[]): ResourceEvent[] {
+// Owner-based board: a cross-row move changes ONLY ownerId (Related Users are
+// never part of this board's state and are never sent by it).
+function applyMove(events: ResourceEvent[], id: string, newStart: string, newEnd: string, newOwnerId?: string | null): ResourceEvent[] {
   return events.map((e) =>
-    e.id === id ? { ...e, start: newStart, end: newEnd, ...(newAssignedUserIds ? { assignedUserIds: newAssignedUserIds } : {}) } : e
+    e.id === id ? { ...e, start: newStart, end: newEnd, ...(newOwnerId !== undefined ? { ownerId: newOwnerId } : {}) } : e
   );
 }
 
@@ -126,7 +128,8 @@ function applyMove(events: ResourceEvent[], id: string, newStart: string, newEnd
  * a click, day math, optimistic update + revert-on-failure) are ported from
  * components/gantt/gantt-chart.tsx's startDrag/moveDrag/endDrag — same
  * PATCH /api/activities/[id] target, same {startDate, dueDate} body shape,
- * now also sending `assignedUserIds` when the drop lands on a different
+ * now also sending `ownerId` (the Activity Owner — the board's only
+ * allocation source; Related Users are never touched) when the drop lands on a different
  * resource's row (see lib/resource-planning-drag-target.ts) — the bar
  * itself never visually leaves its own row during the drag (its origin
  * row's overflow-hidden would clip it if it did), the target row is
@@ -323,10 +326,9 @@ export function ResourceTimeline({ resources, events, rangeStart, rangeEnd, view
   const { eventsByResource, laneByEvent, laneCountByResource } = useMemo(() => {
     const byResource = new Map<string, ResourceEvent[]>();
     for (const r of resources) byResource.set(r.id, []);
+    // Owner-based: exactly one bar per Activity, on its Owner's row.
     for (const e of filteredEvents) {
-      for (const userId of e.assignedUserIds) {
-        byResource.get(userId)?.push(e);
-      }
+      if (e.ownerId) byResource.get(e.ownerId)?.push(e);
     }
 
     const { laneByKey, laneCountByResource } = assignLanes(
@@ -451,7 +453,7 @@ export function ResourceTimeline({ resources, events, rangeStart, rangeEnd, view
     originalLeft: number,
     barWidth: number,
     originResourceId: string,
-    originalAssignedUserIds: string[]
+    originalOwnerId: string | null
   ) {
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -475,7 +477,7 @@ export function ResourceTimeline({ resources, events, rangeStart, rangeEnd, view
       originalLeft,
       barWidth,
       originResourceId,
-      originalAssignedUserIds,
+      originalOwnerId,
       rowBounds,
       hoverResourceId: originResourceId,
     };
@@ -553,10 +555,10 @@ export function ResourceTimeline({ resources, events, rangeStart, rangeEnd, view
     // leap years and DST.
     const newStart = shiftActivityDate(d.start, daysDelta);
     const newEnd = shiftActivityDate(d.end, daysDelta);
-    const newAssignedUserIds = reassigning ? [targetResourceId!] : undefined;
+    const newOwnerId = reassigning ? targetResourceId! : undefined;
 
     pendingSaves.current.add(id);
-    setLocalEvents((prev) => applyMove(prev, id, newStart, newEnd, newAssignedUserIds));
+    setLocalEvents((prev) => applyMove(prev, id, newStart, newEnd, newOwnerId));
     // Claim the next sequence number for this activity AFTER the optimistic
     // update above (which intentionally always applies immediately — the
     // bar must snap to wherever the user just dropped it) but BEFORE the
@@ -582,9 +584,10 @@ export function ResourceTimeline({ resources, events, rangeStart, rangeEnd, view
         body: JSON.stringify({
           // Mode-aware (lib/timeline-mode.ts): Actual → startDate/dueDate
           // exactly as before; Expected → expectedStartDate/expectedFinishDate
-          // only. Reassignment (assignedUserIds) is identical in both modes.
+          // only. Owner reassignment (ownerId) is identical in both modes and
+          // is committed atomically with the dates (one PATCH, one transaction).
           ...buildSchedulingPatch("activity", timelineMode ?? UNSPECIFIED_TIMELINE_MODE, newStart, newEnd),
-          ...(newAssignedUserIds && { assignedUserIds: newAssignedUserIds }),
+          ...(newOwnerId && { ownerId: newOwnerId }),
           // Marks this write as a Resource Planning move: the server then
           // rejects one that would INTRODUCE an Out of Office conflict (409
           // out_of_office_conflict, message names the employee + dates). No
@@ -610,7 +613,7 @@ export function ResourceTimeline({ resources, events, rangeStart, rangeEnd, view
         recordConfirmedWrite({ pending: pendingSaves.current, confirmed: confirmedSaves.current }, id, saved);
         toast.success(
           reassigning
-            ? `Reassigned to ${targetName ?? "new agent"}${daysDelta !== 0 ? ` — dates shifted ${daysDelta > 0 ? "+" : ""}${daysDelta}d` : ""}`
+            ? `Owner changed to ${targetName ?? "new owner"}${daysDelta !== 0 ? ` — dates shifted ${daysDelta > 0 ? "+" : ""}${daysDelta}d` : ""}`
             : `${isExpectedMode ? "Expected dates" : "Dates"} shifted ${daysDelta > 0 ? "+" : ""}${daysDelta}d`
         );
         pendingSaves.current.delete(id);
@@ -619,14 +622,14 @@ export function ResourceTimeline({ resources, events, rangeStart, rangeEnd, view
         const err = await res.json().catch(() => ({}));
         toast.error(err.error ?? "Failed to update the activity");
         pendingSaves.current.delete(id);
-        setLocalEvents((prev) => applyMove(prev, id, d.start, d.end, reassigning ? d.originalAssignedUserIds : undefined));
+        setLocalEvents((prev) => applyMove(prev, id, d.start, d.end, reassigning ? d.originalOwnerId : undefined));
       }
     } catch {
       const isStale = activityRequestSeq.current.get(id) !== mySeq;
       if (isStale || !isMountedRef.current) return; // superseded by a newer drag — the abort above is expected, not a real failure
       toast.error("Failed to update the activity");
       pendingSaves.current.delete(id);
-      setLocalEvents((prev) => applyMove(prev, id, d.start, d.end, reassigning ? d.originalAssignedUserIds : undefined));
+      setLocalEvents((prev) => applyMove(prev, id, d.start, d.end, reassigning ? d.originalOwnerId : undefined));
     }
   }
 
@@ -858,7 +861,7 @@ export function ResourceTimeline({ resources, events, rangeStart, rangeEnd, view
                           }}
                           className="absolute select-none outline-none cursor-grab active:cursor-grabbing"
                           style={{ left, width, top, height: BAR_H, touchAction: "none" }}
-                          onPointerDown={(ev) => startDrag(ev, e.id, barKey, e.start!, e.end!, `/activities/${e.id}`, left, width, r.id, e.assignedUserIds)}
+                          onPointerDown={(ev) => startDrag(ev, e.id, barKey, e.start!, e.end!, `/activities/${e.id}`, left, width, r.id, e.ownerId)}
                           onPointerMove={(ev) => moveDrag(ev, barKey)}
                           onPointerUp={(ev) => endDrag(ev, barKey)}
                           onPointerCancel={() => cancelDrag(barKey)}

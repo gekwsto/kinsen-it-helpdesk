@@ -97,3 +97,32 @@ export function resolveActivityExpectedDays(params: {
   if (override === undefined && !expectedDatesChanged) return null;
   return resolveProjectDuration({ start, finish, override, current, calendar });
 }
+
+/**
+ * Activity Total Actual Days — the SAME manual/automatic contract as
+ * resolveActivityExpectedDays, on the Activity's OWN Actual dates
+ * (startDate -> dueDate), for EVERY Activity and EVERY status, persisted as
+ * ProjectActivity.actualDays + actualDaysOverridden:
+ *
+ *   override number    → MANUAL: that value; survives later date changes
+ *   override null      → reset to AUTOMATIC: recalculated from the dates
+ *   override undefined → keep the mode: a manual value stays as stored; an
+ *                        automatic one is recalculated only when Start Date
+ *                        or Due Date actually changed
+ *
+ * Never derived from Expected dates, completedAt, the current date or a
+ * status transition — completing / reopening never calls this. Returns null
+ * when Total Actual Days must be left exactly as stored.
+ */
+export function resolveActivityActualDays(params: {
+  override: number | null | undefined;
+  actualDatesChanged: boolean;
+  start: DateInput;
+  finish: DateInput;
+  current: ResolvedProjectDuration | null;
+  calendar: WorkingCalendar;
+}): ResolvedProjectDuration | null {
+  const { override, actualDatesChanged, start, finish, current, calendar } = params;
+  if (override === undefined && !actualDatesChanged) return null;
+  return resolveProjectDuration({ start, finish, override, current, calendar });
+}

@@ -16,12 +16,13 @@
  *
  * Usage: BASE_URL=http://localhost:3001 node --env-file=.env --require ./scripts/test-support-server-only-stub.cjs --import tsx scripts/browser-verify-working-calendar.ts
  */
+import { browserTestEmail, browserTestPassword } from "./browser-test-credentials";
 import { chromium, type Page } from "playwright";
 import { prisma } from "@/lib/prisma";
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:3001";
-const ADMIN_EMAIL = process.env.VERIFY_EMAIL || "admin@kinsen.gr";
-const ADMIN_PASSWORD = process.env.VERIFY_PASSWORD || "Kinsen123!";
+const ADMIN_EMAIL = browserTestEmail();
+const ADMIN_PASSWORD = browserTestPassword();
 const RUN_ID = Date.now();
 const T = `BVWC ${RUN_ID}`;
 let passed = 0;

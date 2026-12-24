@@ -198,10 +198,14 @@ async function s2() {
     check("C1: A1 Expected 12 -> 9 (completed Activity, regardless of status)", aa.A1.expectedDays === 9);
     check("C1: A2 expectedDays not derivable from its current dates -> preserved (12), reported", aa.A2.expectedDays === 12);
     check("C1: A6 Mon->Fri already identical in both rules (4)", aa.A6.expectedDays === 4);
-    check(`C2: A1 completed Actual 20 -> ${v1ActualDaysFromCompletion(new Date("2026-09-20"), new Date("2026-10-10T14:30:00Z"))} working days`, aa.A1.actualDays === v1ActualDaysFromCompletion(new Date("2026-09-20"), new Date("2026-10-10T14:30:00Z")));
+    // Since migration 20261227090000 Activity Total Actual Days is date-based
+    // (automatic/manual): the historical completion-era values were frozen as
+    // manual overrides and this tool never rewrites them any more.
+    check(`C2: A1 completed Actual 20 is NOT converted (v1 would have written ${v1ActualDaysFromCompletion(new Date("2026-09-20"), new Date("2026-10-10T14:30:00Z"))}) — managed by the Total Actual Days contract, still manual`, aa.A1.actualDays === 20 && (await db.projectActivity.findUniqueOrThrow({ where: { id: "A1" } })).actualDaysOverridden === true);
     check("C2: A3 early completion stays 0", aa.A3.actualDays === 0);
     check("C2: A4 start reference edited after completion -> preserved (25), reported", aa.A4.actualDays === 25);
-    check("C2: A5 Actual-Start reference 14 -> 10", aa.A5.actualDays === 10);
+    check("C2: A5 Actual-Start reference 14 is NOT converted (would have been 10) — managed by the Total Actual Days contract", aa.A5.actualDays === 14);
+    check("C2: the report lists both as MANAGED_BY_DATE_CONTRACT (never written)", report.categoriesByField["ProjectActivity.actualDays"].MANAGED_BY_DATE_CONTRACT === 2 && !report.categoriesByField["ProjectActivity.actualDays"].CONVERT, report.categoriesByField["ProjectActivity.actualDays"]);
     check("C2: A7 completed without a recorded actualDays stays null (never fabricated)", aa.A7.actualDays === null);
     const unverified = (report.categoriesByField["ProjectActivity.expectedDays"].PRESERVE_UNVERIFIED ?? 0) + (report.categoriesByField["ProjectActivity.actualDays"].PRESERVE_UNVERIFIED ?? 0);
     check("Report lists ambiguous/unverified records separately (P3 ambiguous, A2 + A4 unverified)", report.categoriesByField["Project.expectedTotalInitialDays"].PRESERVE_AMBIGUOUS_SOURCE_TOTAL === 1 && unverified === 2);
@@ -211,7 +215,7 @@ async function s2() {
     check("Dates, status, updatedAt and Facilities manual costs unchanged (Projects)", protectedUnchanged(before.projects, after.projects, PROTECTED_P));
 
     console.log("\n-- Financial consistency --\n");
-    const acts = await db.projectActivity.findMany({ where: { projectId: "P1" }, select: { taskSubTypeCost: true, expectedDays: true, actualDays: true } });
+    const acts = await db.projectActivity.findMany({ where: { projectId: "P1" }, select: { taskSubTypeCost: true, expectedDays: true, actualDays: true, status: true } });
     const roll = computeProjectFinancials(acts);
     const exp = new Prisma.Decimal(150).times(9).plus(new Prisma.Decimal(200).times(12)).plus(new Prisma.Decimal(100).times(W("2026-10-10", "2026-10-15")!)).plus(new Prisma.Decimal(50).times(W("2026-09-01", "2026-09-10")!)).plus(new Prisma.Decimal(80).times(4));
     // A3's expectedDays 5 (Sat 10-10 -> Thu 10-15) is calendar-derived too -> converted to 3.
@@ -246,12 +250,23 @@ async function s2() {
     await db.$executeRawUnsafe(`UPDATE "ProjectActivity" SET "expectedDays" = 12 WHERE id = 'A1'`);
     const pre = await snapshot(db);
     const runsBefore = await db.durationBackfillRun.count();
-    await db.$executeRawUnsafe(`CREATE FUNCTION wd_fail() RETURNS trigger AS $$ BEGIN IF NEW.id = 'A5' THEN RAISE EXCEPTION 'injected failure'; END IF; RETURN NEW; END $$ LANGUAGE plpgsql`);
+    // A1's Expected Days (12 -> 9) is written by apply; fail on that row.
+    await db.$executeRawUnsafe(`CREATE FUNCTION wd_fail() RETURNS trigger AS $$ BEGIN IF NEW.id = 'A1' THEN RAISE EXCEPTION 'injected failure'; END IF; RETURN NEW; END $$ LANGUAGE plpgsql`);
     await db.$executeRawUnsafe(`CREATE TRIGGER wd_fail BEFORE UPDATE ON "ProjectActivity" FOR EACH ROW EXECUTE FUNCTION wd_fail()`);
     let failedRun = false;
     try { cli(url, ...APPLY); } catch { failedRun = true; }
     await db.$executeRawUnsafe(`DROP TRIGGER wd_fail ON "ProjectActivity"`);
     check("Injected failure mid-apply -> whole run rolled back: no value changed, no run/backup rows", failedRun && JSON.stringify(await snapshot(db)) === JSON.stringify(pre) && (await db.durationBackfillRun.count()) === runsBefore);
+
+    // A legacy v1 run that converted an Activity's actualDays (as written
+    // before migration 20261227090000): rollback must never restore it.
+    await db.$executeRawUnsafe(`INSERT INTO "DurationBackfillRun"(id,kind,status,summary) VALUES('legacyAD','working-days-v1','APPLIED','{}'::jsonb)`);
+    await db.$executeRawUnsafe(`INSERT INTO "DurationBackfillChange"(id,"runId",entity,"recordId",field,category,"oldValue","newValue") VALUES('legacyADch','legacyAD','ProjectActivity','A1','actualDays','CONVERT',25,20)`);
+    let adAborted = false;
+    try { cli(url, ...ROLLBACK("legacyAD")); } catch { adAborted = true; }
+    check("Rollback of a legacy Activity actualDays change is refused as a conflict (Total Actual Days contract), value untouched", adAborted && (await db.projectActivity.findUniqueOrThrow({ where: { id: "A1" } })).actualDays === 20);
+    const adSkip = cliJson(url, ...ROLLBACK("legacyAD", "--skip-conflicts"));
+    check("…--skip-conflicts restores nothing for it and still keeps 20 (manual)", adSkip.restored === 0 && adSkip.conflicts.length === 1 && /Total Actual Days contract/.test(adSkip.conflicts[0]) && (await db.projectActivity.findUniqueOrThrow({ where: { id: "A1" } })).actualDays === 20, adSkip);
   } finally {
     await db.$disconnect();
     await fs.rm(tmp, { recursive: true, force: true });

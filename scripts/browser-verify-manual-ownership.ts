@@ -146,6 +146,27 @@ async function main() {
     p = await prisma.project.findUniqueOrThrow({ where: { id: pid }, include: { owners: { select: { id: true } }, members: { select: { id: true } } } });
     check("2c. Saved: owners = both, primary unchanged (still selected)", pr.status() === 200 && p.ownerId === owner.id && p.owners.map((o) => o.id).sort().join() === [owner.id, creator.id].sort().join(), { status: pr.status(), owners: p.owners });
 
+    // ═══ 2L. Legacy manual Projects: primary ownerId only, empty owners ═══
+    console.log("\n2L. Edit Project — legacy Owner (ownerId only, no owners set)");
+    const legacyOwner = await mk("legacy-owner", null, noop.id);
+    const legacyInactive = await mk("legacy-inactive", null, noop.id);
+    await prisma.user.update({ where: { id: legacyInactive.id }, data: { isActive: false } });
+    for (const [tag, lo] of [["active", legacyOwner], ["inactive", legacyInactive]] as const) {
+      const lp = await fixtureCreateProject(prisma, { data: { title: `${T} Legacy ${tag}`, departmentId: A.id, ownerId: lo.id } }, { workspaces: [A.id] });
+      ids.projects.push(lp.id);
+      await page.goto(`${BASE}/projects/${lp.id}/edit`);
+      await ownersSection(page).waitFor({ timeout: 120000 });
+      await page.waitForFunction((n) => [...document.querySelectorAll('[data-testid="project-owners"] label')].some((l) => l.textContent?.includes(n) && (l.querySelector("input") as HTMLInputElement)?.checked), lo.name!, { timeout: 60000 }).catch(() => undefined);
+      const legacyChecked = await ownersSection(page).locator("label").filter({ has: page.locator('input[type="checkbox"]:checked') }).allInnerTexts();
+      check(`2L-${tag}a. Edit preselects the legacy primary Owner${tag === "inactive" ? " (labelled inactive)" : ""}`, legacyChecked.length === 1 && legacyChecked[0].includes(lo.name!) && (tag === "active" || /inactive/i.test(legacyChecked[0])), legacyChecked);
+      await page.fill("#title", `${T} Legacy ${tag} renamed`);
+      const lResp = page.waitForResponse((r) => r.url().endsWith(`/api/projects/${lp.id}`) && r.request().method() === "PATCH", { timeout: 60000 });
+      await page.getByRole("button", { name: "Save Changes" }).click();
+      const lr = await lResp;
+      const saved = await prisma.project.findUniqueOrThrow({ where: { id: lp.id }, include: { owners: { select: { id: true } } } });
+      check(`2L-${tag}b. Unrelated change saves without reselecting: 200, primary kept, owners persisted = [legacy owner]`, lr.status() === 200 && saved.title === `${T} Legacy ${tag} renamed` && saved.ownerId === lo.id && saved.owners.map((o) => o.id).join() === lo.id, { status: lr.status(), ownerId: saved.ownerId, owners: saved.owners });
+    }
+
     // ═══ 3. New Activity ═══
     console.log("\n3. New Activity — optional Owner");
     await page.goto(`${BASE}/activities/new`);

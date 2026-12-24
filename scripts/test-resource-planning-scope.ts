@@ -67,10 +67,10 @@
  *      assignee is a participant) tagged assignableFor: [] — visible, but
  *      not offered as a new-assignment drag target.
  *  20. An activity with zero assignees is no longer dropped — it appears in
- *      `unscheduled` with unscheduledReason: "no-assignee", dates
+ *      `unscheduled` with unscheduledReason: "no-owner" (Owner-based board), dates
  *      preserved (not nulled out).
  *  21. A date-less activity's unscheduledReason is "no-dates" (distinct
- *      from the no-assignee case above) so the UI can show accurate copy
+ *      from the no-owner case above) so the UI can show accurate copy
  *      for each.
  *  22. An activity outside the requested department (department/workspace
  *      isolation) never appears in this department's events/resources,
@@ -234,6 +234,7 @@ async function main() {
         priority: ActivityPriority.MEDIUM,
         startDate: now,
         dueDate: now,
+        ownerId: agentInSub.id, // Owner-based Resource Planning: the Owner places it
         assignedUsers: { connect: [{ id: agentInSub.id }] },
       },
     });
@@ -249,6 +250,7 @@ async function main() {
         priority: ActivityPriority.MEDIUM,
         startDate: now,
         dueDate: now,
+        ownerId: agentOutsideSub.id, // Owner-based Resource Planning: the Owner places it
         assignedUsers: { connect: [{ id: agentOutsideSub.id }] },
       },
     });
@@ -274,6 +276,7 @@ async function main() {
         departmentId: deptA.id,
         status: ActivityStatus.TODO,
         priority: ActivityPriority.MEDIUM,
+        ownerId: agentInSub.id, // Owner-based Resource Planning: the Owner places it
         assignedUsers: { connect: [{ id: agentInSub.id }] },
       },
     });
@@ -341,6 +344,7 @@ async function main() {
         priority: ActivityPriority.MEDIUM,
         startDate: now,
         dueDate: now,
+        ownerId: agentInSub.id, // Owner-based Resource Planning: the Owner places it
         assignedUsers: { connect: [{ id: agentInSub.id }] },
       },
     });
@@ -357,6 +361,7 @@ async function main() {
         priority: ActivityPriority.MEDIUM,
         startDate: farFuture,
         dueDate: farFuture,
+        ownerId: agentInSub.id, // Owner-based Resource Planning: the Owner places it
         assignedUsers: { connect: [{ id: agentInSub.id }] },
       },
     });
@@ -377,14 +382,14 @@ async function main() {
     console.log("\nTesting the actual regression fix: an unassigned activity is no longer dropped...\n");
     const noAssigneeEntry = unfilteredUnscheduled.find((e) => e.id === noAssigneeActivity.id);
     check("The zero-assignee activity is NOT silently dropped — it's in `unscheduled`", !!noAssigneeEntry);
-    check("...tagged unscheduledReason: 'no-assignee'", noAssigneeEntry?.unscheduledReason === "no-assignee");
-    check("...with an empty assignedUserIds array, not a fabricated one", noAssigneeEntry?.assignedUserIds.length === 0);
+    check("...tagged unscheduledReason: 'no-owner'", noAssigneeEntry?.unscheduledReason === "no-owner");
+    check("...with ownerId null, not a fabricated one", noAssigneeEntry?.ownerId === null);
 
     console.log("\nTesting unscheduledReason distinguishes 'no dates' from 'no assignee'...\n");
     const noDatesEntry = unfilteredUnscheduled.find((e) => e.id === noDatesActivity.id);
     check("The date-less (but assigned) activity is in `unscheduled` too", !!noDatesEntry);
-    check("...tagged unscheduledReason: 'no-dates' (distinct from the no-assignee case above)", noDatesEntry?.unscheduledReason === "no-dates");
-    check("...and still reports its real assignee", noDatesEntry?.assignedUserIds.includes(agentInSub!.id) ?? false);
+    check("...tagged unscheduledReason: 'no-dates' (distinct from the no-owner case above)", noDatesEntry?.unscheduledReason === "no-dates");
+    check("...and still reports its real Owner", noDatesEntry?.ownerId === agentInSub!.id);
 
     const { events: byProject, unscheduled: unscheduledByProject } = await getResourcePlanningEvents({
       departmentId: deptA.id,
@@ -419,6 +424,7 @@ async function main() {
         priority: ActivityPriority.URGENT,
         startDate: now,
         dueDate: now,
+        ownerId: agentInSub.id, // Owner-based Resource Planning: the Owner places it
         assignedUsers: { connect: [{ id: agentInSub.id }] },
       },
     });
@@ -435,6 +441,7 @@ async function main() {
         priority: ActivityPriority.HIGH,
         startDate: now,
         dueDate: now,
+        ownerId: agentInSub.id, // Owner-based Resource Planning: the Owner places it
         assignedUsers: { connect: [{ id: agentInSub.id }] },
       },
     });
@@ -452,6 +459,7 @@ async function main() {
         priority: ActivityPriority.LOW,
         startDate: now,
         dueDate: now,
+        ownerId: agentInSub.id, // Owner-based Resource Planning: the Owner places it
         assignedUsers: { connect: [{ id: agentInSub.id }] },
       },
     });
@@ -510,7 +518,7 @@ async function main() {
     check("A mismatched combination (right project/status/subdept, wrong priority) correctly matches nothing", comboMismatch.length === 0);
 
     console.log("\nTesting multiple activities for the same agent, same date range, are all returned distinctly...\n");
-    const sameAgentSameRange = allInRange.filter((e) => e.assignedUserIds.includes(agentInSub!.id) && e.start === now.toISOString());
+    const sameAgentSameRange = allInRange.filter((e) => e.ownerId === agentInSub!.id && e.start === now.toISOString());
     const uniqueIds = new Set(sameAgentSameRange.map((e) => e.id));
     check(
       "At least 3 same-agent, same-date-range activities present (inSubActivity, urgentActivity, highActivity, standaloneActivity)",
@@ -550,14 +558,22 @@ async function main() {
 
       const beforeParticipation = await getResourcePlanningResources({ departmentId: deptA.id });
       check("Project-only-assignable user WITHOUT participation gets no row (eligibility alone never adds a row)", !beforeParticipation.some((r) => r.id === projectOnlyUser!.id));
+      const withEligible = await getResourcePlanningResources({ departmentId: deptA.id }, { includeEligible: true });
+      check("...nor with Show eligible users ON: Project assignability alone is not Activity-Owner eligibility", !withEligible.some((r) => r.id === projectOnlyUser!.id));
       await prisma.project.update({ where: { id: project.id }, data: { owners: { connect: [{ id: projectOnlyUser.id }] } } });
       const resourcesWithParticipation = await getResourcePlanningResources({ departmentId: deptA.id });
       const projectOnlyResource = resourcesWithParticipation.find((r) => r.id === projectOnlyUser!.id);
       check("...Project co-ownership alone still gives NO row (project-level roles never qualify)", !projectOnlyResource);
       const inScopeActivity = await prisma.projectActivity.findFirstOrThrow({ where: { projectId: project.id, implementationWorkspaces: { some: { departmentId: deptA.id } } }, select: { id: true } });
+      const priorOwner = await prisma.projectActivity.findUniqueOrThrow({ where: { id: inScopeActivity.id }, select: { ownerId: true } });
       await prisma.projectActivity.update({ where: { id: inScopeActivity.id }, data: { assignedUsers: { connect: [{ id: projectOnlyUser.id }] } } });
+      const afterRelated = (await getResourcePlanningResources({ departmentId: deptA.id })).find((r) => r.id === projectOnlyUser!.id);
+      check("...being only a Related User of an in-scope Activity still gives NO row (Owner-based board)", !afterRelated);
+      // A retained (historical) Owner — written directly; the API would re-validate Owner eligibility.
+      await prisma.projectActivity.update({ where: { id: inScopeActivity.id }, data: { ownerId: projectOnlyUser.id } });
       const afterAssignment = (await getResourcePlanningResources({ departmentId: deptA.id })).find((r) => r.id === projectOnlyUser!.id);
-      check("...once assigned to an in-scope Activity (member + participant) they get a row", !!afterAssignment);
+      await prisma.projectActivity.update({ where: { id: inScopeActivity.id }, data: { ownerId: priorOwner.ownerId } });
+      check("...once OWNER of an in-scope Activity (member + Owner) they get a row", !!afterAssignment);
       check("...still tagged assignableFor: ['project'] only (eligibility flags unchanged)", JSON.stringify(afterAssignment?.assignableFor) === '["project"]');
     }
 
@@ -593,22 +609,23 @@ async function main() {
         priority: ActivityPriority.MEDIUM,
         startDate: now,
         dueDate: now,
+        ownerId: unassignableAgent.id, // Owner-based Resource Planning: the Owner places it
         assignedUsers: { connect: [{ id: unassignableAgent.id }] },
       },
     });
     await attachOwnDepartmentWorkspaces({ activityIds: [orphanAssignedActivity.id] });
     activityIds.push(orphanAssignedActivity.id);
 
-    const { events: eventsWithOrphan, assignedUserIds: assignedUserIdsInScope } = await getResourcePlanningEvents({
+    const { events: eventsWithOrphan, ownerIds: ownerIdsInScope } = await getResourcePlanningEvents({
       departmentId: deptA.id,
       rangeStart: viewRangeStart,
       rangeEnd: viewRangeEnd,
     });
     check(
       "The activity assigned to a non-assignable user still appears in `events` (in range)",
-      eventsWithOrphan.some((e) => e.id === orphanAssignedActivity.id && e.assignedUserIds.includes(unassignableAgent!.id))
+      eventsWithOrphan.some((e) => e.id === orphanAssignedActivity.id && e.ownerId === unassignableAgent!.id)
     );
-    check("getResourcePlanningEvents' own assignedUserIds output includes them", assignedUserIdsInScope.includes(unassignableAgent.id));
+    check("getResourcePlanningEvents' own ownerIds output includes them", ownerIdsInScope.includes(unassignableAgent.id));
 
     const resourcesForOrphan = await getResourcePlanningResources({ departmentId: deptA.id });
     check("A NON-member assignee gets no row (strict department membership), although the Activity stays in `events`", !resourcesForOrphan.some((r) => r.id === unassignableAgent!.id));
@@ -631,6 +648,7 @@ async function main() {
         priority: ActivityPriority.MEDIUM,
         startDate: now,
         dueDate: now,
+        ownerId: deptBUser.id, // Owner-based Resource Planning: the Owner places it
         assignedUsers: { connect: [{ id: deptBUser.id }] },
       },
     });

@@ -88,7 +88,8 @@ export type Category =
   | "PRESERVE_AMBIGUOUS_SOURCE_TOTAL" // equals the import's explicit source total -> untouched (Project: protected)
   | "PRESERVE_UNVERIFIED" // provenance cannot be established -> untouched (Project: protected)
   | "EMPTY" // null and nothing to derive
-  | "NOT_COMPLETED_NO_ACTUAL"; // Activity actualDays null (never fabricated)
+  | "NOT_COMPLETED_NO_ACTUAL" // Activity actualDays null (never fabricated)
+  | "MANAGED_BY_DATE_CONTRACT"; // Activity actualDays: owned by the Start/Due Total Actual Days contract (migration 20261227090000) -> never written
 
 export type Entity = "Project" | "ProjectActivity";
 export type Field = "expectedTotalInitialDays" | "actualTotalDays" | "expectedDays" | "actualDays";
@@ -178,13 +179,18 @@ function planActivityActual(a: ActivityInput): PlannedField {
   // a rule that produced none) stays null — filling it would CREATE a new
   // actual cost rather than convert an existing one.
   if (a.actualDays === null) return keep("NOT_COMPLETED_NO_ACTUAL");
+  // Since migration 20261227090000 Activity Total Actual Days follows the
+  // date-based automatic/manual contract (Start/Due Date, actualDaysOverridden).
+  // The completion-based v1 rule below no longer describes these values, so
+  // this tool never rewrites them; the analysis is kept as evidence only.
+  const managed = (note: string): PlannedField => keep("MANAGED_BY_DATE_CONTRACT", note);
   // The exact reference rule used at completion: Expected Start, else Actual Start.
   const ref = a.expectedStartDate ?? a.startDate;
   if (!ref || !a.completedAt) return keep("PRESERVE_UNVERIFIED", "no start reference or completion timestamp");
   const working = v1ActualDaysFromCompletion(ref, a.completedAt);
   if (a.actualDays === working) return keep("ALREADY_WORKING");
   const calendar = Math.max(0, legacyCalendarDays(ref, a.completedAt)!);
-  if (a.actualDays === calendar) return { ...base, category: "CONVERT", newValue: working, writes: true };
+  if (a.actualDays === calendar) return managed(`v1 would have converted ${a.actualDays} -> ${working}; not written — managed by the Total Actual Days contract`);
   return keep("PRESERVE_UNVERIFIED", `stored ${a.actualDays} != calendar (${calendar}) / working (${working}) from the current start reference — likely edited after completion`);
 }
 

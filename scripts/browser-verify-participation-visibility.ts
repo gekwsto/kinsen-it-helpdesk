@@ -80,7 +80,7 @@ async function main() {
 
     const rpRows = async (timeline: "actual" | "expected") => {
       await page.goto(`${BASE}/projects/resource-planning?departmentId=${dept.id}&view=week&from=${ymd(now)}&timeline=${timeline}`);
-      await page.getByText(names.assignee, { exact: true }).first().waitFor({ timeout: 120000 });
+      await page.getByText(names.actOwner, { exact: true }).first().waitFor({ timeout: 120000 });
       await page.waitForTimeout(600);
       const body = await page.locator("main").innerText();
       return { body, count: (n: string) => body.split(n).length - 1 };
@@ -90,11 +90,12 @@ async function main() {
     const act = await rpRows("actual");
     check("RP1. uninvolved administrator has no row", act.count(names.adminIdle) === 0 && act.count(names.viewer) === 0);
     check("RP2. eligible-but-uninvolved user has no row", act.count(names.eligibleIdle) === 0);
-    // Strict Resource Planning rule: active department membership AND Activity participation.
-    check("RP3. member activity owner and member assignee have rows", [names.actOwner, names.assignee].every((n) => act.count(n) >= 1));
+    // Owner-based Resource Planning (owner-approved 2026-12-24): active department membership AND Activity OWNERSHIP.
+    const rowNames0 = await page.locator("p.text-xs.font-medium.truncate").allInnerTexts();
+    check("RP3. the member Activity Owner has a row; the member who is only a Related User (and Project responsible) has none", rowNames0.includes(names.actOwner) && !rowNames0.includes(names.assignee), rowNames0);
     check("RP3b. project-level-only participants (administrator co-owner, project owner — non-members) have NO row", act.count(names.adminPart) === 0 && act.count(names.owner) === 0);
     const rowNames = await page.locator("p.text-xs.font-medium.truncate").allInnerTexts();
-    check("RP4. the multi-relationship assignee (responsible + assignee) has exactly one row", rowNames.filter((n) => n === names.assignee).length === 1, rowNames);
+    check("RP4. every row appears exactly once", new Set(rowNames).size === rowNames.length, rowNames);
     check("RP5. the unscheduled activity is still listed", act.body.includes(`BVPV Unscheduled ${RUN}`));
     if (SHOTS) await page.screenshot({ path: `${SHOTS}/participation-rp-actual.png` });
     const exp = await rpRows("expected");

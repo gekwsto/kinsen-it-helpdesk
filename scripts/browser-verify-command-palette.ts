@@ -10,6 +10,7 @@
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-command-palette.ts
  * Requires a reachable DATABASE_URL and a running dev server.
  */
+import { browserTestEmail, browserTestPassword } from "./browser-test-credentials";
 import { fixtureCreateProject } from "./workspace-test-fixture";
 import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { chromium, type Page } from "playwright";
@@ -53,7 +54,7 @@ async function main() {
 
   const dept = await createDepartment({ name: `CmdK Dept ${RUN_ID}`, slug: `cmdk-${RUN_ID}` });
   const defaultStatus = await prisma.ticketStatus.findFirstOrThrow({ where: { departmentId: dept.id, isDefault: true } });
-  const admin = await prisma.user.findUniqueOrThrow({ where: { email: "admin@kinsen.gr" } });
+  const admin = await prisma.user.findUniqueOrThrow({ where: { email: browserTestEmail() } });
 
   const bcrypt = await import("bcryptjs");
   const OUTSIDER_PASSWORD = "Outsider123!";
@@ -86,7 +87,7 @@ async function main() {
   try {
     const context = await browser.newContext();
     const page = await context.newPage();
-    await loginAs(page, "admin@kinsen.gr", process.env.ADMIN_PASSWORD || "Kinsen123!");
+    await loginAs(page, browserTestEmail(), browserTestPassword());
 
     // 1. Keyboard shortcut opens it, from an arbitrary authenticated page.
     await page.goto(`${BASE}/dashboard`, { waitUntil: "domcontentloaded" });

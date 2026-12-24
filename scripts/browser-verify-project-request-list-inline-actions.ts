@@ -13,6 +13,7 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-project-request-list-inline-actions.ts
  */
+import { browserTestEmail, browserTestPassword } from "./browser-test-credentials";
 import { membershipFixture } from "./membership-test-fixture";
 import { chromium, type Page, type ConsoleMessage } from "playwright";
 import { prisma } from "@/lib/prisma";
@@ -22,8 +23,8 @@ import { DepartmentRole, MembershipSource } from "@prisma/client";
 const BASE_URL = process.env.BASE_URL || "http://localhost:3000";
 const REQUESTER_EMAIL = "user@kinsen.gr";
 const REQUESTER_PASSWORD = process.env.DEMO_USER_PASSWORD || "User@123456";
-const APPROVER_EMAIL = process.env.VERIFY_EMAIL || "admin@kinsen.gr";
-const APPROVER_PASSWORD = process.env.VERIFY_PASSWORD || "Kinsen123!";
+const APPROVER_EMAIL = browserTestEmail();
+const APPROVER_PASSWORD = browserTestPassword();
 const RUN_ID = Date.now();
 
 let passed = 0;

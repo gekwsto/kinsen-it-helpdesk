@@ -12,14 +12,15 @@
  *
  * Usage: BASE_URL=http://localhost:3001 npx tsx scripts/browser-verify-branding.ts
  */
+import { browserTestEmail, browserTestPassword } from "./browser-test-credentials";
 import { browserScreenshotDir } from "./browser-artifacts";
 import { chromium, type Page } from "playwright";
 import os from "os";
 import path from "path";
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:3000";
-const ADMIN_EMAIL = process.env.VERIFY_EMAIL || "admin@kinsen.gr";
-const ADMIN_PASSWORD = process.env.VERIFY_PASSWORD || "Kinsen123!";
+const ADMIN_EMAIL = browserTestEmail();
+const ADMIN_PASSWORD = browserTestPassword();
 const SHOT_DIR = browserScreenshotDir("branding", process.env.SHOT_DIR);
 
 let passed = 0;

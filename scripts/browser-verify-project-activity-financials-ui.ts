@@ -10,7 +10,7 @@
  *   C. Completing it (real quick-status control) shows a real Actual Cost
  *      on the Activity page and in the Project total.
  *   D. Reopening clears Actual Cost on both pages; Estimated Cost unchanged.
- *   E. Completing again after shifting the Expected dates shows a FRESH
+ *   E. Completing again after shifting the Start/Due dates shows a FRESH
  *      Actual Cost — never the old value added to the new one — while the
  *      request-origin manual Expected Days (and Estimated Cost) stay put.
  *   F. Bumping the Task Sub Type's MASTER cost never changes the existing
@@ -19,11 +19,12 @@
  *
  * Durations are WORKING days (Mon–Fri, both days included, Working Days
  * Calendar holidays excluded,
- * UTC calendar dates). The server derives Actual Days from its real clock at
- * completion — never a client-supplied date — so every expected value here
- * is computed with an independent weekday count relative to the real
- * "today", never hard-coded.
+ * UTC calendar dates). Total Actual Days come from the Activity's own
+ * Start → Due Date (automatic) and Actual Cost is recognized only while
+ * COMPLETED; every expected value here is computed with an independent
+ * weekday count relative to the real "today", never hard-coded.
  */
+import { browserTestEmail, browserTestPassword } from "./browser-test-credentials";
 import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { withImplementedBy } from "./workspace-test-fixture";
 import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
@@ -38,8 +39,8 @@ let fixtureSession: { user: { id: string; role: Role; customRoleId: string | nul
 mock.module("@/lib/auth", { namedExports: { auth: async () => fixtureSession, handlers: {}, signIn: async () => {}, signOut: async () => {} } });
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:3000";
-const ADMIN_EMAIL = process.env.VERIFY_EMAIL || "admin@kinsen.gr";
-const ADMIN_PASSWORD = process.env.VERIFY_PASSWORD || "Kinsen123!";
+const ADMIN_EMAIL = browserTestEmail();
+const ADMIN_PASSWORD = browserTestPassword();
 const RUN_ID = Date.now();
 const TAG = `bvpaf-${RUN_ID}`;
 
@@ -246,6 +247,12 @@ async function main() {
     await page.fill("#expected-start", expStart);
     await page.fill("#expected-finish", expFinish);
     check(`B. Expected Days preview shows ${expectedDays} days (working days ${expStart} → ${expFinish})`, (await page.locator("#expected-days").inputValue()) === `${expectedDays}`, await page.locator("#expected-days").inputValue());
+    // Total Actual Days (date-based since migration 20261227090000): Start → Due.
+    const actStart = expStart;
+    const actDue = dateOffset(-2);
+    await page.fill("#startDate", actStart);
+    await page.fill("#dueDate", actDue);
+    check(`B. Total Actual Days preview shows ${workingDays(actStart, actDue)} (working days ${actStart} → ${actDue})`, (await page.locator("#actual-days").inputValue()) === `${workingDays(actStart, actDue)}`, await page.locator("#actual-days").inputValue());
     await page.locator("#task-type").click();
     await page.getByRole("option", { name: `${TAG}-reqtype` }).click();
     await page.locator("#task-sub-type").click();
@@ -267,18 +274,18 @@ async function main() {
 
     await openActivity(act1Id);
     check(`B. Activity detail (Financial Information) shows Estimated Cost '${eurText(estimated)}' — same as the preview`, (await textOf("Estimated Cost")) === eurText(estimated), String(await textOf("Estimated Cost")));
-    check("B. Actual Cost is '0.00 EUR' before completion", (await textOf("Actual Cost")) === eurText(0), String(await textOf("Actual Cost")));
+    check(`B. Actual Cost is '0.00 EUR' before completion, although Total Actual Days (${workingDays(actStart, actDue)}) already exist`, (await textOf("Actual Cost")) === eurText(0) && act1.actualDays === workingDays(actStart, actDue), String(await textOf("Actual Cost")));
     await openProject(project.id);
     check(`B. Project Estimated Cost now shows '${eur(estimated)}' — reflects the one Activity`, (await textOf("Estimated Cost")) === eur(estimated), String(await textOf("Estimated Cost")));
 
     // ══════════════════════ C. Completion: real Actual Cost on both pages ══════════════════════
     console.log("\n=== C. Completing the Activity shows a real Actual Cost on both pages ===\n");
-    const actualDays1 = workingDays(expStart, dateOffset(0)); // request-origin: Actual Days from Expected Start → completion (server clock)
+    const actualDays1 = workingDays(actStart, actDue); // Total Actual Days: Start → Due Date (never Expected Start / completion date)
     const actual1 = COST * actualDays1;
     await openActivity(act1Id);
     await setStatus(act1Id, /completed/i);
     await openActivity(act1Id);
-    check(`C. Activity Actual Cost shows '${eurText(actual1)}' (150 × ${actualDays1} working days from Expected Start)`, (await textOf("Actual Cost")) === eurText(actual1), String(await textOf("Actual Cost")));
+    check(`C. Activity Actual Cost shows '${eurText(actual1)}' (150 × ${actualDays1} Total Actual Days, recognized on completion)`, (await textOf("Actual Cost")) === eurText(actual1), String(await textOf("Actual Cost")));
     check("C. …persisted Actual Days match", (await prisma.projectActivity.findUniqueOrThrow({ where: { id: act1Id } })).actualDays === actualDays1);
     await openProject(project.id);
     check(`C. Project Actual Cost now shows '${eur(actual1)}' too`, (await textOf("Actual Cost")) === eur(actual1), String(await textOf("Actual Cost")));
@@ -293,12 +300,12 @@ async function main() {
     check(`…while Estimated Cost is UNCHANGED at '${eur(estimated)}' (reopening never touches Estimated Cost)`, (await textOf("Estimated Cost")) === eur(estimated));
 
     // ══════════════════════ E. Re-complete: a NEW Actual Cost, never a sum ══════════════════════
-    console.log("\n=== E. Completing again (after shifting Expected Start/Finish) shows a fresh Actual Cost, never the old one added ===\n");
+    console.log("\n=== E. Completing again (after shifting the Start/Due and Expected dates) shows a fresh Actual Cost, never the old one added ===\n");
     const activitiesPATCH = (await import("@/app/api/activities/[id]/route")).PATCH;
     fixtureSession = { user: { id: admin.id, role: Role.ADMIN, customRoleId: null } };
-    const shift = await activitiesPATCH(jsonReq({ expectedStartDate: dateOffset(-12), expectedFinishDate: dateOffset(0) }), { params: Promise.resolve({ id: act1Id }) });
+    const shift = await activitiesPATCH(jsonReq({ expectedStartDate: dateOffset(-12), expectedFinishDate: dateOffset(0), startDate: dateOffset(-12), dueDate: dateOffset(0) }), { params: Promise.resolve({ id: act1Id }) });
     fixtureSession = null;
-    check("E. Expected dates shifted through the real PATCH route", shift.status === 200);
+    check("E. Expected and actual dates shifted through the real PATCH route (automatic Total Actual Days recalculated)", shift.status === 200);
     const actualDays2 = workingDays(dateOffset(-12), dateOffset(0));
     const actual2 = COST * actualDays2;
     // Act1 has NO manual Expected Days override, so its Expected Days follow

@@ -2,7 +2,9 @@
  * Resource Planning drag-and-drop to a DIFFERENT resource row (reassign the
  * activity) — previously unimplemented entirely (the drag code only ever
  * translated horizontally; there was no row hit-testing, and the PATCH body
- * never included assignedUserIds). Pulled out as pure functions, same
+ * never changed the resource). Since the Owner-based board (owner-approved
+ * 2026-12-24) a cross-row drop changes the Activity OWNER (ownerId) — never
+ * the Related Users. Pulled out as pure functions, same
  * reasoning as the other lib/resource-planning-*.ts modules: no DOM/React
  * dependency, so this can be unit-tested directly rather than only via a
  * pointer-event/DOM simulation this codebase has no library for.

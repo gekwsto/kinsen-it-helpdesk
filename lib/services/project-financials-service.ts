@@ -1,4 +1,4 @@
-import { Prisma } from "@prisma/client";
+import { ActivityStatus, Prisma } from "@prisma/client";
 
 /**
  * The exact subset of a ProjectActivity row this calculation needs — a
@@ -11,6 +11,8 @@ export interface ActivityFinancialInputs {
   taskSubTypeCost: Prisma.Decimal | null;
   expectedDays: number | null;
   actualDays: number | null;
+  /** REQUIRED: Actual Cost is recognized only while the Activity is COMPLETED (Total Actual Days itself exists in every status). */
+  status: ActivityStatus | string;
 }
 
 export interface ProjectFinancials {
@@ -33,15 +35,14 @@ export interface ProjectFinancials {
  * Sub Type with no configured cost at all, or dates not yet set —
  * contributes exactly 0, never a fabricated value).
  *
- * Activity Actual Cost = taskSubTypeCost × actualDays. actualDays is null
- * except while the Activity is CURRENTLY in COMPLETED status (see
- * app/api/activities/[id]/route.ts's reopen/re-complete lifecycle: reopening
- * clears it back to null, re-completing recomputes it from the NEW
- * completedAt) — so a reopened Activity automatically contributes 0 here
- * with zero extra bookkeeping, and completing it again automatically
- * contributes its freshly-recalculated amount, never the old one alongside
- * it (this function only ever sees the Activity's CURRENT row, never a
- * history of past completions).
+ * Activity Actual Cost = taskSubTypeCost × actualDays, recognized ONLY while
+ * the Activity's CURRENT status is COMPLETED (an explicit status check —
+ * Total Actual Days now exists in every status, so a non-null actualDays no
+ * longer implies completion). A reopened Activity therefore contributes 0
+ * while keeping its Total Actual Days, and completing it again contributes
+ * that retained duration once — never alongside an earlier amount (this
+ * function only ever sees the Activity's CURRENT row, never a history of
+ * past completions).
  *
  * Exact Decimal arithmetic throughout (Prisma.Decimal, the same type
  * taskSubTypeCost itself is stored/returned as) — never JS floating point. A
@@ -56,7 +57,7 @@ export function computeProjectFinancials(activities: ActivityFinancialInputs[]):
     if (activity.taskSubTypeCost !== null && activity.expectedDays !== null) {
       estimatedCost = estimatedCost.plus(activity.taskSubTypeCost.times(activity.expectedDays));
     }
-    if (activity.taskSubTypeCost !== null && activity.actualDays !== null) {
+    if (activity.status === ActivityStatus.COMPLETED && activity.taskSubTypeCost !== null && activity.actualDays !== null) {
       actualCost = actualCost.plus(activity.taskSubTypeCost.times(activity.actualDays));
     }
   }

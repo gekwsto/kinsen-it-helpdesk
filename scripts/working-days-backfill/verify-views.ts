@@ -43,7 +43,7 @@ async function main() {
   console.log(`Run ${runId}: ${changes.length} changed fields; checking ${projectIds.length} affected Projects (${standalone} standalone Activities have no Project view).`);
 
   for (const id of projectIds) {
-    const db = await prisma.project.findUniqueOrThrow({ where: { id }, include: { activities: { select: { id: true, title: true, taskSubTypeCost: true, expectedDays: true, actualDays: true } } } });
+    const db = await prisma.project.findUniqueOrThrow({ where: { id }, include: { activities: { select: { id: true, title: true, taskSubTypeCost: true, expectedDays: true, actualDays: true, status: true } } } });
     const roll = computeProjectFinancials(db.activities);
     const api = await (await projectGET(new NextRequest(`http://localhost/api/projects/${id}`), { params: Promise.resolve({ id }) })).json();
     check(`${id} API (edit page) Expected Total Initial Days == stored`, api.expectedTotalInitialDays === db.expectedTotalInitialDays);

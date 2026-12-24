@@ -300,12 +300,18 @@ async function main() {
 
     // ══════════════════════ 14-21. ACTIVITY ACTUAL COST ══════════════════════
     console.log("\n=== 14-21. Activity Actual Cost = taskSubTypeCost × actualDays (only while COMPLETED) ===\n");
-    check("14. Before completion, Act1's actualCost is '0'", act1Get.actualCost === "0");
+    // Total Actual Days is date-based (Start/Due Date) since migration
+    // 20261227090000 — give both Activities actual dates; the value exists
+    // before completion but costs nothing until COMPLETED.
+    const act1Dated = await (await activitiesPATCH(jsonReq({ startDate: "2026-09-21", dueDate: "2026-10-02" }, "PATCH"), { params: Promise.resolve({ id: act1.id }) })).json();
+    const act2Dated = await (await activitiesPATCH(jsonReq({ startDate: "2026-11-02", dueDate: "2026-11-06" }, "PATCH"), { params: Promise.resolve({ id: act2.id }) })).json();
+    check("(fixture) Act1 Start/Due Mon 21 Sep → Fri 02 Oct = 10 working days; Act2 Mon 02 → Fri 06 Nov = 5", act1Dated.actualDays === 10 && act2Dated.actualDays === 5, JSON.stringify([act1Dated.actualDays, act2Dated.actualDays]));
+    check("14. Before completion, Act1's actualCost is '0' even with 10 Total Actual Days", act1Get.actualCost === "0" && act1Dated.actualCost === "0");
 
     const completeAct1Res = await activitiesPATCH(jsonReq({ isCompleted: true, status: "COMPLETED" }, "PATCH"), { params: Promise.resolve({ id: act1.id }) });
     check("15. Completing Act1 -> 200", completeAct1Res.status === 200);
     const completedAct1 = await completeAct1Res.json();
-    check("16. actualDays is now a real non-null number (computed from Expected Start to the server's completedAt)", typeof completedAct1.actualDays === "number" && completedAct1.actualDays >= 0);
+    check("16. Completing keeps the date-based Total Actual Days (10) — not recomputed from the completion date", completedAct1.actualDays === 10);
     const expectedAct1ActualCost = (150 * completedAct1.actualDays).toString();
     check("16. actualCost === taskSubTypeCost(150) × actualDays, exact", completedAct1.actualCost === expectedAct1ActualCost);
 
@@ -348,17 +354,16 @@ async function main() {
     // Start -> completedAt (already exhaustively proven in
     // test-activity-request-origin.ts; this just confirms THIS file's own
     // completed Activities used that same real formula, not a stub).
-    const { actualDaysFromCompletion } = await import("@/lib/date-only");
+    const { calculateWorkingDays } = await import("@/lib/date-only");
     const { loadWorkingCalendar } = await import("@/lib/services/working-calendar-service");
     const act1Row = await prisma.projectActivity.findUniqueOrThrow({ where: { id: act1.id } });
-    const recomputedActualDays = act1Row.completedAt ? actualDaysFromCompletion(act1Row.expectedStartDate!, act1Row.completedAt, await loadWorkingCalendar()) : null;
-    check("21. Act1's stored actualDays matches actualDaysFromCompletion(expectedStartDate, completedAt) exactly — the shared working-day helper", act1Row.actualDays === recomputedActualDays);
+    check("21. Act1's stored actualDays equals calculateWorkingDays(startDate, dueDate) — the shared working-day helper", act1Row.actualDays === calculateWorkingDays(act1Row.startDate, act1Row.dueDate, await loadWorkingCalendar()) && act1Row.actualDaysOverridden === false);
 
     // ══════════════════════ 22-32. REOPEN / RE-COMPLETE ══════════════════════
     console.log("\n=== 22-32. Reopen clears cost immediately; re-complete recomputes fresh, never double-counts ===\n");
     const reopenAct1Res = await activitiesPATCH(jsonReq({ isCompleted: false, status: "IN_PROGRESS" }, "PATCH"), { params: Promise.resolve({ id: act1.id }) });
     const reopenedAct1 = await reopenAct1Res.json();
-    check("22. Reopening Act1 -> actualDays cleared to null, actualCost back to '0' IMMEDIATELY in the same response", reopenedAct1.actualDays === null && reopenedAct1.actualCost === "0");
+    check("22. Reopening Act1 -> Total Actual Days retained (10), actualCost back to '0' IMMEDIATELY in the same response", reopenedAct1.actualDays === 10 && reopenedAct1.actualCost === "0");
 
     projGet = await (await projectsGET(jsonReq(undefined, "GET"), { params: Promise.resolve({ id: project.id }) })).json();
     const expectedAfterReopen = Number(expectedAct2ActualCost).toString();
@@ -370,11 +375,12 @@ async function main() {
     // Shift BOTH Expected Start/Finish back by exactly 52 weeks (same
     // weekdays, so the same 10 working days and estimatedCost stays '1500' —
     // only actualDays, which depends solely on Expected Start, changes).
-    await activitiesPATCH(jsonReq({ expectedStartDate: "2025-09-21", expectedFinishDate: "2025-10-03" }, "PATCH"), { params: Promise.resolve({ id: act1.id }) });
+    // The duration is now changed explicitly (manual 15) while reopened.
+    await activitiesPATCH(jsonReq({ actualDaysOverride: 15 }, "PATCH"), { params: Promise.resolve({ id: act1.id }) });
     const recompleteAct1Res = await activitiesPATCH(jsonReq({ isCompleted: true, status: "COMPLETED" }, "PATCH"), { params: Promise.resolve({ id: act1.id }) });
     const recompletedAct1 = await recompleteAct1Res.json();
     const newExpectedAct1ActualCost = (150 * recompletedAct1.actualDays).toString();
-    check("23. Re-completing uses the NEW completedAt/actualDays — a materially larger value than the first completion", recompletedAct1.actualDays > completedAct1.actualDays);
+    check("23. Re-completing uses the NEW (manual 15) Total Actual Days — larger than the first completion's 10", recompletedAct1.actualDays === 15 && recompletedAct1.actualDays > completedAct1.actualDays);
     check("24. ...and actualCost is the FRESH calculation alone — never the old value plus the new one", recompletedAct1.actualCost === newExpectedAct1ActualCost && recompletedAct1.actualCost !== (Number(expectedAct1ActualCost) + Number(newExpectedAct1ActualCost)).toString());
 
     projGet = await (await projectsGET(jsonReq(undefined, "GET"), { params: Promise.resolve({ id: project.id }) })).json();
@@ -482,7 +488,7 @@ async function main() {
     // 41: full mixed-state aggregation already exercised throughout — this
     // confirms it one more time with the final combined state.
     const finalExpected = computeProjectFinancials(
-      (await prisma.projectActivity.findMany({ where: { projectId: project.id }, select: { taskSubTypeCost: true, expectedDays: true, actualDays: true } }))
+      (await prisma.projectActivity.findMany({ where: { projectId: project.id }, select: { taskSubTypeCost: true, expectedDays: true, actualDays: true, status: true } }))
     );
     check("41. The route's aggregation matches computeProjectFinancials() applied directly to the current DB rows — single source of truth", projGet.estimatedCost === finalExpected.estimatedCost.toString() && projGet.actualCost === finalExpected.actualCost.toString());
 

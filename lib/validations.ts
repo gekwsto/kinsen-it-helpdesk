@@ -746,6 +746,10 @@ export const createActivitySchema = z.object({
   // working-day count of the Expected dates, omitted keeps the current mode.
   // See resolveActivityExpectedDays in lib/project-duration.ts.
   expectedDaysOverride: projectDurationOverrideSchema("Expected Days"),
+  // Total Actual Days — same contract on the Activity's own Start/Due dates
+  // (resolveActivityActualDays in lib/project-duration.ts): a number sets a
+  // manual value, null resets to the working-day count, omitted keeps the mode.
+  actualDaysOverride: projectDurationOverrideSchema("Total Actual Days"),
 });
 
 export const updateActivitySchema = createActivitySchema.partial();

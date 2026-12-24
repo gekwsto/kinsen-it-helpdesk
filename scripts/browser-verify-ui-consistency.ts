@@ -21,6 +21,7 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-ui-consistency.ts
  */
+import { browserTestEmail, browserTestPassword } from "./browser-test-credentials";
 import { chromium, type Browser, type Page } from "playwright";
 import { prisma } from "@/lib/prisma";
 import bcrypt from "bcryptjs";
@@ -44,8 +45,8 @@ async function login(browser: Browser, viewport = { width: 1440, height: 1000 })
   page.on("pageerror", (e) => { if (/hydrat/i.test(e.message)) hydrationErrors.push(`${page.url()} :: ${e.message.slice(0, 600)}`); });
   await page.goto(`${BASE_URL}/login`);
   await page.locator('form[data-hydrated="true"]').waitFor({ timeout: 120000 });
-  await page.fill("#credentials-email", "admin@kinsen.gr");
-  await page.fill("#credentials-password", "Kinsen123!");
+  await page.fill("#credentials-email", browserTestEmail());
+  await page.fill("#credentials-password", browserTestPassword());
   await Promise.all([page.waitForURL((u) => !u.pathname.includes("/login"), { timeout: 120000 }), page.click('button:has-text("Sign in as Admin")')]);
   return page;
 }
@@ -90,7 +91,7 @@ async function verifyMembers(page: Page, where: string) {
 
 async function main() {
   const RUN = Date.now();
-  const admin = await prisma.user.findUniqueOrThrow({ where: { email: "admin@kinsen.gr" }, select: { id: true } });
+  const admin = await prisma.user.findUniqueOrThrow({ where: { email: browserTestEmail() }, select: { id: true } });
   const ids = { users: [] as string[], depts: [] as string[], requests: [] as string[], projects: [] as string[] };
   const dept = await createDepartment({ name: `BVUIC Dept ${RUN}`, slug: `bvuic-dept-${RUN}` });
   ids.depts.push(dept.id);

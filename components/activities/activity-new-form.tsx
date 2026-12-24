@@ -245,6 +245,9 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
   // Expected Days: null = automatic (working days from the Expected dates);
   // a string = manual override text (sent as expectedDaysOverride).
   const [expectedDaysManualText, setExpectedDaysManualText] = useState<string | null>(null);
+  // Total Actual Days — same automatic/manual contract on Start/Due Date
+  // (null = automatic; a string = manual override, sent as actualDaysOverride).
+  const [actualDaysManualText, setActualDaysManualText] = useState<string | null>(null);
   // Classification — independent, optional, unchecked by default.
   const [isExtraRequirement, setIsExtraRequirement] = useState(false);
   const [isDayToDayTask, setIsDayToDayTask] = useState(false);
@@ -518,6 +521,8 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
   // The Expected Days this Activity will be created with — the manual value
   // when overridden (and valid), otherwise the working-day calculation.
   const expectedDaysParsed = parseDurationOverride(expectedDaysManualText);
+  const previewActualDays = workingCalendar && calculateWorkingDays(startDate || null, dueDate || null, workingCalendar);
+  const actualDaysParsed = parseDurationOverride(actualDaysManualText);
   const finalExpectedDays = expectedDaysManualText !== null ? (expectedDaysParsed.ok ? expectedDaysParsed.value : null) : previewExpectedDays;
   // The effective per-unit cost this Activity would snapshot — the
   // configured cost when one exists, otherwise whatever the user has
@@ -588,6 +593,12 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
     if (expectedDaysManualText !== null && !expectedDaysParsed.ok) {
       return toast.error("Expected Days must be a whole, non-negative number of days.");
     }
+    if (startDate && dueDate && new Date(startDate) > new Date(dueDate)) {
+      return toast.error("Start date cannot be after due date.");
+    }
+    if (actualDaysManualText !== null && (!actualDaysManualText.trim() || !actualDaysParsed.ok)) {
+      return toast.error("Total Actual Days must be a whole, non-negative number of days.");
+    }
     if (isRequestOrigin) {
       if (!expectedStartDate) return toast.error("Expected Start is required for an Activity under a request-origin Project.");
       if (!expectedFinishDate) return toast.error("Expected Finish is required for an Activity under a request-origin Project.");
@@ -634,6 +645,7 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
             // Manual Expected Days only when overridden; otherwise the server
             // calculates the working days itself.
             ...(expectedDaysManualText !== null && expectedDaysParsed.ok && expectedDaysParsed.value !== null ? { expectedDaysOverride: expectedDaysParsed.value } : {}),
+            ...(actualDaysManualText !== null && actualDaysParsed.ok && actualDaysParsed.value !== null ? { actualDaysOverride: actualDaysParsed.value } : {}),
             isExtraRequirement,
             isDayToDayTask,
             // Owner — optional for manual Activities, sent only when chosen.
@@ -1139,6 +1151,19 @@ export function ActivityNewForm({ departmentId, mode = "standalone", preselected
                     This is after the Project&apos;s own end date.
                   </p>
                 )}
+              </div>
+              {/* Total Actual Days — same shared duration field as Expected
+                  Days, on Start/Due Date; any status. */}
+              <div className="sm:col-span-2">
+                <ProjectDurationField
+                  id="actual-days"
+                  label="Total Actual Days"
+                  calculatedValue={previewActualDays}
+                  manualText={actualDaysManualText}
+                  onManualTextChange={setActualDaysManualText}
+                  sourceLabel="Start/Due Date"
+                  disabled={saving}
+                />
               </div>
             </div>
 

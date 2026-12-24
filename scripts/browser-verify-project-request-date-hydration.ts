@@ -17,6 +17,7 @@
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-project-request-date-hydration.ts
  * Requires a reachable DATABASE_URL and a running dev server.
  */
+import { browserTestEmail, browserTestPassword } from "./browser-test-credentials";
 import { chromium, type Page } from "playwright";
 import { prisma } from "@/lib/prisma";
 
@@ -39,8 +40,8 @@ async function login(page: Page) {
   await page.goto(`${BASE}/login`, { waitUntil: "domcontentloaded" });
   await page.waitForSelector("#credentials-email", { state: "visible", timeout: 10000 });
   await page.waitForTimeout(500);
-  await page.fill("#credentials-email", "admin@kinsen.gr");
-  await page.fill("#credentials-password", "Kinsen123!");
+  await page.fill("#credentials-email", browserTestEmail());
+  await page.fill("#credentials-password", browserTestPassword());
   await page.click('button:has-text("Sign in as Admin")');
   await page.waitForURL(/\/dashboard/, { timeout: 15000 });
 }
@@ -55,7 +56,7 @@ async function main() {
   }
 
   const dept = await prisma.department.findFirstOrThrow({ select: { id: true } });
-  const admin = await prisma.user.findUniqueOrThrow({ where: { email: "admin@kinsen.gr" }, select: { id: true } });
+  const admin = await prisma.user.findUniqueOrThrow({ where: { email: browserTestEmail() }, select: { id: true } });
   // Day > 12 so MM/DD/YYYY and DD/MM/YYYY would always have rendered
   // different text under the old, buggy implementation.
   const SUBMITTED_AT = new Date("2026-03-20T12:00:00.000Z");

@@ -16,6 +16,7 @@
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-route-prefetch-workspace-switch.ts
  * Requires a reachable DATABASE_URL and a running PRODUCTION server.
  */
+import { browserTestEmail, browserTestPassword } from "./browser-test-credentials";
 import { chromium, type Page, type Request } from "playwright";
 import { waitForAppShellReady, waitForHeaderDepartment, waitForTicketListReady } from "./browser-readiness";
 import { prisma } from "@/lib/prisma";
@@ -94,7 +95,7 @@ async function main() {
     });
     ticketIds.push(ticketA.id, ticketB.id);
 
-    const admin = await prisma.user.findFirstOrThrow({ where: { email: process.env.VERIFY_EMAIL || "admin@kinsen.gr" }, select: { id: true, email: true } });
+    const admin = await prisma.user.findFirstOrThrow({ where: { email: browserTestEmail() }, select: { id: true, email: true } });
 
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const page = await context.newPage();
@@ -102,7 +103,7 @@ async function main() {
     console.log("\nLogging in as admin...\n");
     await page.goto(`${BASE_URL}/login`);
     await page.fill("#credentials-email", admin.email!);
-    await page.fill("#credentials-password", process.env.VERIFY_PASSWORD || "Kinsen123!");
+    await page.fill("#credentials-password", browserTestPassword());
     await Promise.all([
       page.waitForURL((url) => !url.pathname.includes("/login"), { timeout: 15000 }),
       page.click('button:has-text("Sign in as Admin")'),

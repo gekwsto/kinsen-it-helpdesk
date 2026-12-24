@@ -8,11 +8,12 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-loader.ts
  */
+import { browserTestEmail, browserTestPassword } from "./browser-test-credentials";
 import { chromium, type Page, type ConsoleMessage } from "playwright";
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:3000";
-const ADMIN_EMAIL = "admin@kinsen.gr";
-const ADMIN_PASSWORD = "Kinsen123!";
+const ADMIN_EMAIL = browserTestEmail();
+const ADMIN_PASSWORD = browserTestPassword();
 const USER_EMAIL = "user@kinsen.gr";
 const USER_PASSWORD = "User@123456";
 

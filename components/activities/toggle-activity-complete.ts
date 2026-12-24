@@ -41,11 +41,11 @@ export async function toggleActivityComplete(activityId: string, currentlyComple
   // statusColor already are (and the same way ActivityStatusUpdate/
   // ActivityQuickStatus already does for the Activity detail page's own
   // quick-status control), so a caller that renders either (both Project
-  // Activity cards) never goes stale waiting for a page refresh. null on
-  // reopen, a fresh value on (re)completion — never fabricated here.
-  // actualCost — server-derived on this SAME transition (taskSubTypeCost ×
-  // actualDays, see computeActivityFinancials) — a reopen clears it back to
-  // "0" immediately here, re-completing returns the freshly-recalculated
-  // amount, never the previous one.
+  // Activity cards) never goes stale waiting for a page refresh. Total
+  // Actual Days itself is date-based (Start/Due Date, automatic or manual)
+  // and is NOT changed by completing or reopening — it is simply echoed.
+  // actualCost — server-derived (taskSubTypeCost × actualDays, recognized
+  // only while COMPLETED, see computeActivityFinancials) — "0" immediately
+  // on reopen, the retained duration's cost again on re-completion.
   return { isCompleted: updated.isCompleted, status: updated.status, progress: updated.progress, statusLabel: updated.statusLabel, statusColor: updated.statusColor, projectRollups: updated.projectRollups ?? [], completedAt: typeof updated.completedAt === "string" ? updated.completedAt : null, actualDays: typeof updated.actualDays === "number" ? updated.actualDays : null, actualCost: typeof updated.actualCost === "string" ? updated.actualCost : null };
 }

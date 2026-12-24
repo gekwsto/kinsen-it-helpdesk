@@ -356,7 +356,7 @@ async function main() {
     const rAct2 = await createActivity(regressionProject, "Regression Act2");
     await activitiesPATCH(jsonReq({ isCompleted: true, status: "COMPLETED" }, "PATCH"), { params: Promise.resolve({ id: rAct1.id }) });
     const beforeReorderSnapshot = await prisma.projectActivity.findUniqueOrThrow({ where: { id: rAct1.id } });
-    const projectFinancialsBefore = computeProjectFinancials(await prisma.projectActivity.findMany({ where: { projectId: regressionProject }, select: { taskSubTypeCost: true, expectedDays: true, actualDays: true } }));
+    const projectFinancialsBefore = computeProjectFinancials(await prisma.projectActivity.findMany({ where: { projectId: regressionProject }, select: { taskSubTypeCost: true, expectedDays: true, actualDays: true, status: true } }));
 
     const regressionReorderRes = await reorderPATCH(jsonReq({ activityIds: [rAct2.id, rAct1.id] }, "PATCH"), { params: Promise.resolve({ id: regressionProject }) });
     check("(fixture) Reorder succeeds -> 200", regressionReorderRes.status === 200);
@@ -367,7 +367,7 @@ async function main() {
     check("29. Reorder does not modify Task Type or its snapshot cost", afterReorderSnapshot.taskTypeId === beforeReorderSnapshot.taskTypeId && afterReorderSnapshot.taskSubTypeCost?.toString() === beforeReorderSnapshot.taskSubTypeCost?.toString());
     check("...and the sequence DID actually change (proving this isn't a no-op)", afterReorderSnapshot.sequence !== beforeReorderSnapshot.sequence);
 
-    const projectFinancialsAfter = computeProjectFinancials(await prisma.projectActivity.findMany({ where: { projectId: regressionProject }, select: { taskSubTypeCost: true, expectedDays: true, actualDays: true } }));
+    const projectFinancialsAfter = computeProjectFinancials(await prisma.projectActivity.findMany({ where: { projectId: regressionProject }, select: { taskSubTypeCost: true, expectedDays: true, actualDays: true, status: true } }));
     check("30. Project Estimated/Actual Cost are completely unchanged by the reorder — set-based aggregation, never order-dependent", projectFinancialsBefore.estimatedCost.toString() === projectFinancialsAfter.estimatedCost.toString() && projectFinancialsBefore.actualCost.toString() === projectFinancialsAfter.actualCost.toString());
   } finally {
     console.log("\nCleaning up test data...\n");

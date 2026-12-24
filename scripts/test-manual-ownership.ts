@@ -155,6 +155,36 @@ async function main() {
     const reAdd = await patchProject(pid, { ownerIds: [o1.id, later.id] });
     check("...but re-adding it after removal is rejected (now a NEW inactive owner)", reAdd.status === 400);
 
+    // ═══════════════ Legacy manual Projects: ownerId set, `owners` empty ═══════════════
+    console.log("\n=== Legacy manual Project ownership (primary ownerId only, empty owners) ===\n");
+    as(creator);
+    const legacyOwner = await user("legacy-owner", true, noop.id);
+    const legacy = await fixtureCreateProject(prisma, { data: { title: `MO legacy ${RUN_ID}`, departmentId: dept.id, ownerId: legacyOwner.id } });
+    ids.projects.push(legacy.id);
+    const lg = await getProject(legacy.id);
+    check("GET returns the legacy primary owner and an empty owners set (what the Edit page preselects from)", lg.status === 200 && lg.json?.owner?.id === legacyOwner.id && Array.isArray(lg.json?.owners) && lg.json.owners.length === 0, JSON.stringify({ s: lg.status, owner: lg.json?.owner?.id, owners: lg.json?.owners?.length }));
+    const lUnrelated = await patchProject(legacy.id, { title: `MO legacy renamed ${RUN_ID}` });
+    check("Unrelated edit with ownerIds omitted -> 200, ownerId unchanged, owners still empty (no backfill)", lUnrelated.status === 200 && (await ownersOf(legacy.id)).ownerId === legacyOwner.id && (await ownersOf(legacy.id)).owners.length === 0);
+    const lSave = await patchProject(legacy.id, { title: `MO legacy saved ${RUN_ID}`, ownerIds: [legacyOwner.id] });
+    check("Edit-page save re-sending the preselected legacy owner -> 200, primary kept, owners persisted = [legacy owner]", lSave.status === 200 && JSON.stringify(await ownersOf(legacy.id)).includes(`"ownerId":"${legacyOwner.id}","owners":["${legacyOwner.id}"]`), JSON.stringify(lSave.json).slice(0, 200));
+    const legacyInactiveOwner = await user("legacy-inactive-owner", false);
+    const legacyInactive = await fixtureCreateProject(prisma, { data: { title: `MO legacy inactive ${RUN_ID}`, departmentId: dept.id, ownerId: legacyInactiveOwner.id } });
+    ids.projects.push(legacyInactive.id);
+    const liSave = await patchProject(legacyInactive.id, { title: `MO legacy inactive saved ${RUN_ID}`, ownerIds: [legacyInactiveOwner.id] });
+    check("Legacy primary owner since deactivated is retained on an unrelated save (not treated as a new inactive owner)", liSave.status === 200 && JSON.stringify(await ownersOf(legacyInactive.id)).includes(`"ownerId":"${legacyInactiveOwner.id}","owners":["${legacyInactiveOwner.id}"]`), JSON.stringify(liSave.json).slice(0, 200));
+    const liReplace = await patchProject(legacyInactive.id, { ownerIds: [o2.id] });
+    check("...explicitly replacing it -> 200, primary = the newly selected owner", liReplace.status === 200 && JSON.stringify(await ownersOf(legacyInactive.id)).includes(`"ownerId":"${o2.id}","owners":["${o2.id}"]`));
+    const liReAdd = await patchProject(legacyInactive.id, { ownerIds: [o2.id, legacyInactiveOwner.id] });
+    check("...re-adding the removed inactive legacy owner is rejected (now a NEW inactive owner)", liReAdd.status === 400 && liReAdd.json?.code === "invalid_project_owner");
+    const legacy2 = await fixtureCreateProject(prisma, { data: { title: `MO legacy two ${RUN_ID}`, departmentId: dept.id, ownerId: legacyOwner.id } });
+    ids.projects.push(legacy2.id);
+    const lAddOther = await patchProject(legacy2.id, { ownerIds: [legacyOwner.id, o1.id] });
+    check("Legacy Project: adding a co-owner keeps the legacy primary owner", lAddOther.status === 200 && JSON.stringify(await ownersOf(legacy2.id)).includes(`"ownerId":"${legacyOwner.id}","owners":${JSON.stringify([legacyOwner.id, o1.id].sort())}`));
+    as(legacyOwner);
+    const lForged = await patchProject(legacy2.id, { ownerIds: [legacyOwner.id, o2.id] });
+    check("Legacy owner without edit rights cannot change ownership (forged PATCH -> 403)", lForged.status === 403 && (await ownersOf(legacy2.id)).owners.length === 2);
+    as(creator);
+
     // ═══════════════ Projects: read-only ownership ═══════════════
     console.log("\n=== Owner read access — manual Project ===\n");
     const pRef = await prisma.project.findUniqueOrThrow({ where: { id: pid }, select: { id: true, departmentId: true, projectRequestId: true } });

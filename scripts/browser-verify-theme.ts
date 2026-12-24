@@ -1,3 +1,4 @@
+import { browserTestEmail, browserTestPassword } from "./browser-test-credentials";
 import { chromium, type Page } from "playwright";
 import { prisma } from "@/lib/prisma";
 
@@ -40,8 +41,8 @@ async function login(page: Page) {
   await page.goto(`${BASE}/login`, { waitUntil: "domcontentloaded" });
   await page.waitForSelector("#credentials-email", { state: "visible", timeout: 10000 });
   await page.waitForTimeout(500); // let React hydrate before submitting
-  await page.fill("#credentials-email", "admin@kinsen.gr");
-  await page.fill("#credentials-password", "Kinsen123!");
+  await page.fill("#credentials-email", browserTestEmail());
+  await page.fill("#credentials-password", browserTestPassword());
   await page.click('button:has-text("Sign in as Admin")');
   await page.waitForURL(/\/dashboard/, { timeout: 15000 });
 }
@@ -258,7 +259,7 @@ async function main() {
   // page, not just this one now-fixed occurrence.
   {
     const dept = await prisma.department.findFirstOrThrow({ select: { id: true } });
-    const admin = await prisma.user.findUniqueOrThrow({ where: { email: "admin@kinsen.gr" }, select: { id: true } });
+    const admin = await prisma.user.findUniqueOrThrow({ where: { email: browserTestEmail() }, select: { id: true } });
     const fixture = await prisma.projectRequest.create({
       data: {
         title: "Theme-regression fixture request",
@@ -316,7 +317,7 @@ async function main() {
   // against the theme's own --primary HSL value and is therefore correct
   // in both themes automatically.
   {
-    const admin = await prisma.user.findUniqueOrThrow({ where: { email: "admin@kinsen.gr" }, select: { id: true } });
+    const admin = await prisma.user.findUniqueOrThrow({ where: { email: browserTestEmail() }, select: { id: true } });
     const unread = await prisma.notification.create({
       data: { userId: admin.id, title: "Theme-regression unread notification", body: "Checking contrast in Dark Mode.", isRead: false },
     });

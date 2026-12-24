@@ -20,6 +20,7 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-edit-pages-responsive.ts
  */
+import { browserTestEmail, browserTestPassword } from "./browser-test-credentials";
 import { browserScreenshotDir } from "./browser-artifacts";
 import { fixtureCreateProject, fixtureCreateActivity } from "./workspace-test-fixture";
 import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
@@ -41,8 +42,8 @@ const FIXTURE_EXPECTED_FINISH = new Date("2026-03-01");
 let FIXTURE_EXPECTED_TOTAL_DAYS!: number;
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:3000";
-const ADMIN_EMAIL = process.env.VERIFY_EMAIL || "admin@kinsen.gr";
-const ADMIN_PASSWORD = process.env.VERIFY_PASSWORD || "Kinsen123!";
+const ADMIN_EMAIL = browserTestEmail();
+const ADMIN_PASSWORD = browserTestPassword();
 const RUN_ID = Date.now();
 const TAG = `bverp-${RUN_ID}`;
 const SHOT_DIR = browserScreenshotDir("edit-pages-responsive");

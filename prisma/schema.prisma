@@ -2368,14 +2368,19 @@ model ProjectActivity {
   // already treated as manual) — see migration
   // 20261213090000_activity_expected_days_override.
   expectedDaysOverridden   Boolean                           @default(false)
-  // Whole calendar days (completion date - expectedStartDate), computed
-  // ONCE at the authoritative COMPLETED transition (see
-  // app/api/activities/route.ts and app/api/activities/[id]/route.ts).
-  // Null until the Activity is actually completed; null forever if
-  // expectedStartDate was never set (legacy record). Cleared back to null
-  // if the Activity is reopened away from COMPLETED, and recomputed from
-  // the NEW completion date if completed again later.
+  // Total Actual Days — working days of the Activity's OWN Start Date ->
+  // Due Date (inclusive, Working Days Calendar), for every Activity and
+  // every status; the SAME automatic/manual contract as expectedDays
+  // (resolveActivityActualDays in lib/project-duration.ts). Independent of
+  // status: completing / reopening never writes it. Actual Cost counts it
+  // only while the Activity is COMPLETED (project-financials-service.ts).
+  // Null in automatic mode when either date is missing.
   actualDays               Int?
+  // Whether actualDays is a MANUAL value (true) or the automatic
+  // calculation (false). Values stored before this contract (computed at
+  // completion) were migrated as manual overrides so they never change
+  // (migration 20261227090000_activity_actual_days_override).
+  actualDaysOverridden     Boolean                           @default(false)
   // The NEW Task Type classification (formerly ProjectRequestType /
   // "Project Type" on ProjectRequest — see TaskType's own doc comment for
   // the full move). REQUIRED at the application boundary for every NEW

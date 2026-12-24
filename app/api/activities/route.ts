@@ -22,8 +22,7 @@ import { getActivityProgressFromStatus, ActivityProgressConfigurationError } fro
 import { recalculateProjectRollup } from "@/lib/projects/progress-rollup";
 import { publishActivityListInvalidation } from "@/lib/realtime/activity-list-invalidation";
 import { publishProjectListInvalidation } from "@/lib/realtime/project-list-invalidation";
-import { actualDaysFromCompletion } from "@/lib/date-only";
-import { resolveActivityExpectedDays } from "@/lib/project-duration";
+import { resolveActivityActualDays, resolveActivityExpectedDays } from "@/lib/project-duration";
 import { computeActivityFinancials } from "@/lib/services/project-financials-service";
 import { getAppendSequenceLocked } from "@/lib/services/activity-sequence-service";
 import { ActivityStatus } from "@prisma/client";
@@ -242,6 +241,7 @@ export async function POST(req: NextRequest) {
       taskSubTypeId,
       manualEstimatedCost,
       expectedDaysOverride,
+      actualDaysOverride,
       ...rest
     } = data;
 
@@ -335,6 +335,11 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    // Same rule as PATCH: an Actual range can never run backwards.
+    if (startDate && dueDate && new Date(startDate) > new Date(dueDate)) {
+      return NextResponse.json({ error: "Start date cannot be after due date.", code: "invalid_date_range" }, { status: 400 });
+    }
+
     if (expectedStartDate && expectedFinishDate && new Date(expectedFinishDate) < new Date(expectedStartDate)) {
       return NextResponse.json(
         { error: "Expected Finish cannot be before Expected Start.", code: "invalid_expected_dates" },
@@ -357,6 +362,18 @@ export async function POST(req: NextRequest) {
       current: null,
     })!;
     const expectedDays = expectedDaysResolution.value;
+    // Total Actual Days — the same contract on the Activity's OWN Start/Due
+    // dates (resolveActivityActualDays), whatever the status: an Activity
+    // created directly as COMPLETED gets its duration from its dates (or the
+    // explicit override), never from the creation/completion moment.
+    const actualDaysResolution = resolveActivityActualDays({
+      calendar: workingCalendar,
+      override: actualDaysOverride,
+      actualDatesChanged: true,
+      start: startDate ?? null,
+      finish: dueDate ?? null,
+      current: null,
+    })!;
 
     // Computed BEFORE the create, and never caught-and-substituted: a
     // missing/disabled ActivityProgressConfig row for this department+status
@@ -375,27 +392,14 @@ export async function POST(req: NextRequest) {
       throw err;
     }
 
-    // isCompleted/completedAt/actualDays are derived HERE from `rest.status`
-    // alone — never from a client-sent isCompleted (which createActivitySchema
-    // still accepts but this route now ignores for this purpose; see
-    // PATCH /api/activities/[id]'s own identical fix for why: a client flag
-    // and the real status could otherwise silently drift apart). An Activity
-    // CAN be created directly in COMPLETED status (e.g. logging already-done
-    // work) — this is the authoritative transition boundary for that case
-    // too, not just for a later PATCH.
+    // isCompleted/completedAt are derived HERE from `rest.status` alone —
+    // never from a client-sent isCompleted (which createActivitySchema still
+    // accepts but this route ignores for this purpose; see PATCH
+    // /api/activities/[id]'s identical fix). An Activity CAN be created
+    // directly in COMPLETED status (e.g. logging already-done work). Total
+    // Actual Days does NOT depend on this (see actualDaysResolution above).
     const createdAsCompleted = rest.status === ActivityStatus.COMPLETED;
     const completionDate = createdAsCompleted ? new Date() : null;
-    // Actual Days start reference (same rule as PATCH /api/activities/[id]):
-    //  - request-origin Activity: Expected Start (the planning baseline) wins
-    //    when present, else Actual Start — unchanged existing behaviour;
-    //  - any other Activity: Actual Start ONLY. Expected dates are optional
-    //    planning data there and never substitute for a missing Actual Start
-    //    (no Actual Start → Actual Days stays null).
-    const actualDaysStartReference = isRequestOriginProject
-      ? expectedStartDate ? new Date(expectedStartDate) : startDate ? new Date(startDate) : null
-      : startDate ? new Date(startDate) : null;
-    const actualDays =
-      createdAsCompleted && actualDaysStartReference ? actualDaysFromCompletion(actualDaysStartReference, completionDate!, workingCalendar) : null;
 
     // Sequence (request-origin Projects only) — the server-derived APPEND
     // position, never client-authoritative (createActivitySchema doesn't
@@ -432,7 +436,8 @@ export async function POST(req: NextRequest) {
           expectedDaysOverridden: expectedDaysResolution.overridden,
           isCompleted: createdAsCompleted,
           completedAt: completionDate,
-          actualDays,
+          actualDays: actualDaysResolution.value,
+          actualDaysOverridden: actualDaysResolution.overridden,
           sequence,
           assignedUsers: assignedUserIds.length
             ? { connect: Array.from(new Set(assignedUserIds)).map((id) => ({ id })) }

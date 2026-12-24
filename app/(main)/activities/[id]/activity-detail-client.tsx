@@ -72,6 +72,8 @@ interface Activity {
   isDayToDayTask?: boolean;
   expectedDays?: number | null;
   actualDays?: number | null;
+  /** Total Actual Days is a manual override (true) or the working-day count of Start/Due (false). */
+  actualDaysOverridden?: boolean;
   owner?: { id: string; name: string | null; email: string; image?: string | null } | null;
   /** The NEW, universally-required Task Type classification (see TaskType in prisma/schema.prisma) — populated for every Activity, not just request-origin ones. */
   taskType?: { id: string; name: string } | null;
@@ -352,12 +354,10 @@ export function ActivityDetailClient({ id, canManageDependencies, canViewTickets
   // parallel update path. The response is the FULL updated Activity (same
   // shape GET returns), so applying its date/expectedDays/actualDays/cost
   // fields back onto local state picks up every server-side side effect
-  // (expectedDays recalculation, etc.) without a second fetch or
-  // router.refresh(). Never sends `status`/`isCompleted`, so the
-  // COMPLETED-transition boundary in the route never fires from a plain
-  // date edit — isCompleted/completedAt/actualDays are only ever touched
-  // there by a genuine status transition, exactly preserving "a date edit
-  // on an already-completed Activity never retroactively changes actualDays".
+  // (automatic Expected Days / Total Actual Days recalculation; a manual
+  // override is kept) without a second fetch or router.refresh(). Never
+  // sends `status`/`isCompleted`, so the COMPLETED-transition boundary in
+  // the route never fires from a plain date edit.
   const updateActivityDate = async (
     field: "startDate" | "dueDate" | "expectedStartDate" | "expectedFinishDate",
     value: string | null
@@ -388,6 +388,7 @@ export function ActivityDetailClient({ id, canManageDependencies, canViewTickets
               expectedFinishDate: resData.expectedFinishDate ?? null,
               expectedDays: resData.expectedDays ?? null,
               actualDays: resData.actualDays ?? null,
+              actualDaysOverridden: !!resData.actualDaysOverridden,
               estimatedCost: resData.estimatedCost,
               actualCost: resData.actualCost,
             }
@@ -646,10 +647,10 @@ export function ActivityDetailClient({ id, canManageDependencies, canViewTickets
                 </div>
               )}
 
-              {/* Timeline — Start/Due Date exist on any Activity; Expected
-                  Start/Finish/Days + Actual Days are request-origin-only,
-                  same gating as before. All 4 dates (Expected Days/Actual
-                  Days are server-derived, never directly editable) are
+              {/* Timeline — Start/Due Date and Total Actual Days exist on any
+                  Activity; Expected Start/Finish/Days too (optional outside
+                  request-origin). All 4 dates (Expected Days / Total Actual
+                  Days are server-resolved, edited on the edit form) are
                   inline-editable for a user with activity.edit — see
                   InlineActivityDateField and updateActivityDate above.
                   A date-less field (Start/Due Date) still only appears to a
@@ -689,6 +690,17 @@ export function ActivityDetailClient({ id, canManageDependencies, canViewTickets
                         />
                       </div>
                     )}
+                    {/* Total Actual Days — every Activity, every status: the
+                        working days of Start/Due (or a manual override set
+                        on the edit form). Recalculated by the server when an
+                        inline Start/Due edit changes an automatic value. */}
+                    <div data-testid="activity-total-actual-days">
+                      <p className="text-xs text-muted-foreground mb-1">Total Actual Days</p>
+                      <p className="font-medium">
+                        {typeof activity.actualDays === "number" ? `${activity.actualDays} working day(s)` : "Not set"}
+                        {typeof activity.actualDays === "number" && activity.actualDaysOverridden && <span className="ml-1 text-xs font-normal text-muted-foreground">(manual)</span>}
+                      </p>
+                    </div>
                     {/* Expected Start/Finish — every Activity (optional outside
                         request-origin). Same visibility rule as Start/Due:
                         a read-only viewer sees them only when set. */}
@@ -719,12 +731,6 @@ export function ActivityDetailClient({ id, canManageDependencies, canViewTickets
                           <p className="font-medium">{typeof activity.expectedDays === "number" ? `${activity.expectedDays} working day(s)` : "Not set"}</p>
                         </div>
                       </>
-                    )}
-                    {activity.project?.projectRequestId && (
-                      <div>
-                        <p className="text-xs text-muted-foreground mb-1">Actual Days</p>
-                        <p className="font-medium">{typeof activity.actualDays === "number" ? `${activity.actualDays} working day(s)` : "Not set until completion"}</p>
-                      </div>
                     )}
                   </div>
                 </div>

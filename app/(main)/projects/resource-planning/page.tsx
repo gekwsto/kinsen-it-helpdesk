@@ -207,7 +207,8 @@ export default async function ResourcePlanningPage({
     const roleLabel = membership
       ? (membership.customRole?.name ?? DEPARTMENT_ROLE_LABELS[membership.role])
       : (GLOBAL_ROLE_LABELS[globalRoleByUserId.get(r.id)!] ?? "—");
-    const count = rangeEvents.filter((e) => e.assignedUserIds.includes(r.id)).length;
+    // Utilization = Activities this user OWNS in the visible range (Owner-based board; Related Users count for nothing).
+    const count = rangeEvents.filter((e) => e.ownerId === r.id).length;
     return { ...r, roleLabel, utilization: utilizationFor(count) };
   });
 
@@ -271,11 +272,11 @@ export default async function ResourcePlanningPage({
             <div data-testid="resource-planning-empty" className="flex flex-col items-center justify-center gap-3 rounded-lg border py-16 text-center text-muted-foreground">
               <Building2 className="h-8 w-8" />
               <div className="space-y-1">
-                <p className="text-sm font-medium text-foreground">{showEligible ? "No eligible users found" : "No activity participants found"}</p>
+                <p className="text-sm font-medium text-foreground">{showEligible ? "No eligible users found" : "No Activity Owners found"}</p>
                 <p className="text-sm">
                   {showEligible
                     ? "No eligible department members match the current filters."
-                    : "No active department members have activities matching the current filters."}
+                    : "No active department members own Activities matching the current filters. Activities without an Owner appear under Unscheduled."}
                 </p>
               </div>
             </div>

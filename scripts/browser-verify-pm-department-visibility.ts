@@ -123,7 +123,7 @@ async function main() {
       ids.projects.push(p.id); return p;
     };
     const act = async (tag: string, projectId: string | null, belongs: string, impl: string[], assigned: string[] = []) => {
-      const a = await fixtureCreateActivity(prisma, { data: { title: `${T} ${tag}`, projectId, departmentId: belongs, startDate: new Date("2027-01-04"), dueDate: new Date("2027-01-08"), expectedStartDate: new Date("2027-01-04"), expectedFinishDate: new Date("2027-01-08"), assignedUsers: { connect: assigned.map((id) => ({ id })) } } as any }, { workspaces: impl });
+      const a = await fixtureCreateActivity(prisma, { data: { title: `${T} ${tag}`, projectId, departmentId: belongs, startDate: new Date("2027-01-04"), dueDate: new Date("2027-01-08"), expectedStartDate: new Date("2027-01-04"), expectedFinishDate: new Date("2027-01-08"), ownerId: assigned[0] ?? null, assignedUsers: { connect: assigned.map((id) => ({ id })) } } as any }, { workspaces: impl });
       ids.activities.push(a.id); return a;
     };
     const P1 = await proj("P1 Accounting impl SE", ACC.id, [SE.id]);

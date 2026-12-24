@@ -91,7 +91,7 @@ async function main() {
   const project = await fixtureCreateProject(prisma, { data: { title: `${T} Project`, ownerId: admin.id, departmentId: D.id, status: ProjectStatus.IN_PROGRESS } });
   const other = await fixtureCreateProject(prisma, { data: { title: `${T} Other`, ownerId: admin.id, departmentId: D.id, status: ProjectStatus.IN_PROGRESS } });
   const act = async (title: string, user: string, s: Date, e: Date, projectId = project.id) =>
-    (await fixtureCreateActivity(prisma, { data: { title: `${T} ${title}`, departmentId: D.id, projectId, status: "IN_PROGRESS", ownerId: admin.id, createdById: admin.id, startDate: s, dueDate: e, expectedStartDate: s, expectedFinishDate: e, expectedDays: 1, assignedUsers: { connect: [{ id: user }] } } })).id;
+    (await fixtureCreateActivity(prisma, { data: { title: `${T} ${title}`, departmentId: D.id, projectId, status: "IN_PROGRESS", ownerId: user, createdById: admin.id, startDate: s, dueDate: e, expectedStartDate: s, expectedFinishDate: e, expectedDays: 1, assignedUsers: { connect: [{ id: user }] } } })).id;
   const a1 = await act("Existing conflict", bob.id, day(0), day(1)); // Mon–Tue, bob absent Tue–Wed
   const a2 = await act("Friday task", bob.id, day(4), day(4)); // Fri
   // Absences (admin-created fixtures): bob Tue–Wed with notes, carol Thu–Sun (no Activities).

@@ -75,7 +75,8 @@ export type V2Category =
   | "UNCERTAIN_REFERENCE_RULE"
   | "UNCERTAIN_MISSING_INPUTS"
   | "UNCERTAIN_INCONSISTENT"
-  | "NO_VALUE";
+  | "NO_VALUE"
+  | "MANAGED_BY_DATE_CONTRACT"; // Activity actualDays: owned by the Start/Due Total Actual Days contract (migration 20261227090000) -> never written
 
 export interface V2Entry {
   entity: "Project" | "ProjectActivity";
@@ -191,7 +192,10 @@ export function classifyActivity(a: ActivityInput, ctx: Context): V2Entry[] {
     else {
       const c = consistency(a.actualDays, v1ActualDaysFromCompletion(ref, a.completedAt), current);
       const evidence = `automatic: server-computed at completion, row unchanged since; ${c.evidence}`;
-      out.push(c.category === "ELIGIBLE" ? { ...b, category: "ELIGIBLE", evidence, newValue: current, writes: true, newCost: money(unit, current) } : keep(c.category, evidence));
+      // Since migration 20261227090000 Activity Total Actual Days follows the
+      // date-based automatic/manual contract — the completion rule no longer
+      // owns it, so a would-be conversion is reported but never written.
+      out.push(c.category === "ELIGIBLE" ? keep("MANAGED_BY_DATE_CONTRACT", `${evidence}; not written — managed by the Total Actual Days contract`) : keep(c.category, evidence));
     }
   }
   return out;

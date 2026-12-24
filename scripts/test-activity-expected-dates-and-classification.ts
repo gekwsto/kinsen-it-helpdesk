@@ -16,11 +16,11 @@
  *     two flags as Yes/No.
  *  R. Expected-mode Resource Planning places a non-request-origin Activity
  *     by its Expected dates.
- *  D. Actual Days: non-request-origin = Actual Start → completion ONLY
- *     (Expected Start never used; missing Actual Start → null), same-day,
- *     weekends, reopen/recompletion, create-as-completed; request-origin
- *     rule (Expected Start wins) and costs unchanged; no historical row
- *     touched.
+ *  D. Total Actual Days (date-based contract): every origin = Start → Due
+ *     Date working days (Expected dates and completion date never used;
+ *     missing date → null), same-day, weekends, reopen keeps it,
+ *     create-as-completed; Actual Cost only while COMPLETED; no historical
+ *     row touched.
  *
  * Usage: node --env-file=.env --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/test-activity-expected-dates-and-classification.ts
  */
@@ -190,65 +190,69 @@ async function main() {
     const reopen = (id: string) => call(activityRoute.PATCH(req({ status: "IN_PROGRESS" }, "PATCH"), ctx(id)));
     const mk = async (title: string, extra: Record<string, unknown>) => (await call(activitiesRoute.POST(req({ ...base, title: `${T} ${title}`, ...extra })))).body;
     as(admin, Role.ADMIN);
-    // 1. Expected Start must not influence a manual Activity's Actual Days.
-    const d1 = await mk("D1 manual both starts", { projectId: manualProject.id, startDate: ymd(daysAgo(14)), expectedStartDate: ymd(daysAgo(60)), expectedFinishDate: ymd(daysAgo(30)) });
-    r = await complete(d1.id);
+    // Total Actual Days contract (migration 20261227090000): every origin =
+    // working days of the Activity's OWN Start → Due Date, both included;
+    // never Expected dates, never the completion date; completing / reopening
+    // never change it; Actual Cost only while COMPLETED.
+    // 1. Expected dates never influence it (manual Project).
+    const d1 = await mk("D1 manual both starts", { projectId: manualProject.id, startDate: ymd(daysAgo(14)), dueDate: ymd(daysAgo(2)), expectedStartDate: ymd(daysAgo(60)), expectedFinishDate: ymd(daysAgo(30)) });
     let x = await prisma.projectActivity.findUniqueOrThrow({ where: { id: d1.id } });
-    check("Manual: Actual Days counts from Actual Start (14 calendar days ago), NOT Expected Start (60 days ago)", r.status === 200 && x.actualDays === weekdays(daysAgo(14), x.completedAt!) && x.actualDays !== weekdays(daysAgo(60), x.completedAt!), `actualDays=${x.actualDays} fromStart=${weekdays(daysAgo(14), x.completedAt!)} fromExpected=${weekdays(daysAgo(60), x.completedAt!)}`);
-    check("…and equals the shared working-day function (both days included, calendar holidays excluded)", x.actualDays === actualDaysFromCompletion(x.startDate!, x.completedAt!, CAL));
-    // 2. Missing Actual Start → null (Expected Start never substitutes).
-    const d2 = await mk("D2 manual no actual start", { projectId: manualProject.id, expectedStartDate: ymd(daysAgo(20)), expectedFinishDate: ymd(daysAgo(5)) });
+    check("Manual: Actual Days = Start → Due working days (from 14 to 2 days ago), never Expected Start (60 days ago), before completion", x.actualDays === weekdays(daysAgo(14), daysAgo(2)) && x.actualDaysOverridden === false, `actualDays=${x.actualDays} ref=${weekdays(daysAgo(14), daysAgo(2))}`);
+    r = await complete(d1.id);
+    x = await prisma.projectActivity.findUniqueOrThrow({ where: { id: d1.id } });
+    check("…completing does not change it (not recomputed from the completion date)", r.status === 200 && x.completedAt !== null && x.actualDays === weekdays(daysAgo(14), daysAgo(2)), String(x.actualDays));
+    // 2. Missing Start or Due → null (Expected dates never substitute).
+    const d2 = await mk("D2 manual no actual dates", { projectId: manualProject.id, expectedStartDate: ymd(daysAgo(20)), expectedFinishDate: ymd(daysAgo(5)) });
     r = await complete(d2.id);
     x = await prisma.projectActivity.findUniqueOrThrow({ where: { id: d2.id } });
-    check("Manual without Actual Start (Expected Start present) → Actual Days null", r.status === 200 && x.completedAt !== null && x.actualDays === null, String(x.actualDays));
-    const d2s = await mk("D2s standalone no actual start", { expectedStartDate: ymd(daysAgo(20)) });
+    check("Manual without Start/Due (Expected dates present) → Actual Days null, also after completion", r.status === 200 && x.completedAt !== null && x.actualDays === null, String(x.actualDays));
+    const d2s = await mk("D2s standalone start only", { startDate: ymd(daysAgo(20)), expectedStartDate: ymd(daysAgo(20)) });
     await complete(d2s.id);
-    check("Standalone without Actual Start → Actual Days null", (await prisma.projectActivity.findUniqueOrThrow({ where: { id: d2s.id } })).actualDays === null);
-    // 3. Same-day completion.
-    const d3 = await mk("D3 same day", { startDate: ymd(today), expectedStartDate: ymd(daysAgo(10)) });
-    await complete(d3.id);
-    // Inclusive rule: a same-day completion is 1 on a working day, 0 on a weekend day / holiday.
+    check("Standalone with Start but no Due → Actual Days null", (await prisma.projectActivity.findUniqueOrThrow({ where: { id: d2s.id } })).actualDays === null);
+    // 3. Same day.
+    const d3 = await mk("D3 same day", { startDate: ymd(today), dueDate: ymd(today), expectedStartDate: ymd(daysAgo(10)) });
     const d3Days = (await prisma.projectActivity.findUniqueOrThrow({ where: { id: d3.id } })).actualDays;
-    check(`Same-day completion → ${weekdays(today, today)} (both days included: 1 on a working day, 0 on a weekend/holiday)`, d3Days === weekdays(today, today) && d3Days === (isWorkingDay(today, CAL) ? 1 : 0), String(d3Days));
-    // 4. Weekends: start on the most recent Saturday at least 7 days ago.
+    check(`Same Start and Due → ${weekdays(today, today)} (1 on a working day, 0 on a weekend/holiday)`, d3Days === weekdays(today, today) && d3Days === (isWorkingDay(today, CAL) ? 1 : 0), String(d3Days));
+    // 4. Weekends: start on the most recent Saturday at least 7 days ago, due today.
     let sat = daysAgo(7); while (sat.getUTCDay() !== 6) sat = new Date(sat.getTime() - DAY);
-    const d4 = await mk("D4 weekend start", { startDate: ymd(sat) });
-    await complete(d4.id);
+    const d4 = await mk("D4 weekend start", { startDate: ymd(sat), dueDate: ymd(today) });
     x = await prisma.projectActivity.findUniqueOrThrow({ where: { id: d4.id } });
-    const calendarDays = Math.round((utcMidnight(x.completedAt!).getTime() - sat.getTime()) / DAY) + 1; // both days included
-    check(`Weekend days excluded (start Saturday ${ymd(sat)}: ${calendarDays} calendar days → ${x.actualDays} working days)`, x.actualDays === weekdays(sat, x.completedAt!) && x.actualDays! < calendarDays);
-    // 5. Reopen → null; recompletion recomputes from (possibly changed) Actual Start, never Expected Start.
+    const calendarDays = Math.round((today.getTime() - sat.getTime()) / DAY) + 1; // both days included
+    check(`Weekend days excluded (start Saturday ${ymd(sat)}: ${calendarDays} calendar days → ${x.actualDays} working days)`, x.actualDays === weekdays(sat, today) && x.actualDays === actualDaysFromCompletion(sat, today, CAL) && x.actualDays! < calendarDays);
+    // 5. Reopen keeps it; a Start change recalculates (automatic); recompletion keeps the value.
     r = await reopen(d1.id);
     x = await prisma.projectActivity.findUniqueOrThrow({ where: { id: d1.id } });
-    check("Reopen clears Actual Days and completion date", r.status === 200 && x.actualDays === null && x.completedAt === null);
+    check("Reopen keeps Actual Days (clears only the completion date)", r.status === 200 && x.actualDays === weekdays(daysAgo(14), daysAgo(2)) && x.completedAt === null);
     await call(activityRoute.PATCH(req({ startDate: ymd(daysAgo(3)) }, "PATCH"), ctx(d1.id)));
     await complete(d1.id);
     x = await prisma.projectActivity.findUniqueOrThrow({ where: { id: d1.id } });
-    check("Recompletion recomputes from the NEW Actual Start (3 days ago), Expected Start still ignored", x.actualDays === weekdays(daysAgo(3), x.completedAt!) && x.actualDays !== weekdays(daysAgo(60), x.completedAt!), String(x.actualDays));
+    check("A new Start Date recalculates the automatic value (3 → 2 days ago); recompletion keeps it, Expected Start still ignored", x.actualDays === weekdays(daysAgo(3), daysAgo(2)) && x.completedAt !== null, String(x.actualDays));
     // 6. Created directly as COMPLETED.
-    const d6 = await mk("D6 created completed", { projectId: manualProject.id, status: "COMPLETED", startDate: ymd(daysAgo(9)), expectedStartDate: ymd(daysAgo(40)) });
+    const d6 = await mk("D6 created completed", { projectId: manualProject.id, status: "COMPLETED", startDate: ymd(daysAgo(9)), dueDate: ymd(daysAgo(1)), expectedStartDate: ymd(daysAgo(40)) });
     x = await prisma.projectActivity.findUniqueOrThrow({ where: { id: d6.id } });
-    check("Created as COMPLETED (manual): Actual Days from Actual Start, not Expected Start", x.actualDays === weekdays(daysAgo(9), x.completedAt!) && x.actualDays !== weekdays(daysAgo(40), x.completedAt!), String(x.actualDays));
-    const d6b = await mk("D6b created completed no start", { projectId: manualProject.id, status: "COMPLETED", expectedStartDate: ymd(daysAgo(40)) });
-    check("Created as COMPLETED (manual) without Actual Start → null", (await prisma.projectActivity.findUniqueOrThrow({ where: { id: d6b.id } })).actualDays === null);
-    // 7–9. Request-origin rule and costs unchanged.
+    check("Created as COMPLETED: Actual Days from Start → Due, not Expected Start nor completion date", x.actualDays === weekdays(daysAgo(9), daysAgo(1)), String(x.actualDays));
+    const d6b = await mk("D6b created completed no dates", { projectId: manualProject.id, status: "COMPLETED", expectedStartDate: ymd(daysAgo(40)) });
+    check("Created as COMPLETED without Start/Due → null", (await prisma.projectActivity.findUniqueOrThrow({ where: { id: d6b.id } })).actualDays === null);
+    // 7–9. Request-origin: the same date-based rule; costs only while COMPLETED.
     const roFields = { projectId: roProject.id, taskSubTypeId: subType.id, ownerId: admin.id };
     const d7 = await mk("D7 RO expected only", { ...roFields, expectedStartDate: ymd(daysAgo(30)), expectedFinishDate: ymd(daysAgo(1)) });
     await complete(d7.id);
     x = await prisma.projectActivity.findUniqueOrThrow({ where: { id: d7.id } });
     let fin = (await call(activityRoute.GET(req(undefined, "GET"), ctx(d7.id)))).body;
-    check("Request-origin: Actual Days from Expected Start (unchanged rule)", x.actualDays === weekdays(daysAgo(30), x.completedAt!), String(x.actualDays));
-    check("…Actual Cost = 100 × Actual Days; Estimated Cost = 100 × Expected Days (unchanged)", Number(fin.actualCost) === 100 * x.actualDays! && Number(fin.estimatedCost) === 100 * x.expectedDays!, `${fin.actualCost} ${fin.estimatedCost}`);
-    const d8 = await mk("D8 RO both starts", { ...roFields, startDate: ymd(daysAgo(5)), expectedStartDate: ymd(daysAgo(25)), expectedFinishDate: ymd(daysAgo(2)) });
+    check("Request-origin with Expected dates only: Actual Days null (Expected Start no longer used)", x.actualDays === null, String(x.actualDays));
+    check("…Actual Cost 0 without Actual Days; Estimated Cost = 100 × Expected Days (unchanged)", Number(fin.actualCost) === 0 && Number(fin.estimatedCost) === 100 * x.expectedDays!, `${fin.actualCost} ${fin.estimatedCost}`);
+    const d8 = await mk("D8 RO both starts", { ...roFields, startDate: ymd(daysAgo(5)), dueDate: ymd(daysAgo(1)), expectedStartDate: ymd(daysAgo(25)), expectedFinishDate: ymd(daysAgo(2)) });
+    fin = (await call(activityRoute.GET(req(undefined, "GET"), ctx(d8.id)))).body;
+    check("Request-origin with both: Start → Due wins (5 → 1 days ago); not completed → Actual Cost 0", fin.actualDays === weekdays(daysAgo(5), daysAgo(1)) && Number(fin.actualCost) === 0, `${fin.actualDays} ${fin.actualCost}`);
     await complete(d8.id);
-    x = await prisma.projectActivity.findUniqueOrThrow({ where: { id: d8.id } });
-    check("Request-origin with both starts: Expected Start still wins (unchanged)", x.actualDays === weekdays(daysAgo(25), x.completedAt!), String(x.actualDays));
+    fin = (await call(activityRoute.GET(req(undefined, "GET"), ctx(d8.id)))).body;
+    check("…completed → Actual Cost = 100 × Actual Days", Number(fin.actualCost) === 100 * weekdays(daysAgo(5), daysAgo(1)), String(fin.actualCost));
     await reopen(d8.id); await complete(d8.id);
     x = await prisma.projectActivity.findUniqueOrThrow({ where: { id: d8.id } });
-    check("Request-origin reopen + recompletion: still from Expected Start", x.actualDays === weekdays(daysAgo(25), x.completedAt!));
-    const d9 = await mk("D9 RO created completed", { ...roFields, status: "COMPLETED", startDate: ymd(daysAgo(4)), expectedStartDate: ymd(daysAgo(12)), expectedFinishDate: ymd(daysAgo(1)) });
+    check("Request-origin reopen + recompletion: duration retained", x.actualDays === weekdays(daysAgo(5), daysAgo(1)));
+    const d9 = await mk("D9 RO created completed", { ...roFields, status: "COMPLETED", startDate: ymd(daysAgo(4)), dueDate: ymd(today), expectedStartDate: ymd(daysAgo(12)), expectedFinishDate: ymd(daysAgo(1)) });
     x = await prisma.projectActivity.findUniqueOrThrow({ where: { id: d9.id } });
-    check("Request-origin created as COMPLETED: from Expected Start (unchanged)", x.actualDays === weekdays(daysAgo(12), x.completedAt!), String(x.actualDays));
+    check("Request-origin created as COMPLETED: from Start → Due (not Expected Start)", x.actualDays === weekdays(daysAgo(4), today), String(x.actualDays));
     // Remove the D-section Activities so the filter counts below stay as designed.
     await prisma.projectActivity.deleteMany({ where: { title: { startsWith: `${T} D` } } });
 
@@ -287,7 +291,8 @@ async function main() {
 
     // ═══ R ═══
     console.log("\n=== R. Expected-mode Resource Planning ===\n");
-    await prisma.projectActivity.update({ where: { id: aManual.id }, data: { assignedUsers: { connect: [{ id: admin.id }] } } });
+    // Owner-based Resource Planning: the Owner places the Activity on the board.
+    await prisma.projectActivity.update({ where: { id: aManual.id }, data: { ownerId: admin.id } });
     const rp = await getResourcePlanningEvents({ departmentId: dept.id, rangeStart: new Date("2026-06-01"), rangeEnd: new Date("2026-07-31"), timelineMode: "expected" });
     const ev = rp.events.find((e) => e.id === aManual.id);
     check("Non-request-origin Activity is placed by its Expected dates in Expected mode", !!ev && ev.start?.slice(0, 10) === "2026-06-22" && ev.end?.slice(0, 10) === "2026-06-26", JSON.stringify(ev ?? rp.unscheduled.find((e) => e.id === aManual.id)));

@@ -13,6 +13,7 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-legacy-department-quick-status.ts
  */
+import { browserTestEmail, browserTestPassword } from "./browser-test-credentials";
 import { browserScreenshotDir } from "./browser-artifacts";
 import { fixtureCreateActivity } from "./workspace-test-fixture";
 import { attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
@@ -22,8 +23,8 @@ import { Role, ActivityStatus } from "@prisma/client";
 import { getDefaultLegacyDepartmentId } from "@/lib/services/department-service";
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:3000";
-const ADMIN_EMAIL = process.env.VERIFY_EMAIL || "admin@kinsen.gr";
-const ADMIN_PASSWORD = process.env.VERIFY_PASSWORD || "Kinsen123!";
+const ADMIN_EMAIL = browserTestEmail();
+const ADMIN_PASSWORD = browserTestPassword();
 const RUN_ID = Date.now();
 const TAG = `bvldqs-${RUN_ID}`;
 

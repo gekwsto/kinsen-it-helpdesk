@@ -111,6 +111,8 @@ async function main() {
         priority: ActivityPriority.MEDIUM,
         startDate: new Date("2026-07-13T00:00:00.000Z"),
         dueDate: new Date("2026-07-31T00:00:00.000Z"),
+        // Owner-based Resource Planning: the Owner places it on the board.
+        ownerId: assignee.id,
         assignedUsers: { connect: [{ id: assignee.id }] },
       },
     });
@@ -122,14 +124,14 @@ async function main() {
     await attachActivityWorkspaces(legacyActivity.id, [legacyDepartmentId]);
 
     console.log(`\nTesting the departmentId: null activity is now visible under the resolved legacy department (${legacyDepartmentId})...\n`);
-    const { events: legacyEvents, assignedUserIds: legacyAssignedUserIds } = await getResourcePlanningEvents({
+    const { events: legacyEvents, ownerIds: legacyOwnerIds } = await getResourcePlanningEvents({
       departmentId: legacyDepartmentId,
       rangeStart,
       rangeEnd,
     });
     const found = legacyEvents.find((e) => e.id === legacyActivity!.id);
     check("The legacy (departmentId: null) activity appears in `events` for the legacy department", !!found);
-    check("Its real assignee is included in assignedUserIds", legacyAssignedUserIds.includes(assignee.id));
+    check("Its real Owner is included in ownerIds and on the event", legacyOwnerIds.includes(assignee.id) && found?.ownerId === assignee.id);
 
     console.log("\nTesting the fallback is scoped to the legacy department only, not a blanket leak...\n");
     const { events: otherDeptEvents } = await getResourcePlanningEvents({

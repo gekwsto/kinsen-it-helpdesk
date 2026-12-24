@@ -17,11 +17,12 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-error-messages-and-activity-statuses.ts
  */
+import { browserTestEmail, browserTestPassword } from "./browser-test-credentials";
 import { chromium, type Page, type ConsoleMessage } from "playwright";
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:3000";
-const EMAIL = process.env.VERIFY_EMAIL || "admin@kinsen.gr";
-const PASSWORD = process.env.VERIFY_PASSWORD || "Kinsen123!";
+const EMAIL = browserTestEmail();
+const PASSWORD = browserTestPassword();
 const IT_DEPT_ID = "dept-it";
 const FINANCE_DEPT_ID = "dept-finance";
 const RUN_ID = Date.now();

@@ -34,6 +34,12 @@
     "test-activity-expected-days-and-related-users": {
       "mode": "standard"
     },
+    "test-resource-planning-owner-based": {
+      "mode": "standard"
+    },
+    "test-activity-total-actual-days": {
+      "mode": "standard"
+    },
     "test-activity-filters": {
       "mode": "isolated"
     },

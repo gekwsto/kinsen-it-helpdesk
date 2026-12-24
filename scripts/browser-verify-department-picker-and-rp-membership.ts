@@ -112,7 +112,7 @@ async function main() {
     ids.projects.push(pr.id);
     const d = (s: string) => new Date(`${s}T00:00:00.000Z`);
     // Dated far outside the default visible window — participation must not depend on it.
-    const act = await fixtureCreateActivity(prisma, { data: { title: `${T} Ops Activity`, projectId: pr.id, departmentId: deptR.id, status: ActivityStatus.IN_PROGRESS, startDate: d("2020-03-02"), dueDate: d("2020-03-06"), expectedStartDate: d("2020-03-02"), expectedFinishDate: d("2020-03-06"), assignedUsers: { connect: [{ id: memberWorker.id }, { id: outsider.id }, { id: viewer.id }] } } }, { workspaces: [deptR.id] });
+    const act = await fixtureCreateActivity(prisma, { data: { title: `${T} Ops Activity`, projectId: pr.id, departmentId: deptR.id, status: ActivityStatus.IN_PROGRESS, startDate: d("2020-03-02"), dueDate: d("2020-03-06"), expectedStartDate: d("2020-03-02"), expectedFinishDate: d("2020-03-06"), ownerId: memberWorker.id, assignedUsers: { connect: [{ id: memberWorker.id }, { id: outsider.id }, { id: viewer.id }] } } }, { workspaces: [deptR.id] });
     ids.activities.push(act.id);
 
     const page2 = await (await browser.newContext({ viewport: { width: 1440, height: 1000 } })).newPage();
@@ -125,10 +125,10 @@ async function main() {
     };
     const name = (u: { name: string | null }) => u.name!;
     let rows = await rowNames();
-    check("Member assigned to an Activity is visible — even though the Activity is outside the visible range", rows.includes(name(memberWorker)), JSON.stringify(rows));
+    check("Member OWNING an Activity is visible — even though the Activity is outside the visible range", rows.includes(name(memberWorker)), JSON.stringify(rows));
     check("Member without Activities is hidden by default", !rows.includes(name(memberIdle)));
-    check("Non-member assignee is hidden", !rows.includes(name(outsider)));
-    check("Administrator assigned to the Activity but not a member is hidden (no bypass)", !rows.includes(name(viewer)));
+    check("Non-member Related User is hidden", !rows.includes(name(outsider)));
+    check("Administrator who is a Related User of the Activity but not a member is hidden (no bypass)", !rows.includes(name(viewer)));
     check("Member who only owns the Project (no Activity) is hidden", !rows.includes(name(projectOwner)));
     check("Default rows are exactly the qualifying member", JSON.stringify(rows) === JSON.stringify([name(memberWorker)]), JSON.stringify(rows));
     rows = await rowNames("&timeline=expected");
@@ -150,8 +150,8 @@ async function main() {
     const withRows = await emptyState(deptR.id);
     check("Empty state absent when the board has rows", !withRows.visible && withRows.rows > 0);
     const emptyDefault = await emptyState(deptR.id, "&status=COMPLETED"); // no COMPLETED Activities in deptR
-    check("Default mode, no participants: \"No activity participants found\" + \"No active department members have activities matching the current filters.\"",
-      emptyDefault.visible && emptyDefault.rows === 0 && emptyDefault.text === "No activity participants found No active department members have activities matching the current filters.", emptyDefault.text);
+    check("Default mode, no Owners: \"No Activity Owners found\" + Owner-based supporting text",
+      emptyDefault.visible && emptyDefault.rows === 0 && emptyDefault.text === "No Activity Owners found No active department members own Activities matching the current filters. Activities without an Owner appear under Unscheduled.", emptyDefault.text);
     const emptyEligible = await emptyState(deptEmpty.id, "&eligible=1");
     check("Show eligible users mode, no eligible members: \"No eligible users found\" + \"No eligible department members match the current filters.\"",
       emptyEligible.visible && emptyEligible.rows === 0 && emptyEligible.text === "No eligible users found No eligible department members match the current filters.", emptyEligible.text);

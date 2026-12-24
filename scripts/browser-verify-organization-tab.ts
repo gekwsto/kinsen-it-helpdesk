@@ -23,13 +23,14 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-organization-tab.ts
  */
+import { browserTestEmail, browserTestPassword } from "./browser-test-credentials";
 import { browserScreenshotDir } from "./browser-artifacts";
 import { chromium, type Page, type ConsoleMessage } from "playwright";
 import { mkdirSync } from "node:fs";
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:3000";
-const ADMIN_EMAIL = process.env.VERIFY_EMAIL || "admin@kinsen.gr";
-const ADMIN_PASSWORD = process.env.VERIFY_PASSWORD || "Kinsen123!";
+const ADMIN_EMAIL = browserTestEmail();
+const ADMIN_PASSWORD = browserTestPassword();
 const SCREENSHOT_DIR = browserScreenshotDir("organization-tab");
 
 let passed = 0;

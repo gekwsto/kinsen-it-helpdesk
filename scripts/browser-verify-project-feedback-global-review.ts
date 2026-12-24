@@ -12,6 +12,7 @@
  *
  * Usage: BASE_URL=http://localhost:3001 npx tsx scripts/browser-verify-project-feedback-global-review.ts
  */
+import { browserTestEmail } from "./browser-test-credentials";
 import { fixtureCreateProject, attachOwnDepartmentWorkspaces } from "./workspace-test-fixture";
 import { chromium, type Browser, type Page } from "playwright";
 import { prisma } from "@/lib/prisma";
@@ -51,7 +52,7 @@ async function main() {
     const deptA = await createDepartment({ name: `${TAG} Dept A`, slug: `bv-fbreview-a-${RUN_ID}` });
     const deptB = await createDepartment({ name: `${TAG} Dept B`, slug: `bv-fbreview-b-${RUN_ID}` });
     ids.depts.push(deptA.id, deptB.id);
-    const admin = await prisma.user.findUniqueOrThrow({ where: { email: "admin@kinsen.gr" }, select: { id: true } });
+    const admin = await prisma.user.findUniqueOrThrow({ where: { email: browserTestEmail() }, select: { id: true } });
     const perm = await prisma.permission.findUniqueOrThrow({ where: { key: "projectFeedback.view" } });
     const role = await prisma.customRole.create({ data: { key: `BV_FBREVIEW_${RUN_ID}`, name: `BV FbReview ${RUN_ID}`, isBuiltIn: false, scope: "GLOBAL", isActive: true } });
     ids.roles.push(role.id);

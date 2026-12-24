@@ -14,6 +14,7 @@
  * Usage: BASE_URL=http://localhost:3001 node --env-file=.env --import tsx scripts/browser-verify-merge-and-department-selector.ts
  * Screenshots: $SCREENSHOT_DIR (default: reports/browser/screenshots/merge-and-department-selector/ — scripts/browser-artifacts.ts).
  */
+import { browserTestEmail, browserTestPassword } from "./browser-test-credentials";
 import { browserScreenshotDir } from "./browser-artifacts";
 import { chromium, type Browser, type Page, type ConsoleMessage } from "playwright";
 import bcrypt from "bcryptjs";
@@ -213,8 +214,8 @@ async function main() {
       const ap = await adminCtx.newPage();
       capture(ap, errors);
       await ap.goto(`${BASE_URL}/login`);
-      await ap.fill("#credentials-email", process.env.VERIFY_EMAIL || "admin@kinsen.gr");
-      await ap.fill("#credentials-password", process.env.VERIFY_PASSWORD || "Kinsen123!");
+      await ap.fill("#credentials-email", browserTestEmail());
+      await ap.fill("#credentials-password", browserTestPassword());
       await Promise.all([ap.waitForURL((u) => !u.pathname.includes("/login"), { timeout: 120000 }), ap.click('button:has-text("Sign in as Admin")')]);
       await adminCtx.addCookies([{ name: "active_department_id", value: "ALL", url: BASE_URL }]);
       await ap.goto(`${BASE_URL}/tickets?search=${encodeURIComponent(T)}`);

@@ -301,8 +301,15 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
           setSelectedAudienceBusinessUnitIds(new Set((p.audienceBusinessUnits ?? []).map((b: { id: string }) => b.id)));
 
           setProjectRequestId(p.projectRequestId ?? null);
-          setSelectedOwnerIds(new Set((p.owners ?? []).map((o: { id: string }) => o.id)));
-          setLoadedOwners((p.owners ?? []).map((o: AssignableUser) => ({ id: o.id, name: o.name, email: o.email })));
+          // Legacy manual Projects (created before the Owner set existed) may
+          // have only the primary ownerId and an empty `owners` relation: that
+          // primary Owner is the Project's Owner, so preselect it. Saving then
+          // persists it through the normal ownerIds PATCH. A non-empty
+          // `owners` set, and every Request-origin Project, is used as-is.
+          const initialOwners: AssignableUser[] =
+            (p.owners ?? []).length > 0 || p.projectRequestId || !p.owner ? (p.owners ?? []) : [p.owner];
+          setSelectedOwnerIds(new Set(initialOwners.map((o: { id: string }) => o.id)));
+          setLoadedOwners(initialOwners.map((o: AssignableUser) => ({ id: o.id, name: o.name, email: o.email })));
           if (p.projectRequestId) {
             setExpectedDaysManual(p.expectedTotalInitialDaysOverridden ? String(p.expectedTotalInitialDays ?? "") : null);
             setExpectedStartDate(p.expectedStartDate ? p.expectedStartDate.split("T")[0] : "");

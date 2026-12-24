@@ -291,7 +291,7 @@ async function main() {
     as(admin, Role.ADMIN);
     const rpData = await getResourcePlanningData({ userId: admin.id, role: Role.ADMIN }, { departmentId: deptA.id, rangeStart: D("2027-01-01"), rangeEnd: D("2027-02-28") });
     const retainedRow = !rpData.denied ? rpData.resources.find((x) => x.id === assigneeA.id) : undefined;
-    check("RP (A, the implementation board): the assignee keeps a row with the Activities and stays a valid target (still eligible in A)", !!retainedRow && retainedRow.assignableFor.length > 0 && !rpData.denied && rpData.events.some((e) => e.id === act3.id && e.assignedUserIds.includes(assigneeA.id)), JSON.stringify(retainedRow));
+    check("RP (A, the implementation board): the Owner keeps a row with its Activity and stays a valid target (still eligible in A)", !!retainedRow && retainedRow.assignableFor.length > 0 && !rpData.denied && rpData.events.some((e) => e.id === act3.id && e.ownerId === assigneeA.id), JSON.stringify(retainedRow));
     // Compared with `outsider` (same built-in USER role, no memberships, no
     // relationship to this Project): retention must add nothing. (The
     // built-in global USER role itself grants activity.view org-wide — a

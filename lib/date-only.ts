@@ -147,7 +147,13 @@ export function isSameDateOnly(a: Date | null | undefined, b: Date | null | unde
 }
 
 /**
- * Activity.actualDays — working days from the start reference (Expected
+ * LEGACY (completion-based) Activity.actualDays rule — no longer used by the
+ * application. Since migration 20261227090000 Total Actual Days follows the
+ * date-based automatic/manual contract (Start/Due Date, see
+ * resolveActivityActualDays in lib/project-duration.ts). Kept only as
+ * evidence for the working-days v2 backfill planner, which never writes it.
+ *
+ * Original description: working days from the start reference (Expected
  * Start, else Actual Start) to the real COMPLETED transition's own
  * completedAt (its UTC calendar date), both days included; 0 when it was
  * completed BEFORE the start reference.
@@ -159,9 +165,6 @@ export function isSameDateOnly(a: Date | null | undefined, b: Date | null | unde
  * negative duration (which would multiply through taskSubTypeCost into a
  * negative cost), so this is a floor, never a reinterpretation.
  *
- * THE single authoritative place Activity.actualDays is ever computed —
- * both POST /api/activities (create-as-COMPLETED) and PATCH
- * /api/activities/[id] (the real completion-transition boundary) call this.
  */
 export function actualDaysFromCompletion(startReference: Date, completedAt: Date, calendar: WorkingCalendar): number {
   return workingDaysBetween(startReference, completedAt, calendar) ?? 0;

@@ -10,6 +10,7 @@
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-ticket-kanban.ts
  * Requires a reachable DATABASE_URL and a running dev server.
  */
+import { browserTestEmail, browserTestPassword } from "./browser-test-credentials";
 import { chromium, type Page } from "playwright";
 import { prisma } from "@/lib/prisma";
 import { AuthProvider, Role, RoleScope, DepartmentRole } from "@prisma/client";
@@ -85,7 +86,7 @@ async function main() {
   const changerRole = await prisma.customRole.create({ data: { key: `KANBAN_CHANGER_${RUN_ID}`, name: `Kanban Changer ${RUN_ID}`, isBuiltIn: false, scope: RoleScope.DEPARTMENT, isActive: true } });
   await prisma.rolePermission.create({ data: { roleKey: changerRole.key, permissionId: permission.id } });
 
-  const admin = await prisma.user.findUniqueOrThrow({ where: { email: "admin@kinsen.gr" } });
+  const admin = await prisma.user.findUniqueOrThrow({ where: { email: browserTestEmail() } });
   const noPermUser = await prisma.user.create({
     data: { email: `kanban-noperm-${RUN_ID}@kinsen.gr`, name: "Kanban NoPerm", authProvider: AuthProvider.CREDENTIALS, isActive: true, role: Role.USER, passwordHash: await bcrypt.hash(PASSWORD, 10) },
   });
@@ -116,7 +117,7 @@ async function main() {
   try {
     const context = await browser.newContext();
     const page = await context.newPage();
-    await loginAs(page, "admin@kinsen.gr", process.env.ADMIN_PASSWORD || "Kinsen123!");
+    await loginAs(page, browserTestEmail(), browserTestPassword());
     await setActiveWorkspace(page, dept.id);
 
     // 1. Toggle to Board, URL carries ?view=board, preserved across reload.

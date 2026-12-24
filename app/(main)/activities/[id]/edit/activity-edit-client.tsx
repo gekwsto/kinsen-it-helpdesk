@@ -100,6 +100,7 @@ interface ActivityDetailResponse {
   expectedDaysOverridden?: boolean;
   /** Server-derived on the COMPLETED transition, never editable. */
   actualDays?: number | null;
+  actualDaysOverridden?: boolean;
   ownerId?: string | null;
   owner?: { id: string; name: string | null; email: string; isActive?: boolean } | null;
   /** The NEW, universally-required Task Type classification (see TaskType in prisma/schema.prisma). */
@@ -114,6 +115,8 @@ interface ActivityDetailResponse {
   actualCost?: string | number | null;
   /** Server-derived — the Activity or its Project is terminal: taskSubTypeCost is historical and never refreshed from the master cost by a save. */
   costSnapshotFrozen?: boolean;
+  /** UI hint: may change cost drivers (Total Actual Days) — activity.edit in an implementing Department. PATCH re-checks. */
+  viewerCanEditCostDrivers?: boolean;
 }
 
 interface Props {
@@ -228,8 +231,21 @@ export function ActivityEditClient({ id, belongsToDepartments = [] }: Props) {
   const [expectedDaysOverridden, setExpectedDaysOverridden] = useState(false);
   const [expectedDaysManualText, setExpectedDaysManualText] = useState<string | null>(null);
   const [loadedExpectedDates, setLoadedExpectedDates] = useState<{ start: string; finish: string }>({ start: "", finish: "" });
-  // Server-derived, read-only display values — never sent back on PATCH.
+  // Total Actual Days — every Activity and every status, the same
+  // automatic/manual contract as Expected Days on the Activity's own
+  // Start/Due dates. Sent (as actualDaysOverride) only when the mode or the
+  // manual value actually changed; an automatic value follows Start/Due
+  // changes server-side.
   const [actualDays, setActualDays] = useState<number | null>(null);
+  const [actualDaysOverridden, setActualDaysOverridden] = useState(false);
+  const [actualDaysManualText, setActualDaysManualText] = useState<string | null>(null);
+  const [loadedActualDates, setLoadedActualDates] = useState<{ start: string; due: string }>({ start: "", due: "" });
+  // Explicit "Calculate from Start/Due Date" for an automatic Activity with
+  // no stored value (e.g. a historical Completed Activity the migration left
+  // empty on purpose) — sent as a reset (actualDaysOverride: null).
+  const [canEditActualDays, setCanEditActualDays] = useState(true);
+  const [actualDaysCalculate, setActualDaysCalculate] = useState(false);
+  // Server-derived, read-only display values — never sent back on PATCH.
   const [estimatedCost, setEstimatedCost] = useState<number | null>(null);
   const [actualCost, setActualCost] = useState<number | null>(null);
 
@@ -288,6 +304,10 @@ export function ActivityEditClient({ id, belongsToDepartments = [] }: Props) {
           setExpectedDaysManualText(activity.expectedDaysOverridden ? (typeof activity.expectedDays === "number" ? String(activity.expectedDays) : "") : null);
           setLoadedExpectedDates({ start: activity.expectedStartDate ? activity.expectedStartDate.substring(0, 10) : "", finish: activity.expectedFinishDate ? activity.expectedFinishDate.substring(0, 10) : "" });
           setActualDays(typeof activity.actualDays === "number" ? activity.actualDays : null);
+          setActualDaysOverridden(!!activity.actualDaysOverridden);
+          setActualDaysManualText(activity.actualDaysOverridden ? (typeof activity.actualDays === "number" ? String(activity.actualDays) : "") : null);
+          setCanEditActualDays(activity.viewerCanEditCostDrivers !== false);
+          setLoadedActualDates({ start: activity.startDate ? activity.startDate.substring(0, 10) : "", due: activity.dueDate ? activity.dueDate.substring(0, 10) : "" });
           setEstimatedCost(activity.estimatedCost !== null && activity.estimatedCost !== undefined ? Number(activity.estimatedCost) : null);
           setActualCost(activity.actualCost !== null && activity.actualCost !== undefined ? Number(activity.actualCost) : null);
           fetch("/api/task-types")
@@ -527,6 +547,25 @@ export function ActivityEditClient({ id, belongsToDepartments = [] }: Props) {
         : expectedDaysOverridden
         ? { expectedDaysOverride: null }
         : {};
+    const actualDaysParsed = parseDurationOverride(actualDaysManualText);
+    if (actualDaysManualText !== null && (!actualDaysManualText.trim() || !actualDaysParsed.ok)) {
+      toast.error("Total Actual Days must be a whole, non-negative number of days.");
+      return;
+    }
+    if (!isMilestone && startDate && dueDate && new Date(startDate) > new Date(dueDate)) {
+      toast.error("Start date cannot be after due date.");
+      return;
+    }
+    // Same rule as Expected Days: manual value set/changed -> send it;
+    // manual -> automatic -> send null (reset); otherwise omit.
+    const actualDaysOverridePayload =
+      actualDaysManualText !== null
+        ? !actualDaysOverridden || (actualDaysParsed.ok && actualDaysParsed.value !== actualDays)
+          ? { actualDaysOverride: actualDaysParsed.ok ? actualDaysParsed.value : null }
+          : {}
+        : actualDaysOverridden || actualDaysCalculate
+        ? { actualDaysOverride: null }
+        : {};
     if (taskSubTypeNeedsManualCost) {
       const parsed = Number(manualEstimatedCost);
       if (!manualEstimatedCost.trim() || !Number.isFinite(parsed) || parsed < 0) {
@@ -570,6 +609,8 @@ export function ActivityEditClient({ id, belongsToDepartments = [] }: Props) {
           expectedFinishDate: expectedFinishDate || null,
           // Expected Days — every Activity (see expectedDaysOverridePayload).
           ...expectedDaysOverridePayload,
+          // Total Actual Days — every Activity (see actualDaysOverridePayload).
+          ...actualDaysOverridePayload,
           subDepartmentId: subDepartmentId || null,
           // Task Type (NEW) — required on this route's own schema whenever
           // the key is present at all, so only ever sent when there's a
@@ -917,24 +958,6 @@ export function ActivityEditClient({ id, belongsToDepartments = [] }: Props) {
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-2">
-                    <Label htmlFor="actual-days">Actual Days</Label>
-                    <Input
-                      id="actual-days"
-                      type="text"
-                      inputMode="none"
-                      readOnly
-                      aria-readonly="true"
-                      tabIndex={-1}
-                      value={actualDays !== null ? `${actualDays} day${actualDays === 1 ? "" : "s"}` : ""}
-                      placeholder="Not set until completion"
-                      className="cursor-default bg-muted/40"
-                    />
-                    <p className="text-xs text-muted-foreground">Working days (Mon–Fri, start and completion days included, holidays excluded), set automatically when this Activity is completed — not directly editable.</p>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div className="space-y-2">
                     <Label htmlFor="estimated-cost">Estimated Cost</Label>
                     <Input
                       id="estimated-cost"
@@ -1147,6 +1170,42 @@ export function ActivityEditClient({ id, belongsToDepartments = [] }: Props) {
                     <p className="text-xs text-amber-700 dark:text-amber-400">
                       This is after the Project&apos;s own end date.
                     </p>
+                  )}
+                </div>
+                {/* Total Actual Days — same shared duration field as
+                    Expected Days. In automatic mode it shows the stored
+                    value until Start/Due changes, then the new working-day
+                    calculation (the server recalculates only on a date
+                    change). Any status — reopening never clears it. */}
+                <div className="sm:col-span-2">
+                  <ProjectDurationField
+                    id="actual-days"
+                    label="Total Actual Days"
+                    calculatedValue={
+                      startDate === loadedActualDates.start && dueDate === loadedActualDates.due && !actualDaysOverridden && !actualDaysCalculate
+                        ? actualDays
+                        : workingCalendar && calculateWorkingDays(startDate || null, dueDate || null, workingCalendar)
+                    }
+                    manualText={actualDaysManualText}
+                    onManualTextChange={setActualDaysManualText}
+                    sourceLabel="Start/Due Date"
+                    disabled={saving || !canEditActualDays}
+                  />
+                  {!canEditActualDays && (
+                    <p className="mt-1 text-xs text-muted-foreground" data-testid="actual-days-readonly">
+                      Read-only — changing Total Actual Days requires activity edit rights in an implementing Department. Date changes still recalculate it automatically.
+                    </p>
+                  )}
+                  {canEditActualDays && !actualDaysOverridden && !actualDaysCalculate && actualDaysManualText === null && actualDays === null && startDate && dueDate && startDate === loadedActualDates.start && dueDate === loadedActualDates.due && (
+                    <button
+                      type="button"
+                      data-testid="actual-days-calculate"
+                      onClick={() => setActualDaysCalculate(true)}
+                      disabled={saving}
+                      className="mt-1 text-xs text-primary hover:underline disabled:opacity-50"
+                    >
+                      No value stored yet — calculate from Start/Due Date
+                    </button>
                   )}
                 </div>
               </div>

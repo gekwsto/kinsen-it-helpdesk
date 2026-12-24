@@ -29,6 +29,7 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-date-input-compat.ts
  */
+import { browserTestEmail, browserTestPassword } from "./browser-test-credentials";
 import { chromium, webkit, devices, type Browser, type BrowserContextOptions, type Page } from "playwright";
 import { prisma } from "@/lib/prisma";
 import { Role, AuthProvider, DepartmentRole, MembershipSource } from "@prisma/client";
@@ -60,8 +61,8 @@ async function login(browser: Browser, opts: BrowserContextOptions): Promise<Pag
   const page = await (await browser.newContext(opts)).newPage();
   await page.goto(`${BASE_URL}/login`);
   await page.locator('form[data-hydrated="true"]').waitFor({ timeout: 120000 });
-  await page.fill("#credentials-email", "admin@kinsen.gr");
-  await page.fill("#credentials-password", "Kinsen123!");
+  await page.fill("#credentials-email", browserTestEmail());
+  await page.fill("#credentials-password", browserTestPassword());
   await Promise.all([page.waitForURL((u) => !u.pathname.includes("/login"), { timeout: 120000 }), page.click('button:has-text("Sign in as Admin")')]);
   return page;
 }
@@ -84,7 +85,7 @@ async function setText(page: Page, selector: string, text: string) {
 
 async function main() {
   const RUN = Date.now();
-  const admin = await prisma.user.findUniqueOrThrow({ where: { email: "admin@kinsen.gr" }, select: { id: true } });
+  const admin = await prisma.user.findUniqueOrThrow({ where: { email: browserTestEmail() }, select: { id: true } });
   const ids = { users: [] as string[], depts: [] as string[], requests: [] as string[], projects: [] as string[] };
   const dept = await createDepartment({ name: `BVDIC Dept ${RUN}`, slug: `bvdic-dept-${RUN}` });
   ids.depts.push(dept.id);
@@ -182,7 +183,7 @@ async function main() {
         await page.getByTestId("workspace-option").filter({ hasText: dept.name }).first().click();
         await page.keyboard.press("Escape");
         const owners = page.getByTestId("project-owners");
-        await owners.getByRole("textbox").fill("admin@kinsen.gr");
+        await owners.getByRole("textbox").fill(browserTestEmail());
         await owners.getByTestId("project-owners-option").first().locator("input[type=checkbox]").check();
         const setupUrl = `/api/project-requests/${request.id}/project`;
         const emptySubmit = await requestsDuring(page, setupUrl, "POST", async () => {

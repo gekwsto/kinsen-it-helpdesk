@@ -7,6 +7,7 @@
  *
  * Usage: BASE_URL=http://localhost:3000 node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/browser-verify-notification-clear-ui.ts
  */
+import { browserTestEmail, browserTestPassword } from "./browser-test-credentials";
 import { withImplementedBy } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
@@ -21,8 +22,8 @@ mock.module("@/lib/auth", { namedExports: { auth: async () => fixtureSession, ha
 const BASE_URL = process.env.BASE_URL || "http://localhost:3000";
 const REQUESTER_EMAIL = "user@kinsen.gr";
 const REQUESTER_PASSWORD = process.env.DEMO_USER_PASSWORD || "User@123456";
-const ADMIN_EMAIL = "admin@kinsen.gr";
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "Kinsen123!";
+const ADMIN_EMAIL = browserTestEmail();
+const ADMIN_PASSWORD = browserTestPassword();
 const RUN_ID = Date.now();
 const TAG = `bvncl-${RUN_ID}`;
 

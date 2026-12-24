@@ -227,6 +227,12 @@ export async function rollback(prisma: PrismaClient, runId: string, opts: { skip
       let restored = 0;
       for (const ch of run.changes) {
         if (ch.restoredAt) continue;
+        // Activity Total Actual Days is owned by the date-based contract since
+        // migration 20261227090000 — never restored by the completion-era tool.
+        if (ch.entity === "ProjectActivity" && ch.field === "actualDays") {
+          conflicts.push(`${ch.entity} ${ch.recordId}.${ch.field} (managed by the date-based Total Actual Days contract — not restorable by this tool)`);
+          continue;
+        }
         const n = await guardedWrite(
           tx,
           { field: ch.field as PlannedField["field"], recordId: ch.recordId },

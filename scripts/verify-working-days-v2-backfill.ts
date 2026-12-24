@@ -142,12 +142,15 @@ async function main() {
       ["P_ok", PE, "ELIGIBLE"], ["P_ok", PA, "ELIGIBLE"], ["P_pre", PE, "UNCERTAIN_PRE_INDICATOR"], ["P_pre", PA, "ELIGIBLE"],
       ["P_manual", PE, "PROTECTED_MANUAL"], ["P_manual", PA, "PROTECTED_MANUAL"], ["P_hist", PE, "PROTECTED_HISTORICAL_IMPORT"], ["P_hist", PA, "PROTECTED_HISTORICAL_IMPORT"],
       ["P_incons", PE, "UNCERTAIN_INCONSISTENT"], ["P_holiday", PE, "ELIGIBLE"], ["P_current", PE, "ALREADY_CURRENT"], ["P_null", PE, "NO_VALUE"],
-      ["A_ok", AE, "ELIGIBLE"], ["A_pre", AE, "UNCERTAIN_PRE_INDICATOR"], ["A_manual", AE, "PROTECTED_MANUAL"], ["A_done", AA, "ELIGIBLE"],
-      ["A_edited", AA, "UNCERTAIN_CHANGED_AFTER_COMPLETION"], ["A_ref", AA, "UNCERTAIN_REFERENCE_RULE"], ["A_req", AA, "ELIGIBLE"], ["A_req", AE, "PROTECTED_MANUAL"], ["A_noref", AA, "UNCERTAIN_MISSING_INPUTS"],
+      ["A_ok", AE, "ELIGIBLE"], ["A_pre", AE, "UNCERTAIN_PRE_INDICATOR"], ["A_manual", AE, "PROTECTED_MANUAL"], ["A_done", AA, "MANAGED_BY_DATE_CONTRACT"],
+      ["A_edited", AA, "UNCERTAIN_CHANGED_AFTER_COMPLETION"], ["A_ref", AA, "UNCERTAIN_REFERENCE_RULE"], ["A_req", AA, "MANAGED_BY_DATE_CONTRACT"], ["A_req", AE, "PROTECTED_MANUAL"], ["A_noref", AA, "UNCERTAIN_MISSING_INPUTS"],
     ];
+    // Activity Total Actual Days has been owned by the date-based contract since
+    // migration 20261227090000: what v2 would once have converted (A_done,
+    // A_req) is reported MANAGED_BY_DATE_CONTRACT and never written.
     for (const [id, field, c] of expect) check(`${id} ${field.split(".")[1]} → ${c}`, cat(id, field) === c, String(cat(id, field)));
-    check("Eligible = exactly the 7 fields with positive automatic evidence", plan.writes.length === 7 && dry.fieldsToWrite === 7, String(plan.writes.length));
-    check("Dry-run financials: Activity estimated 1680 -> 1780 (only A_ok 400 -> 500); actual 1190 -> 1310 (A_done 250 -> 300, A_req 350 -> 420)", dry.financial.estimatedCostBeforeEUR === "1680.00" && dry.financial.estimatedCostAfterEUR === "1780.00" && dry.financial.actualCostBeforeEUR === "1190.00" && dry.financial.actualCostAfterEUR === "1310.00", JSON.stringify(dry.financial));
+    check("Eligible = exactly the 5 fields with positive automatic evidence (no Activity Actual Days)", plan.writes.length === 5 && dry.fieldsToWrite === 5 && plan.writes.every((w) => w.field !== AA), String(plan.writes.length));
+    check("Dry-run financials: Activity estimated 1680 -> 1780 (only A_ok 400 -> 500); actual unchanged 1190 -> 1190", dry.financial.estimatedCostBeforeEUR === "1680.00" && dry.financial.estimatedCostAfterEUR === "1780.00" && dry.financial.actualCostBeforeEUR === "1190.00" && dry.financial.actualCostAfterEUR === "1190.00", JSON.stringify(dry.financial));
 
     console.log("\n=== G. Apply gates ===\n");
     check("apply without confirmation refused", /requires --confirm/.test(cliFail("apply", "--approved-plan-fingerprint", dry.planFingerprint)));
@@ -173,13 +176,13 @@ async function main() {
     console.log("\n=== A. Apply ===\n");
     const dry4 = cli();
     const out = cli(...APPLY(dry4.planFingerprint), "--out", OUT_DIR);
-    check("apply with the approved current fingerprint → run recorded, 7 written", typeof out.runId === "string" && out.written === 7, JSON.stringify(out));
+    check("apply with the approved current fingerprint → run recorded, 5 written", typeof out.runId === "string" && out.written === 5, JSON.stringify(out));
     const after = await snapshot(db);
     const pr = (id: string) => after.projects.find((r) => r.id === id);
     const ac = (id: string) => after.activities.find((r) => r.id === id);
     check("P_ok Estimated 4 → 5, Actual 5 → 6, both stay automatic", pr("P_ok").expectedTotalInitialDays === 5 && pr("P_ok").actualTotalDays === 6 && !pr("P_ok").expectedTotalInitialDaysOverridden && !pr("P_ok").actualTotalDaysOverridden);
     check("P_holiday 5 → 4 (Ohi Day excluded); P_pre Actual 5 → 6, Estimated untouched (4)", pr("P_holiday").expectedTotalInitialDays === 4 && pr("P_pre").actualTotalDays === 6 && pr("P_pre").expectedTotalInitialDays === 4);
-    check("A_ok Expected 4 → 5; A_done Actual 5 → 6; A_req Actual 5 → 6", ac("A_ok").expectedDays === 5 && ac("A_done").actualDays === 6 && ac("A_req").actualDays === 6);
+    check("A_ok Expected 4 → 5; A_done and A_req Actual Days untouched (5, Total Actual Days contract)", ac("A_ok").expectedDays === 5 && ac("A_done").actualDays === 5 && ac("A_req").actualDays === 5);
     const untouched = (rowsA: any[], rowsB: any[], ids: string[]) => ids.every((id) => JSON.stringify(rowsA.find((r) => r.id === id)) === JSON.stringify(rowsB.find((r) => r.id === id)));
     check("Manual, historical, uncertain, already-current and empty records completely untouched", untouched(beforeApply.projects, after.projects, ["P_manual", "P_hist", "P_incons", "P_current", "P_null", "P_ro"]) && untouched(beforeApply.activities, after.activities, ["A_pre", "A_manual", "A_edited", "A_ref", "A_noref"]));
     const protectedCols = (s: Awaited<ReturnType<typeof snapshot>>) => JSON.stringify([s.projects.map((r) => [r.id, r.expectedStartDate, r.expectedFinishDate, r.startDate, r.endDate, r.status, r.updatedAt]), s.activities.map((r) => [r.id, r.expectedStartDate, r.expectedFinishDate, r.startDate, r.completedAt, r.status, r.updatedAt, r.taskSubTypeCost, r.expectedDaysOverridden])]);
@@ -187,15 +190,15 @@ async function main() {
     const run = await db.durationBackfillRun.findUniqueOrThrow({ where: { id: out.runId }, include: { changes: true } });
     check("Run: kind working-days-v2, approved plan + calendar fingerprints recorded", run.kind === "working-days-v2" && run.planFingerprint === dry4.planFingerprint && run.calendarFingerprint === dry4.calendarFingerprint);
     const ch = (id: string, field: string) => run.changes.find((c) => c.recordId === id && c.field === field)!;
-    check("Ledger: one row per written field with original/recalculated days", run.changes.length === 7 && ch("P_ok", "expectedTotalInitialDays").oldValue === 4 && ch("P_ok", "expectedTotalInitialDays").newValue === 5);
-    check("Ledger: financial audit — A_ok snapshot 100.00, cost 400.00 → 500.00; A_done 50.00, 250.00 → 300.00", ch("A_ok", "expectedDays").unitCost?.toFixed(2) === "100.00" && ch("A_ok", "expectedDays").oldCost?.toFixed(2) === "400.00" && ch("A_ok", "expectedDays").newCost?.toFixed(2) === "500.00" && ch("A_done", "actualDays").oldCost?.toFixed(2) === "250.00" && ch("A_done", "actualDays").newCost?.toFixed(2) === "300.00");
+    check("Ledger: one row per written field with original/recalculated days", run.changes.length === 5 && !run.changes.some((c) => c.entity === "ProjectActivity" && c.field === "actualDays") && ch("P_ok", "expectedTotalInitialDays").oldValue === 4 && ch("P_ok", "expectedTotalInitialDays").newValue === 5);
+    check("Ledger: financial audit — A_ok snapshot 100.00, cost 400.00 → 500.00", ch("A_ok", "expectedDays").unitCost?.toFixed(2) === "100.00" && ch("A_ok", "expectedDays").oldCost?.toFixed(2) === "400.00" && ch("A_ok", "expectedDays").newCost?.toFixed(2) === "500.00");
     check("Ledger: evidence and the record's updatedAt captured", run.changes.every((c) => !!c.evidence && !!c.recordUpdatedAt));
-    const gA = ch("A_done", "actualDays").recordGuard as Record<string, string | null>, gP = ch("P_ok", "actualTotalDays").recordGuard as Record<string, string | null>;
-    check("Ledger: rollback guard recorded per change (A_done completedAt 2026-10-12 10:00:00, cost 50.00, flag false; P_ok dates + both flags)", gA?.completedAt === "2026-10-12 10:00:00" && gA?.taskSubTypeCost === "50.00" && gA?.expectedDaysOverridden === "false" && gA?.updatedAt === "2026-10-12 10:00:02" && gP?.endDate === "2026-10-12 00:00:00" && gP?.expectedTotalInitialDaysOverridden === "false" && gP?.actualTotalDaysOverridden === "false" && !("actualTotalDays" in gP), JSON.stringify([gA, gP]));
+    const gA = ch("A_ok", "expectedDays").recordGuard as Record<string, string | null>, gP = ch("P_ok", "actualTotalDays").recordGuard as Record<string, string | null>;
+    check("Ledger: rollback guard recorded per change (A_ok completedAt null, cost 100.00, flag false; P_ok dates + both flags)", "completedAt" in gA && gA?.completedAt === null && gA?.taskSubTypeCost === "100.00" && gA?.expectedDaysOverridden === "false" && !!gA?.updatedAt && gP?.endDate === "2026-10-12 00:00:00" && gP?.expectedTotalInitialDaysOverridden === "false" && gP?.actualTotalDaysOverridden === "false" && !("actualTotalDays" in gP), JSON.stringify([gA, gP]));
     const applyFiles = JSON.parse(await fs.readFile(path.join(OUT_DIR, `working-days-v2-run-${out.runId}.json`), "utf8"));
-    check("apply --out writes the run's audit files (JSON + CSV, 7 ledger rows with costs and guards)", out.outputs.length === 2 && applyFiles.command === "apply" && applyFiles.run.changes.length === 7 && applyFiles.run.changes.every((c: any) => c.recordGuard && c.evidence));
+    check("apply --out writes the run's audit files (JSON + CSV, 5 ledger rows with costs and guards)", out.outputs.length === 2 && applyFiles.command === "apply" && applyFiles.run.changes.length === 5 && applyFiles.run.changes.every((c: any) => c.recordGuard && c.evidence));
     const { computeProjectFinancials } = await import("@/lib/services/project-financials-service");
-    const acts = await db.projectActivity.findMany({ select: { taskSubTypeCost: true, expectedDays: true, actualDays: true } });
+    const acts = await db.projectActivity.findMany({ select: { taskSubTypeCost: true, expectedDays: true, actualDays: true, status: true } });
     const fin = computeProjectFinancials(acts);
     check("Derived costs now equal the run's predicted 'after' totals", fin.estimatedCost.toFixed(2) === dry4.financial.estimatedCostAfterEUR && fin.actualCost.toFixed(2) === dry4.financial.actualCostAfterEUR);
 
@@ -222,7 +225,7 @@ async function main() {
     await db.durationBackfillRun.delete({ where: { id: v1.id } });
     check("Rollback without confirmation refused", /requires --confirm/.test(cliFail("rollback", "--run", out.runId)));
     const rb = cli(...ROLLBACK(out.runId, "--out", OUT_DIR));
-    check("Rollback restores 7 fields", rb.restored === 7 && rb.conflicts.length === 0);
+    check("Rollback restores 5 fields", rb.restored === 5 && rb.conflicts.length === 0);
     check("...the data is EXACTLY the pre-apply state (values, flags, updatedAt)", JSON.stringify(await snapshot(db)) === JSON.stringify(beforeApply));
     check("Rollback again → no-op", cli(...ROLLBACK(out.runId)).alreadyRolledBack === true);
     const rbAudit = JSON.parse(await fs.readFile(path.join(OUT_DIR, `working-days-v2-run-${out.runId}.json`), "utf8"));
@@ -238,13 +241,13 @@ async function main() {
     };
     const preT = await snapshot(db);
     const runsT = await db.durationBackfillRun.count();
-    await fail("ProjectActivity", "A_req", async () => {
-      check("Apply failing part-way (on A_req) → error", /injected failure/.test(cliFail(...APPLY(dry5.planFingerprint))));
+    await fail("ProjectActivity", "A_ok", async () => {
+      check("Apply failing part-way (on A_ok) → error", /injected failure/.test(cliFail(...APPLY(dry5.planFingerprint))));
     });
     check("...whole apply rolled back: no value changed, no run or ledger row", JSON.stringify(await snapshot(db)) === JSON.stringify(preT) && (await db.durationBackfillRun.count()) === runsT && (await db.durationBackfillChange.count({ where: { run: { status: "APPLIED" } } })) === 0);
     const out2 = cli(...APPLY(dry5.planFingerprint));
     const postApply2 = await snapshot(db);
-    check("Apply after the failure succeeds with the same approved fingerprint (7 written)", out2.written === 7 && out2.runId !== out.runId);
+    check("Apply after the failure succeeds with the same approved fingerprint (5 written)", out2.written === 5 && out2.runId !== out.runId);
     await fail("Project", "P_holiday", async () => {
       check("Rollback failing part-way → error", /injected failure/.test(cliFail(...ROLLBACK(out2.runId))));
     });
@@ -275,29 +278,31 @@ async function main() {
     await scenario("Start date edited (P_holiday Expected Start)", "Project", "P_holiday", ["expectedStartDate"], () => q(`UPDATE "Project" SET "expectedStartDate" = '2026-10-19' WHERE id = 'P_holiday'`), /expectedStartDate/);
     await scenario("Finish date edited (P_pre Actual End)", "Project", "P_pre", ["endDate"], () => q(`UPDATE "Project" SET "endDate" = '2026-10-16' WHERE id = 'P_pre'`), /endDate/);
     await scenario("Activity finish date edited (A_ok Expected Finish)", "ProjectActivity", "A_ok", ["expectedFinishDate"], () => q(`UPDATE "ProjectActivity" SET "expectedFinishDate" = '2026-10-16' WHERE id = 'A_ok'`), /expectedFinishDate/);
-    await scenario("Completion date edited (A_done completedAt)", "ProjectActivity", "A_done", ["completedAt"], () => q(`UPDATE "ProjectActivity" SET "completedAt" = '2026-10-13 10:00:00' WHERE id = 'A_done'`), /completedAt/);
-    await scenario("Cost snapshot edited (A_req taskSubTypeCost 70.00 → 75.00)", "ProjectActivity", "A_req", ["taskSubTypeCost"], () => q(`UPDATE "ProjectActivity" SET "taskSubTypeCost" = 75.00 WHERE id = 'A_req'`), /taskSubTypeCost/);
-    await scenario("Normal application edit (A_done title via Prisma; updatedAt moves)", "ProjectActivity", "A_done", ["title", "updatedAt"], () => db.projectActivity.update({ where: { id: "A_done" }, data: { title: "edited by a user" } }), /updatedAt/);
+    await scenario("Completion date set (A_ok completedAt)", "ProjectActivity", "A_ok", ["completedAt"], () => q(`UPDATE "ProjectActivity" SET "completedAt" = '2026-10-13 10:00:00' WHERE id = 'A_ok'`), /completedAt/);
+    await scenario("Cost snapshot edited (A_ok taskSubTypeCost 100.00 → 105.00)", "ProjectActivity", "A_ok", ["taskSubTypeCost"], () => q(`UPDATE "ProjectActivity" SET "taskSubTypeCost" = 105.00 WHERE id = 'A_ok'`), /taskSubTypeCost/);
+    await scenario("Normal application edit (A_ok title via Prisma; updatedAt moves)", "ProjectActivity", "A_ok", ["title", "updatedAt"], () => db.projectActivity.update({ where: { id: "A_ok" }, data: { title: "edited by a user" } }), /updatedAt/);
 
     // Two later user changes kept, everything else restored with --skip-conflicts.
     await q(`UPDATE "ProjectActivity" SET "expectedDays" = 9, "expectedDaysOverridden" = true, "updatedAt" = now() WHERE id = 'A_ok'`); // user override after the run
-    await q(`UPDATE "ProjectActivity" SET "taskSubTypeCost" = 75.00 WHERE id = 'A_req'`); // cost snapshot changed after the run
+    await q(`UPDATE "Project" SET "expectedStartDate" = '2026-10-19' WHERE id = 'P_holiday'`); // Project date changed after the run
     const conflict = cliFail(...ROLLBACK(out2.runId));
     check("Two later changes → rollback aborted (2 conflicts), nothing restored", /Rollback aborted — 2 conflict/.test(conflict) && (await db.project.findUniqueOrThrow({ where: { id: "P_ok" } })).expectedTotalInitialDays === 5 && (await runState(out2.runId)).restored === 0);
     const rb2 = cli(...ROLLBACK(out2.runId, "--skip-conflicts"));
     const s2 = await snapshot(db);
     const sa = (id: string) => s2.activities.find((r) => r.id === id);
     const ba = (id: string) => beforeApply.activities.find((r) => r.id === id);
-    check("--skip-conflicts restores the other 5 fields and reports the 2 conflicts", rb2.restored === 5 && rb2.conflicts.length === 2);
-    check("...the user's later changes are kept (A_ok 9 manual, A_req 6 days at 75.00)", sa("A_ok").expectedDays === 9 && sa("A_ok").expectedDaysOverridden === true && sa("A_req").actualDays === 6 && sa("A_req").taskSubTypeCost === "75.00");
-    check("...every other record is exactly its pre-apply state", JSON.stringify(s2.projects) === JSON.stringify(beforeApply.projects) && s2.activities.filter((r) => !["A_ok", "A_req"].includes(r.id)).every((r) => JSON.stringify(r) === JSON.stringify(ba(r.id))));
-    check("...run ROLLED_BACK; the 2 conflicting changes stay un-restored in the ledger", JSON.stringify(await runState(out2.runId)) === JSON.stringify({ status: "ROLLED_BACK", restored: 5 }));
+    const sp = (id: string) => s2.projects.find((r) => r.id === id);
+    const bp = (id: string) => beforeApply.projects.find((r) => r.id === id);
+    check("--skip-conflicts restores the other 3 fields and reports the 2 conflicts", rb2.restored === 3 && rb2.conflicts.length === 2);
+    check("...the user's later changes are kept (A_ok 9 manual, P_holiday Expected Start 2026-10-19 with its converted 4)", sa("A_ok").expectedDays === 9 && sa("A_ok").expectedDaysOverridden === true && sp("P_holiday").expectedStartDate?.startsWith("2026-10-19") && sp("P_holiday").expectedTotalInitialDays === 4);
+    check("...every other record is exactly its pre-apply state", s2.projects.filter((r) => r.id !== "P_holiday").every((r) => JSON.stringify(r) === JSON.stringify(bp(r.id))) && s2.activities.filter((r) => r.id !== "A_ok").every((r) => JSON.stringify(r) === JSON.stringify(ba(r.id))));
+    check("...run ROLLED_BACK; the 2 conflicting changes stay un-restored in the ledger", JSON.stringify(await runState(out2.runId)) === JSON.stringify({ status: "ROLLED_BACK", restored: 3 }));
     check("Rollback again → no-op (the kept changes are never revisited)", cli(...ROLLBACK(out2.runId)).alreadyRolledBack === true && JSON.stringify(await snapshot(db)) === JSON.stringify(s2));
 
     console.log("\n=== O. Report files retained outside the container ===\n");
     const audit = cli("audit", "--run", out2.runId, "--out", path.join(OUT_DIR, "audit"));
     const csvRows = (await fs.readFile(path.join(OUT_DIR, "audit", `working-days-v2-run-${out2.runId}.csv`), "utf8")).trim().split("\n");
-    check("audit (read-only) exports the run's ledger: JSON + CSV, header + 7 rows", audit.mode === "audit (read-only)" && audit.outputs.length === 2 && csvRows.length === 8 && /record_guard/.test(csvRows[0]));
+    check("audit (read-only) exports the run's ledger: JSON + CSV, header + 5 rows", audit.mode === "audit (read-only)" && audit.outputs.length === 2 && csvRows.length === 6 && /record_guard/.test(csvRows[0]));
     const v1Audit = await db.durationBackfillRun.create({ data: { kind: "working-days-v1", summary: {} } });
     check("audit of a non-v2 run refused", /only audits working-days-v2/.test(cliFail("audit", "--run", v1Audit.id, "--out", OUT_DIR)));
     await db.durationBackfillRun.delete({ where: { id: v1Audit.id } });
@@ -309,6 +314,16 @@ async function main() {
     check("...a path under /out is accepted", (await resolveOut(path.join(fakeOut, "wd-v2"), fakeOut)) === path.join(fakeOut, "wd-v2"));
     check("Outside the container (no /out) any path is accepted", (await resolveOut("x/y", path.join(fakeOut, "missing"))) === path.resolve("x/y"));
     await fs.rm(fakeOut, { recursive: true, force: true });
+
+    console.log("\n=== M. Activity Total Actual Days never restored by this tool ===\n");
+    // A v2 run written before migration 20261227090000 could contain Activity
+    // actualDays conversions; rollback must refuse them (date-based contract).
+    const histRun = await db.durationBackfillRun.create({ data: { kind: "working-days-v2", status: "APPLIED", summary: {}, planFingerprint: "c".repeat(64), calendarFingerprint: "d".repeat(64), changes: { create: [{ entity: "ProjectActivity", recordId: "A_done", field: "actualDays", category: "ELIGIBLE", oldValue: 4, newValue: 5, recordUpdatedAt: new Date("2026-10-12T10:00:02Z"), evidence: "historical", recordGuard: {} }] } } });
+    const preM = await snapshot(db);
+    const mAbort = cliFail(...ROLLBACK(histRun.id));
+    check("Rollback of a historical v2 Activity actualDays change → aborted, conflict names the Total Actual Days contract", /Rollback aborted — 1 conflict/.test(mAbort) && /Total Actual Days contract/.test(mAbort), mAbort.slice(0, 300));
+    const mSkip = cli(...ROLLBACK(histRun.id, "--skip-conflicts"));
+    check("...--skip-conflicts restores nothing; A_done keeps 5; nothing else changed", mSkip.restored === 0 && mSkip.conflicts.length === 1 && JSON.stringify(await snapshot(db)) === JSON.stringify(preM));
 
     console.log("\n=== V1. Frozen v1 tool unaffected ===\n");
     const v1Report = JSON.parse(exec(["tsx", "scripts/working-days-backfill/cli.ts", "report"]));

@@ -17,6 +17,7 @@
  *
  * Usage: BASE_URL=http://localhost:3000 node --require ./scripts/test-support-server-only-stub.cjs --experimental-test-module-mocks --import tsx scripts/browser-verify-project-status-ui-refresh.ts
  */
+import { browserTestEmail, browserTestPassword } from "./browser-test-credentials";
 import { withImplementedBy } from "./workspace-test-fixture";
 import { membershipFixture } from "./membership-test-fixture";
 import { mock } from "node:test";
@@ -29,8 +30,8 @@ let fixtureSession: any = null;
 mock.module("@/lib/auth", { namedExports: { auth: async () => fixtureSession, handlers: {}, signIn: async () => {}, signOut: async () => {} } });
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:3000";
-const ADMIN_EMAIL = "admin@kinsen.gr";
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "Kinsen123!";
+const ADMIN_EMAIL = browserTestEmail();
+const ADMIN_PASSWORD = browserTestPassword();
 const RUN_ID = Date.now();
 const TAG = `bvpsu-${RUN_ID}`;
 

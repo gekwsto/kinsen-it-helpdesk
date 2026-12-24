@@ -184,6 +184,9 @@ export async function rollback(prisma: PrismaClient, runId: string, opts: { skip
       const entity = ch.entity as "Project" | "ProjectActivity";
       const label = `${ch.entity} ${ch.recordId} ${FIELD_LABEL[field] ?? ch.field}`;
       if (!COLUMNS[field]) { conflicts.push(`${label} (unknown field — not restorable by this tool)`); continue; }
+      // Activity Total Actual Days is owned by the date-based contract since
+      // migration 20261227090000 — never restored by the completion-era tool.
+      if (field === "ProjectActivity.actualDays") { conflicts.push(`${label} (managed by the date-based Total Actual Days contract — not restorable by this tool)`); continue; }
       const current = await readGuard(tx, entity, ch.recordId, true);
       if (!current) { conflicts.push(`${label} (record deleted since the run)`); continue; }
       const changed = guardDiff(entity, ch.recordGuard, current);

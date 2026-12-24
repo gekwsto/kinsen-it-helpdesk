@@ -208,8 +208,13 @@ async function main() {
     check("Task Sub Type cost snapshot unchanged (100) — only Expected Days drives the estimate", Number(roManualRow.taskSubTypeCost) === 100);
     r = await patch(roManual.id, { status: ActivityStatus.COMPLETED });
     const completed = await get(roManual.id);
-    check("Completion: Actual Days derived from dates as before, independent of the manual Expected Days", r.status === 200 && completed.actualDays !== null && completed.expectedDays === 8, { actualDays: completed.actualDays, expectedDays: completed.expectedDays });
-    check("Actual Cost = cost × Actual Days (unchanged rule)", Number(completed.actualCost) === 100 * (completed.actualDays ?? 0) && Number(completed.estimatedCost) === 800, { ac: completed.actualCost, ec: completed.estimatedCost });
+    // Total Actual Days is date-based (Start/Due Date) since migration
+    // 20261227090000: this Activity has no Start/Due, so completion leaves it
+    // empty — the manual Expected Days never feeds it.
+    check("Completion: Total Actual Days independent of the manual Expected Days (no Start/Due → null; Expected 8 kept)", r.status === 200 && completed.actualDays === null && completed.expectedDays === 8, { actualDays: completed.actualDays, expectedDays: completed.expectedDays });
+    r = await patch(roManual.id, { startDate: "2026-06-22", dueDate: "2026-06-26" });
+    const completedWithDates = await get(roManual.id);
+    check("Actual Cost = cost × Total Actual Days once Start/Due exist (100 × 5 = 500); Estimated Cost still 800", r.status === 200 && completedWithDates.actualDays === 5 && Number(completedWithDates.actualCost) === 500 && Number(completedWithDates.estimatedCost) === 800, { d: completedWithDates.actualDays, ac: completedWithDates.actualCost, ec: completedWithDates.estimatedCost });
 
     console.log("\n=== E4. RBAC unchanged ===\n");
     as(viewerA);

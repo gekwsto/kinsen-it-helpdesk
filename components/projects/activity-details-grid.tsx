@@ -32,7 +32,7 @@ export function ActivityDetailsGrid({ owner, dueDate, expectedStartDate, expecte
   if (typeof expectedDays === "number") fields.push({ label: "Expected Duration", value: `${expectedDays} working day(s)` });
   if (startDate) fields.push({ label: "Actual Start", value: formatDateOnly(startDate) });
   if (completedAt) fields.push({ label: "Actual Finish", value: formatDate(completedAt) });
-  if (typeof actualDays === "number") fields.push({ label: "Actual Duration", value: `${actualDays} working day(s)` });
+  if (typeof actualDays === "number") fields.push({ label: "Total Actual Days", value: `${actualDays} working day(s)` });
 
   if (fields.length === 0) return null;
 

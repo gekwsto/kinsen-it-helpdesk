@@ -9,7 +9,6 @@
  */
 import { prisma } from "@/lib/prisma";
 import { Role, ActivityStatus, ActivityPriority, type Prisma } from "@prisma/client";
-import { resolveParticipants } from "@/lib/services/participation-service";
 import { buildResourcePlanningWhere, hasEffectiveModulePermission } from "@/lib/services/department-scope-service";
 import { activityExtraReadWhere, activityVisibilityDepartmentIds, getEffectivePmVisibility, restrictedProjectActivityIds, RESTRICTED_PROJECT_TITLE } from "@/lib/services/pm-visibility-service";
 import {
@@ -31,7 +30,7 @@ import { getOutOfOfficeForUsers, type OutOfOfficeEntryDto } from "@/lib/services
 export interface ResourcePlanningResource extends AssignableUserSummary {
   /** Which assignability check(s) this resource qualified through — shown as a badge only when it's not both. */
   assignableFor: Array<"activity" | "project">;
-  /** True when the user actually participates in the scoped dataset; false for a row added only by "Show eligible users" or by an Out of Office entry. */
+  /** True when the user OWNS at least one in-scope Activity; false for a row added only by "Show eligible users" or by an Out of Office entry. */
   isParticipant: boolean;
   /** True for a row present ONLY because the member is Out of Office in the visible range (no in-scope Activity, not added by "Show eligible users"). */
   isOutOfOfficeOnly?: boolean;
@@ -55,10 +54,25 @@ export interface ResourceEvent {
   start: string | null;
   end: string | null;
   isFallbackDate: boolean;
-  assignedUserIds: string[];
-  /** Why this landed in `unscheduled` instead of `events` — null for anything in `events`. Two genuinely different reasons ("no dates" vs "no assignee") share the one Unscheduled bucket (see getResourcePlanningEvents) so the panel can still show accurate copy per item instead of a blanket message that's wrong for half of them. */
-  /** "no-expected-dates" only ever occurs in Expected timeline mode: Expected Start and/or Expected Finish is missing (no Actual fallback — see lib/timeline-mode.ts). */
-  unscheduledReason: "no-dates" | "no-expected-dates" | "no-assignee" | null;
+  /**
+   * The Activity Owner (ProjectActivity.ownerId) — the SOLE resource
+   * allocation source on Resource Planning (owner-approved 2026-12-24): a bar
+   * renders only on its Owner's row, utilization counts only owned
+   * Activities, and a vertical drag changes the Owner. Related Users
+   * (assignedUsers) play no part on this board and are never exposed here.
+   * Null when the Activity has no Owner, and also nulled (with reason
+   * "owner-not-on-board") when the Owner has no row on this board, so no
+   * user id outside the board's own rows is ever sent to the client.
+   */
+  ownerId: string | null;
+  /**
+   * Why this landed in `unscheduled` instead of `events` — null for anything in `events`.
+   *  - "no-owner": the Activity has no Owner (Related Users never schedule it).
+   *  - "no-expected-dates": Expected mode only — Expected Start and/or Expected Finish missing (no Actual fallback, lib/timeline-mode.ts).
+   *  - "no-dates": Actual mode — neither Start nor Due Date.
+   *  - "owner-not-on-board": in range and dated, but its Owner cannot have a row on this board (not an active member of the Department / of the selected Sub-department, or an inactive user).
+   */
+  unscheduledReason: "no-dates" | "no-expected-dates" | "no-owner" | "owner-not-on-board" | null;
   /** Record version (updatedAt ISO) — lets the timeline tell a stale refresh from a newer committed drag (lib/timeline-reconcile.ts). */
   updatedAt?: string;
 }
@@ -69,8 +83,9 @@ export interface ResourceEvent {
  * departments):
  *   1. an ACTIVE DepartmentMembership in the selected department (active
  *      user, active membership — the canonical membership table), AND
- *   2. Owner or Assigned User of at least one in-scope Activity of that
- *      department (participation-service, activity level only).
+ *   2. OWNER (ProjectActivity.ownerId) of at least one in-scope Activity of
+ *      that department. Related Users (assignedUsers) never qualify a user
+ *      (owner-approved 2026-12-24: Resource Planning is Owner-based).
  * Project ownership / co-ownership / responsibility, Project audience,
  * global roles (Administrator, Director, System Administrator included —
  * no bypass) and participation in OTHER departments never qualify a user on
@@ -80,8 +95,9 @@ export interface ResourceEvent {
  * is independent of the visible date range and the Expected/Actual mode.
  *
  * `includeEligible` ("Show eligible users", default off) additionally adds
- * the department's ACTIVE MEMBERS that the unchanged assignability checks
- * consider eligible — even without Activities. Non-members are never added
+ * the department's ACTIVE MEMBERS eligible to OWN an Activity here (the
+ * unchanged Activity assignability check, activity.assignable — Project
+ * assignability alone does not add a row) — even without Activities. Non-members are never added
  * in either mode (assignability alone, e.g. an Administrator's global-role
  * fallback, is not membership). Rows are deduplicated; each is flagged
  * `isParticipant`.
@@ -140,9 +156,13 @@ export async function getResourcePlanningResources(
   const { departmentId, subDepartmentId } = scope;
   const activityWhere = await buildResourcePlanningActivityWhere(scope);
 
-  const [activityParticipants, members, activityAssignable, projectAssignable] = await Promise.all([
-    // Activity level ONLY (owner / assigned user) — no project-level roles, no parent projects.
-    resolveParticipants({ projectWhere: null, activityWhere, includeActivityParentProjects: false }),
+  const [owned, members, activityAssignable, projectAssignable] = await Promise.all([
+    // Activity OWNERS only — Related Users, Project-level roles and parent Projects never qualify a row.
+    prisma.projectActivity.findMany({
+      where: { AND: [activityWhere, { ownerId: { not: null } }] },
+      distinct: ["ownerId"],
+      select: { owner: { select: { id: true, name: true, email: true, image: true, isActive: true } } },
+    }),
     // Active members of THIS department (active membership, active user).
     prisma.departmentMembership.findMany({ where: { departmentId, isActive: true, user: { isActive: true } }, select: { userId: true } }),
     getAssignableUsersForActivity(departmentId),
@@ -157,14 +177,16 @@ export async function getResourcePlanningResources(
     ...(projectEligible.has(id) ? (["project"] as const) : []),
   ];
   const byId = new Map<string, ResourcePlanningResource>();
-  // Default rows: department membership AND Activity participation.
-  for (const p of activityParticipants) {
-    if (!p.isActive || !memberIds.has(p.id)) continue;
+  // Default rows: department membership AND Activity ownership.
+  for (const { owner: p } of owned) {
+    if (!p || !p.isActive || !memberIds.has(p.id)) continue;
     byId.set(p.id, { id: p.id, name: p.name, email: p.email, image: p.image, assignableFor: flagsFor(p.id), isParticipant: true });
   }
   if (options.includeEligible) {
-    // Eligible ACTIVE MEMBERS only (the eligibility lists contain only active users).
-    for (const u of [...activityAssignable, ...projectAssignable]) {
+    // Eligible ACTIVE MEMBERS only (the eligibility lists contain only active
+    // users) — eligible to OWN an Activity (activity.assignable); Project
+    // assignability alone is not Activity-Owner eligibility.
+    for (const u of activityAssignable) {
       if (!memberIds.has(u.id) || byId.has(u.id)) continue;
       byId.set(u.id, { id: u.id, name: u.name, email: u.email, image: u.image, assignableFor: flagsFor(u.id), isParticipant: false });
     }
@@ -215,38 +237,27 @@ export interface ResourcePlanningEventFilters {
 export interface ResourcePlanningEventsResult {
   events: ResourceEvent[];
   unscheduled: ResourceEvent[];
-  /** Every distinct user id assigned to at least one in-scope activity (scheduled or unscheduled). Informational only — rows come solely from getResourcePlanningResources (active Department members who participate in an in-scope Activity), so work assigned only to non-members has no row. */
-  assignedUserIds: string[];
+  /** Every distinct Owner id of an in-scope activity (scheduled or unscheduled). Informational only (server-side) — rows come solely from getResourcePlanningResources. */
+  ownerIds: string[];
 }
 
 /**
  * ALL activities in scope (department/subdepartment/project/status/priority
- * — no assignee filter at the DB level at all), then bucketed here:
- * `unscheduled` (no start/due date, OR no assignee at all — neither can
- * ever be placed on a resource row, so both are "always returned,
+ * — no Owner filter at the DB level at all), then bucketed here:
+ * `unscheduled` (no Owner, OR no usable dates for the timeline mode — neither
+ * can ever be placed on a resource row, so both are "always returned,
  * independent of the range," distinguished by `unscheduledReason` for the
- * UI) vs `events` (has an assignee AND usable dates AND overlaps
- * [rangeStart, rangeEnd]) vs silently dropped (has an assignee and dates,
- * but outside the range — genuinely filtered out, not returned in either
- * bucket). This IS the server-side date-range filter — it happens here,
- * not in a client component, just not as a DB WHERE predicate (a plain
- * overlap scan is simpler/less fragile than the Prisma OR-clause
- * equivalent at this dataset's expected size — one department's
- * activities, not company-wide).
+ * UI) vs `events` (has an Owner AND usable dates AND overlaps
+ * [rangeStart, rangeEnd]) vs silently dropped (has an Owner and dates, but
+ * outside the range — genuinely filtered out). This IS the server-side
+ * date-range filter (a plain overlap scan at one department's size).
  *
- * Deliberately does NOT filter by `assignedUsers` at all (an earlier
- * version took a `resourceIds` list — the "currently assignable" users —
- * and required `assignedUsers: { some: { id: { in: resourceIds } } }`;
- * that's a real bug, not a scoping choice: whether an activity is
- * *currently assignable* to someone and whether it's *already assigned* to
- * them are different questions, and conflating them silently dropped any
- * activity assigned to a user whose role changed after the fact, AND any
- * activity with zero assignees at all — an empty relation can never
- * satisfy `some`, so unassigned activities vanished unconditionally).
- * Visibility on the grid is a resource-ROW question (does this user have a
- * row to render into), not a query-scope question — see
- * getResourcePlanningResources, which is guaranteed a row for every id in
- * this function's own `assignedUserIds` output.
+ * The Owner (ProjectActivity.ownerId) is the only allocation source;
+ * Related Users (assignedUsers) are not read at all. Whether the Owner has a
+ * row on this board is a resource-ROW question decided afterwards by
+ * getResourcePlanningData (splitOwnerNotOnBoard): an Owner without a row
+ * sends the Activity to Unscheduled ("owner-not-on-board"), never lost and
+ * never placed under someone else.
  *
  * Both buckets are sorted by canonical priority (URGENT..LOW, see
  * lib/activity-priority.ts) first, then start date / title / id as a
@@ -270,7 +281,6 @@ export async function getResourcePlanningEvents(
   const activities = await prisma.projectActivity.findMany({
     where: await buildResourcePlanningActivityWhere(filters),
     include: {
-      assignedUsers: { select: { id: true } },
       project: { select: { id: true, title: true } },
     },
     orderBy: [{ priority: "desc" }, { [activityTimelineFields(timelineMode).start]: "asc" }],
@@ -278,7 +288,7 @@ export async function getResourcePlanningEvents(
 
   const events: ResourceEvent[] = [];
   const unscheduled: ResourceEvent[] = [];
-  const assignedUserIds = new Set<string>();
+  const ownerIds = new Set<string>();
 
   // Resource Planning is always scoped to exactly one department (this
   // function's own `departmentId` filter), so one small map covers every
@@ -294,8 +304,7 @@ export async function getResourcePlanningEvents(
     // unscheduled bucketing, the range-overlap filter, sorting, and
     // (client-side) lanes/overlaps/utilization — reads only these.
     const { start, end, isFallbackDate } = resolveResourcePlanningActivityDates(a, timelineMode);
-    const activityAssignedUserIds = a.assignedUsers.map((u) => u.id);
-    for (const id of activityAssignedUserIds) assignedUserIds.add(id);
+    if (a.ownerId) ownerIds.add(a.ownerId);
     const statusDisplay = resolveActivityStatusDisplay(statusDisplayConfigs, a.departmentId, a.status);
     const base = {
       id: a.id,
@@ -308,16 +317,15 @@ export async function getResourcePlanningEvents(
       priority: a.priority,
       isDayToDayTask: a.isDayToDayTask,
       isExtraRequirement: a.isExtraRequirement,
-      assignedUserIds: activityAssignedUserIds,
+      ownerId: a.ownerId,
       updatedAt: a.updatedAt.toISOString(),
     };
 
-    // No assignee at all -> there is no resource row it could ever render
-    // into, structurally the same reason a date-less activity can't be
-    // placed on the grid either. Always surfaced (not range-filtered),
-    // same as the no-dates case below.
-    if (activityAssignedUserIds.length === 0) {
-      unscheduled.push({ ...base, start: start?.toISOString() ?? null, end: end?.toISOString() ?? null, isFallbackDate: false, unscheduledReason: "no-assignee" });
+    // No Owner -> no resource row it could ever render into (Related Users
+    // never place an Activity on this board). Always surfaced (not
+    // range-filtered), same as the no-dates case below.
+    if (!a.ownerId) {
+      unscheduled.push({ ...base, start: start?.toISOString() ?? null, end: end?.toISOString() ?? null, isFallbackDate: false, unscheduledReason: "no-owner" });
       continue;
     }
 
@@ -352,7 +360,28 @@ export async function getResourcePlanningEvents(
   );
   unscheduled.sort(byPriorityThenTitle);
 
-  return { events, unscheduled, assignedUserIds: Array.from(assignedUserIds) };
+  return { events, unscheduled, ownerIds: Array.from(ownerIds) };
+}
+
+/**
+ * An in-range, dated Activity whose Owner has no row on this board (not an
+ * active member of the Department / selected Sub-department, or inactive)
+ * goes to Unscheduled as "owner-not-on-board" instead of silently vanishing.
+ * Its ownerId is cleared so no user id outside the board's rows reaches the
+ * client. Never placed under anyone else (Related Users included).
+ */
+function splitOwnerNotOnBoard(events: ResourceEvent[], unscheduled: ResourceEvent[], resources: ResourcePlanningResource[]) {
+  const rowIds = new Set(resources.map((r) => r.id));
+  const placed: ResourceEvent[] = [];
+  const orphaned: ResourceEvent[] = [];
+  for (const e of events) {
+    if (e.ownerId && rowIds.has(e.ownerId)) placed.push(e);
+    else orphaned.push({ ...e, ownerId: null, unscheduledReason: "owner-not-on-board" });
+  }
+  // Dateless/ownerless items keep their reason; a dateless item's Owner id is likewise hidden when off-board.
+  const rest = unscheduled.map((e) => (e.ownerId && !rowIds.has(e.ownerId) ? { ...e, ownerId: null } : e));
+  const all = [...rest, ...orphaned].sort((a, b) => comparePriorityDesc(a.priority, b.priority) || a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
+  return { events: placed, unscheduled: all };
 }
 
 export interface ResourcePlanningDataFilters {
@@ -365,7 +394,7 @@ export interface ResourcePlanningDataFilters {
   rangeStart: Date;
   rangeEnd: Date;
   timelineMode?: TimelineMode;
-  /** "Show eligible users" — see getResourcePlanningResources. Default false (participants only). */
+  /** "Show eligible users" — see getResourcePlanningResources. Default false (Activity Owners only). */
   includeEligible?: boolean;
 }
 
@@ -397,8 +426,8 @@ export async function getGrantResourcePlanningDepartmentIds(userId: string, role
  * The single entry point the page (and tests) call — resolves the
  * resourcePlanning.view scope check for the requested department, then
  * events and resources for it. Rows are only active Department members who
- * own/are assigned to an in-scope Activity (plus eligible members with the
- * toggle on) — an assignee who is not a member has no row. Returns
+ * OWN an in-scope Activity (plus eligible potential Owners with the toggle
+ * on); an Owner without a row sends the Activity to Unscheduled. Returns
  * `{ denied: true }` rather than throwing so callers can render a clean
  * access-denied state.
  */
@@ -409,7 +438,7 @@ export async function getResourcePlanningData(
   const scope = await buildResourcePlanningWhere(viewer.userId, viewer.role, filters.departmentId);
   if ("denied" in scope) return getGrantResourcePlanningData(viewer, filters);
 
-  const { events, unscheduled } = await getResourcePlanningEvents({
+  const raw = await getResourcePlanningEvents({
     departmentId: filters.departmentId,
     subDepartmentId: filters.subDepartmentId,
     projectId: filters.projectId,
@@ -420,9 +449,8 @@ export async function getResourcePlanningData(
     timelineMode: filters.timelineMode,
   });
 
-  // Rows = active members of the Department who own/are assigned to an
-  // Activity of the same scoped dataset (plus eligible members when the toggle
-  // is on). Work assigned only to non-members has no row.
+  // Rows = active members of the Department who OWN an Activity of the same
+  // scoped dataset (plus eligible potential Owners when the toggle is on).
   const resources = await getResourcePlanningResources({
     departmentId: filters.departmentId,
     subDepartmentId: filters.subDepartmentId,
@@ -430,6 +458,7 @@ export async function getResourcePlanningData(
     status: filters.status,
     priority: filters.priority,
   }, { includeEligible: filters.includeEligible, outOfOfficeRange: { rangeStart: filters.rangeStart, rangeEnd: filters.rangeEnd } });
+  const { events, unscheduled } = splitOwnerNotOnBoard(raw.events, raw.unscheduled, resources);
 
   // Out of Office entries of the visible rows in the visible window — the
   // same dates in both timeline modes; notes only for the entry's own user
@@ -443,7 +472,7 @@ export async function getResourcePlanningData(
  * Read-only board for a Department the viewer reaches only through an
  * Activity visibility grant (pm-visibility-service). Same events/rows
  * pipeline, with three restrictions: every Activity must match the grant;
- * rows come only from those Activities' participants (no "eligible" or
+ * rows come only from those Activities' Owners (no "eligible" or
  * out-of-office-only rows — a person never appears without an authorized
  * Activity); a Project the viewer cannot read is shown as "Restricted
  * project". Never editable (the caller forces canEdit off).
@@ -468,8 +497,9 @@ async function getGrantResourcePlanningData(
     priority: filters.priority,
     visibilityWhere,
   };
-  const { events, unscheduled } = await getResourcePlanningEvents({ ...scope, rangeStart: filters.rangeStart, rangeEnd: filters.rangeEnd, timelineMode: filters.timelineMode });
+  const raw = await getResourcePlanningEvents({ ...scope, rangeStart: filters.rangeStart, rangeEnd: filters.rangeEnd, timelineMode: filters.timelineMode });
   const resources = (await getResourcePlanningResources(scope, {})).map((r) => ({ ...r, assignableFor: [] as ResourcePlanningResource["assignableFor"] }));
+  const { events, unscheduled } = splitOwnerNotOnBoard(raw.events, raw.unscheduled, resources);
 
   const all = [...events, ...unscheduled];
   const restricted = await restrictedProjectActivityIds(viewer.userId, viewer.role, all.map((e) => ({ id: e.id, projectId: e.projectId })));

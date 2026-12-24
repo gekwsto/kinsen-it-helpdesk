@@ -324,8 +324,11 @@ async function main() {
     check("12. Date math uses the shared UTC-date-only working-day helper (DST-safe by construction): Sun 2026-03-01 -> Mon 2026-03-09 = 6 (both days included)", workingDaysBetween(new Date("2026-03-01"), new Date("2026-03-09"), NO_HOLIDAYS) === 6);
 
     // ══════════════════════ 13-20. Actual Days / completion transition ══════════════════════
-    console.log("\n=== 13-20. Actual Days: computed ONLY at the real COMPLETED transition, from Expected Start ===\n");
-    check("13. Actual Days is null before completion", twelveDaysActivity.actualDays === null);
+    // Since migration 20261227090000 Total Actual Days is date-based (the
+    // Activity's own Start → Due Date, automatic/manual) and the completion
+    // transition never computes, clears or recomputes it.
+    console.log("\n=== 13-20. Total Actual Days: date-based (Start/Due), never derived from Expected Start or the completion transition ===\n");
+    check("13. No Start/Due Date → Total Actual Days null before completion (Expected dates never used)", twelveDaysActivity.actualDays === null);
 
     const forgedActualRes = await activitiesPOST(jsonReq({ ...validRequestOriginPayload(), title: `${TAG} ForgedActual`, actualDays: 777 } as any));
     const forgedActualActivity = await forgedActualRes.json();
@@ -336,7 +339,7 @@ async function main() {
     const completeRes = await activitiesPATCH(jsonReq({ status: "COMPLETED", isCompleted: true }, "PATCH"), { params: Promise.resolve({ id: twelveDaysActivity.id }) });
     check("15. PATCHing status to COMPLETED -> 200", completeRes.status === 200);
     const completedActivity = await completeRes.json();
-    check("16. Actual Days computed from Expected Start (2026-05-05), NOT Expected Finish (2026-05-17)", typeof completedActivity.actualDays === "number" && completedActivity.actualDays !== 0);
+    check("16. Completing does NOT compute Actual Days from Expected Start (no Start/Due → still null)", completedActivity.actualDays === null);
     check("17. completedAt is a real, server-set timestamp (not a client-submitted date)", !!completedActivity.completedAt);
 
     const forgedCompletedAtRes = await activitiesPOST(jsonReq({ ...validRequestOriginPayload(), title: `${TAG} ForgedCompletedAt`, status: "COMPLETED", completedAt: "2020-01-01" } as any));
@@ -361,16 +364,19 @@ async function main() {
     const legacyCompletedActivity = await legacyCompleteRes.json();
     check("18. ...Actual Days stays null (no expectedStartDate to compute from) — never fabricated", legacyCompletedActivity.actualDays === null);
 
-    // 19/20: reopen clears actualDays; re-completing recomputes from the NEW date.
+    // 19/20: reopen and re-completion leave the duration alone; Start/Due drive it.
     const reopenRes = await activitiesPATCH(jsonReq({ status: "IN_PROGRESS", isCompleted: false }, "PATCH"), { params: Promise.resolve({ id: twelveDaysActivity.id }) });
     check("19. Reopening (COMPLETED -> IN_PROGRESS) -> 200", reopenRes.status === 200);
     const reopenedActivity = await reopenRes.json();
-    check("19. ...Actual Days is cleared back to null", reopenedActivity.actualDays === null);
+    check("19. ...Total Actual Days unchanged by the reopen (still null)", reopenedActivity.actualDays === null);
+    const datedRes = await activitiesPATCH(jsonReq({ startDate: "2026-05-05", dueDate: "2026-05-15" }, "PATCH"), { params: Promise.resolve({ id: twelveDaysActivity.id }) });
+    const dated = await datedRes.json();
+    check("19b. Setting Start/Due Date (Tue 05 → Fri 15 May) gives the automatic working-day value", datedRes.status === 200 && typeof dated.actualDays === "number" && dated.actualDays > 0 && dated.actualDays <= 9 && dated.actualDaysOverridden === false, JSON.stringify({ d: dated.actualDays }));
 
     await new Promise((r) => setTimeout(r, 1100)); // ensure a different wall-clock second for a distinguishable completedAt/actualDays recompute
     const recompleteRes = await activitiesPATCH(jsonReq({ status: "COMPLETED", isCompleted: true }, "PATCH"), { params: Promise.resolve({ id: twelveDaysActivity.id }) });
     const recompletedActivity = await recompleteRes.json();
-    check("20. Completing again -> Actual Days is recomputed (non-null) from the NEW completion date", typeof recompletedActivity.actualDays === "number");
+    check("20. Completing again keeps the date-based value (not recomputed from the completion date)", recompletedActivity.actualDays === dated.actualDays);
 
     // ══════════════════════ 24-29. Task Type snapshot semantics ══════════════════════
     console.log("\n=== 24-29. Task Type cost snapshot: open work follows the master cost, closed work keeps its historical cost ═��═\n");
@@ -458,9 +464,10 @@ async function main() {
     const moveMissingBody = await moveMissingRes.json();
     check("32i. ...but moving without the OTHER required fields is still rejected (400), assignedUserIds never listed", moveMissingRes.status === 400 && !moveMissingBody.missingFields?.includes("assignedUserIds"));
     const { getResourcePlanningEvents } = await import("@/lib/services/resource-planning-service");
-    const rp = await getResourcePlanningEvents({ departmentId: dept.id, rangeStart: new Date("2026-05-01"), rangeEnd: new Date("2026-05-31"), timelineMode: "EXPECTED" } as any);
-    const rpItem = rp.unscheduled.find((e: any) => e.id === noRelated.id);
-    check("32j. Resource Planning: the zero-Related-Users Activity is surfaced in Unscheduled with reason 'no-assignee' (existing behavior)", rpItem?.unscheduledReason === "no-assignee" && !rp.events.some((e: any) => e.id === noRelated.id));
+    const rp = await getResourcePlanningEvents({ departmentId: dept.id, rangeStart: new Date("2026-05-01"), rangeEnd: new Date("2026-05-31"), timelineMode: "expected" });
+    const rpItem = rp.events.find((e) => e.id === noRelated.id);
+    // Owner-based Resource Planning (owner-approved 2026-12-24): the Owner, not Related Users, places it.
+    check("32j. Resource Planning: the zero-Related-Users Activity is scheduled under its Owner (Owner-based board), not Unscheduled", rpItem?.ownerId === worker1.id && !rp.unscheduled.some((e) => e.id === noRelated.id), JSON.stringify(rpItem));
 
     const invalidRelatedUserRes = await activitiesPOST(jsonReq({ ...validRequestOriginPayload(), title: `${TAG} BadRelated`, assignedUserIds: ["cmx-not-a-real-user-id"] }));
     check("33. An invalid Related User is rejected server-side", invalidRelatedUserRes.status === 400);

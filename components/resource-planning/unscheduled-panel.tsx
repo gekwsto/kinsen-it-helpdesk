@@ -43,8 +43,8 @@ export function UnscheduledPanel({ unscheduled, resources, timelineMode }: Unsch
           {!collapsed && (
             <p className="text-xs text-muted-foreground mt-0.5">
               {timelineMode === "expected"
-                ? "No Expected Start / Finish or no assignee yet — can't be placed on the Expected timeline."
-                : "No dates or no assignee yet — can't be placed on the timeline."}
+                ? "No Expected Start / Finish or no Owner on this board — can't be placed on the Expected timeline."
+                : "No dates or no Owner on this board — can't be placed on the timeline."}
             </p>
           )}
         </div>
@@ -65,7 +65,10 @@ export function UnscheduledPanel({ unscheduled, resources, timelineMode }: Unsch
           ) : (
             <div className="divide-y overflow-y-auto max-h-[360px]">
               {unscheduled.map((e) => {
-                const assigneeNames = e.assignedUserIds.map((id) => nameById.get(id)).filter(Boolean);
+                // Owner-based board: the Owner's name only when the Owner has a row
+                // on this board (the server clears ownerId otherwise); Related
+                // Users are never shown or used here.
+                const ownerName = e.ownerId ? nameById.get(e.ownerId) : undefined;
                 return (
                   <Link
                     key={e.id}
@@ -76,7 +79,7 @@ export function UnscheduledPanel({ unscheduled, resources, timelineMode }: Unsch
                     {e.projectTitle && <p className="text-xs text-muted-foreground truncate">{e.projectTitle}</p>}
                     <div className="flex items-center justify-between gap-2 mt-1">
                       <span className="text-xs text-muted-foreground truncate">
-                        {assigneeNames.length > 0 ? assigneeNames.join(", ") : "Unassigned"}
+                        {ownerName ? `Owner: ${ownerName}` : "No Owner on this board"}
                       </span>
                       <span className="text-[10px] text-muted-foreground flex-shrink-0">{e.statusLabel}</span>
                     </div>
@@ -85,8 +88,10 @@ export function UnscheduledPanel({ unscheduled, resources, timelineMode }: Unsch
                         out per item so the blanket panel subtitle above isn't
                         wrong for half of them. */}
                     <p className="text-[10px] text-muted-foreground/70 italic mt-0.5">
-                      {e.unscheduledReason === "no-assignee"
-                        ? "No assignee"
+                      {e.unscheduledReason === "no-owner"
+                        ? "No Owner"
+                        : e.unscheduledReason === "owner-not-on-board"
+                        ? "Owner unavailable on this board"
                         : e.unscheduledReason === "no-expected-dates"
                         ? "Missing Expected Start or Expected Finish"
                         : "No start or due date"}

@@ -11,6 +11,7 @@
  *
  * Usage: BASE_URL=http://localhost:3000 npx tsx scripts/browser-verify-project-request-search.ts
  */
+import { browserTestEmail, browserTestPassword } from "./browser-test-credentials";
 import { chromium, type Page, type ConsoleMessage } from "playwright";
 import { waitForAppShellReady, waitForHydrated } from "./browser-readiness";
 import { prisma } from "@/lib/prisma";
@@ -18,8 +19,8 @@ import { Role, AuthProvider } from "@prisma/client";
 import { createDepartment } from "@/lib/services/department-service";
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:3000";
-const ADMIN_EMAIL = process.env.VERIFY_EMAIL || "admin@kinsen.gr";
-const ADMIN_PASSWORD = process.env.VERIFY_PASSWORD || "Kinsen123!";
+const ADMIN_EMAIL = browserTestEmail();
+const ADMIN_PASSWORD = browserTestPassword();
 const RUN_ID = Date.now();
 const TAG = `bvprs-${RUN_ID}`;
 
