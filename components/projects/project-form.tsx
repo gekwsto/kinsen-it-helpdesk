@@ -31,6 +31,7 @@ import { WorkspaceCombobox } from "@/components/projects/workspace-combobox";
 import { WorkspaceMultiSelect, type WorkspaceMultiSelectOption } from "@/components/projects/workspace-multi-select";
 import { FacilitiesDateField, facilitiesBoundaryPreview } from "@/components/projects/facilities-date-field";
 import { ProjectOwnersPicker } from "@/components/projects/project-owners-picker";
+import { ProjectParentSelect } from "@/components/projects/project-parent-select";
 import { ProjectDurationField, parseDurationOverride } from "@/components/projects/project-duration-field";
 import { calculateProjectDurationDays } from "@/lib/project-duration";
 import { useWorkingCalendar } from "@/lib/use-working-calendar";
@@ -176,9 +177,18 @@ interface ProjectFormProps {
   initialImplementedBy?: string[];
   /** fromRequest only — Team Concerned Departments NOT pre-selected because they are no longer active (display labels); kept on the request, never silently dropped. */
   teamConcernedNotSelectable?: string[];
+  /**
+   * Optional Project Parent at creation — server-computed, a UI hint only
+   * (the creation route re-checks). "any": standalone New Project for a
+   * projectParent.manage holder. string[]: fromRequest — the "Department
+   * Belongs to" options where the user holds effective project.edit; the
+   * field shows only while the selected Department is one of them.
+   * Omitted (inline dialogs, unauthorized users): never shown, never fetched.
+   */
+  projectParentDepartmentIds?: "any" | string[];
 }
 
-export function ProjectForm({ departments, editableDepartmentIds, viewableDepartmentIds = [], defaultDepartmentId, mode = "standalone", fixedDepartmentId, fixedDepartmentName, inlineCanUploadAttachments = false, fromRequestId, fromRequestPrefill, onLockChange, onCreated, onCancel, facilitiesServicesDepartmentId, businessDepartments, implementationOptions, initialImplementedBy, teamConcernedNotSelectable }: ProjectFormProps) {
+export function ProjectForm({ departments, editableDepartmentIds, viewableDepartmentIds = [], defaultDepartmentId, mode = "standalone", fixedDepartmentId, fixedDepartmentName, inlineCanUploadAttachments = false, fromRequestId, fromRequestPrefill, onLockChange, onCreated, onCancel, facilitiesServicesDepartmentId, businessDepartments, implementationOptions, initialImplementedBy, teamConcernedNotSelectable, projectParentDepartmentIds }: ProjectFormProps) {
   // "Implemented by" — explicit; never copied from "Department Belongs to".
   // Request-origin setup starts from the request's Team Concerned
   // Departments (initialImplementedBy, editable); every other mode starts EMPTY.
@@ -410,6 +420,15 @@ export function ProjectForm({ departments, editableDepartmentIds, viewableDepart
   // fromRequest: a real, editable Workspace choice defaulting to the
   // request's department (fixedDepartmentId) — see the Workspace field below.
   const departmentId = inline ? fixedDepartmentId : watch("departmentId");
+  // Optional Project Parent — re-evaluated whenever "Department Belongs to"
+  // changes; a selection that is no longer allowed is cleared (and hidden).
+  const [projectParentId, setProjectParentId] = useState<string | null>(null);
+  const canSelectProjectParent =
+    !inline &&
+    (projectParentDepartmentIds === "any" || (Array.isArray(projectParentDepartmentIds) && !!departmentId && projectParentDepartmentIds.includes(departmentId)));
+  useEffect(() => {
+    if (!canSelectProjectParent) setProjectParentId(null);
+  }, [canSelectProjectParent]);
   const [subDepartments, setSubDepartments] = useState<SubDepartmentOption[]>([]);
 
   // Inline mode's own caller chain (the ticket-linking create dialog) is
@@ -729,6 +748,7 @@ export function ProjectForm({ departments, editableDepartmentIds, viewableDepart
               ...(actualOverride.value !== null ? { actualTotalDaysOverride: actualOverride.value } : {}),
               expenseTypeId,
               external,
+              ...(canSelectProjectParent && projectParentId ? { parentId: projectParentId } : {}),
             }
           : {
               ...restData,
@@ -753,6 +773,7 @@ export function ProjectForm({ departments, editableDepartmentIds, viewableDepart
               // sending "assignable", preserving its own pre-existing,
               // permission-based eligibility untouched.
               memberEligibilitySource: inline ? "assignable" : "workspaceMembership",
+              ...(canSelectProjectParent && projectParentId ? { parentId: projectParentId } : {}),
             };
         const res = await fetch(url, {
           method: "POST",
@@ -956,6 +977,8 @@ export function ProjectForm({ departments, editableDepartmentIds, viewableDepart
               </p>
             )}
           </div>
+
+          {canSelectProjectParent && <ProjectParentSelect value={projectParentId} onChange={setProjectParentId} />}
 
           {subDepartments.length > 0 && (
             <div className="space-y-2">

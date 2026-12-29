@@ -3,7 +3,8 @@ import { loadWorkingCalendar } from "@/lib/services/working-calendar-service";
 import { NextRequest, NextResponse } from "next/server";
 import { initializeProjectWorkspaces, auditActorFor, WorkspaceRuleError } from "@/lib/services/workspace-assignment-service";
 import { prisma } from "@/lib/prisma";
-import { requireAuth } from "@/lib/permissions";
+import { requireAuth, hasPermission } from "@/lib/permissions";
+import { ProjectParentError, invalidCreationParent, isParentForeignKeyViolation, lockParentForCreationInTx, logProjectParentAssociation, parseCreationParentId } from "@/lib/services/project-parent-service";
 import { buildProjectListWhere, getNavVisibilityFlags, hasEffectiveModulePermission } from "@/lib/services/department-scope-service";
 import { hasProjectReadAccess } from "@/lib/services/pm-visibility-service";
 import { userHasAssignablePermissionForEntity } from "@/lib/services/assignment-eligibility-service";
@@ -122,6 +123,17 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const data = createProjectSchema.merge(facilitiesProjectFieldsSchema).parse(body);
     const { memberEligibilitySource } = createProjectMemberEligibilitySchema.parse(body);
+
+    // Optional Project Parent (read from the raw body — never part of
+    // createProjectSchema, whose .partial() is the PATCH schema). Same rule
+    // as Administration -> Project Parent for manual Projects: the GLOBAL
+    // projectParent.manage permission, on top of project.create above.
+    // Checked before anything is written; a forged parentId without it is
+    // refused outright (403), nothing created.
+    const creationParentId = parseCreationParentId(body);
+    if (creationParentId && !(await hasPermission(session.user.role, "projectParent.manage", session.user.customRoleId))) {
+      return NextResponse.json({ error: "You don't have permission to link this Project to a Project Parent.", code: "forbidden_project_parent", field: "parentId" }, { status: 403 });
+    }
 
     // Multi-Workspace: two independent, REQUIRED concepts —
     //  - "Department Belongs to" (departmentId): the destination; ANY
@@ -319,9 +331,13 @@ export async function POST(req: NextRequest) {
 
     const actor = await auditActorFor(session.user.id);
     const project = await prisma.$transaction(async (tx) => {
+    // Parent association is part of THIS transaction (never a second call):
+    // a missing/deleted Parent aborts the whole creation.
+    if (creationParentId) await lockParentForCreationInTx(tx, creationParentId);
     const created = await tx.project.create({
       data: {
         ...rest,
+        parentId: creationParentId ?? undefined,
         status: statusWrite.status,
         statusDefinitionId: statusWrite.statusDefinitionId,
         actualTotalDays: actualDuration.value,
@@ -381,6 +397,9 @@ export async function POST(req: NextRequest) {
     // Published only after the create has actually committed above — the
     // new project needs to appear in every open, matching Project list.
     publishProjectListInvalidation();
+    if (creationParentId) {
+      logProjectParentAssociation({ source: "project_creation", actorId: session.user.id, projectId: project.id, previousParentId: null, newParentId: creationParentId });
+    }
 
     // Creating a Project in a Department grants the creator nothing there
     // (no membership, no permission). Whether they can open it afterwards is
@@ -397,6 +416,11 @@ export async function POST(req: NextRequest) {
   } catch (error: any) {
     if (error instanceof WorkspaceRuleError) {
       return NextResponse.json({ error: error.message, code: error.code, field: "implementationWorkspaces", details: error.details }, { status: 400 });
+    }
+    const parentError = error instanceof ProjectParentError ? error : isParentForeignKeyViolation(error) ? invalidCreationParent() : null;
+    if (parentError) return NextResponse.json({ error: parentError.message, code: parentError.code, ...parentError.details }, { status: parentError.status });
+    if (error?.message === "Unauthorized" || error?.name === "SessionExpiredError") {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
     const statusRejection = projectStatusTriggerRejection(error);
     if (statusRejection) return statusRejection;

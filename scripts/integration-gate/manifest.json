@@ -664,6 +664,9 @@
     "test-project-parents": {
       "mode": "isolated"
     },
+    "test-project-parent-creation": {
+      "mode": "isolated"
+    },
     "test-project-priority-activity-parity": {
       "mode": "isolated"
     },

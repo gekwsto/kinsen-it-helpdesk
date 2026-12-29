@@ -12,6 +12,7 @@ import { createInAppNotification, dispatchCreatedNotification } from "@/lib/noti
 import { scheduleSetupReminderInTx, cancelSetupReminderInTx } from "@/lib/services/project-request-setup-reminder-service";
 import { APPROVE_PERMISSION_KEY, getEligibleApproverUserIds, hasExplicitProjectRequestGrant } from "@/lib/services/project-request-approver-eligibility-service";
 import { initializeProjectWorkspaces, auditActorFor, WorkspaceRuleError } from "@/lib/services/workspace-assignment-service";
+import { ProjectParentError, isParentForeignKeyViolation, lockParentForCreationInTx, logProjectParentAssociation } from "@/lib/services/project-parent-service";
 
 /** A Workspace rule violation during Project Setup (rolls the Setup transaction back). */
 class SetupWorkspaceError extends Error {}
@@ -815,6 +816,10 @@ export type CreateProjectFromRequestError =
   | { code: "forbidden_workspace"; departmentId: string }
   | { code: "invalid_workspace"; message: string }
   | { code: "invalid_member" }
+  // Optional Project Parent: project.edit is missing in the final
+  // Department / the selected Parent does not exist (any more).
+  | { code: "forbidden_project_parent" }
+  | { code: "invalid_project_parent" }
   | { code: "facilities_fields_not_allowed" }
   | { code: "facilities_quarter_fields_incomplete"; field: "start" | "end" }
   | { code: "facilities_invalid_date_range" };
@@ -874,7 +879,9 @@ export async function createProjectFromApprovedRequest(
   userId: string,
   role: Role,
   customRoleId: string | null | undefined,
-  data: import("@/lib/validations").CreateProjectFromRequestInput & Partial<import("@/lib/validations").FacilitiesProjectFieldsInput>
+  data: import("@/lib/validations").CreateProjectFromRequestInput & Partial<import("@/lib/validations").FacilitiesProjectFieldsInput>,
+  /** Optional Project Parent (null/omitted = none) — linked in the SAME transaction as the Project insert. */
+  options: { parentId?: string | null } = {}
 ): Promise<CreateProjectFromRequestResult> {
   const existing = await prisma.projectRequest.findUnique({
     where: { id: requestId },
@@ -910,6 +917,15 @@ export async function createProjectFromApprovedRequest(
     const belongsTo = await prisma.department.findUnique({ where: { id: destinationDepartmentId }, select: { isActive: true } });
     if (!belongsTo?.isActive) return { ok: false, error: { code: "invalid_department" } };
     if (!(await hasEffectiveEntityPermission(userId, role, customRoleId, destinationDepartmentId, "project.create"))) return { ok: false, error: { code: "forbidden_destination" } };
+  }
+  // Optional Project Parent — the SAME rule as Project Details' "Link to
+  // Parent" (PUT /api/projects/[id]/parent): effective project.edit in the
+  // new Project's FINAL Department (Department scope, global grants and
+  // global custom roles included). projectRequest.approve alone never
+  // grants it. Refused before anything is written.
+  const parentId = options.parentId ?? null;
+  if (parentId && !(await hasEffectiveProjectPermission(userId, role, customRoleId, destinationDepartmentId, "project.edit"))) {
+    return { ok: false, error: { code: "forbidden_project_parent" } };
   }
   const requestedWorkspaces = data.implementationWorkspaces ?? [];
   if (requestedWorkspaces.length === 0) return { ok: false, error: { code: "workspace_required" } };
@@ -1041,9 +1057,14 @@ export async function createProjectFromApprovedRequest(
       return;
     }
 
+    // Parent association is part of THIS transaction (never a second
+    // call): a missing/deleted Parent rolls the whole setup back, leaving
+    // the request APPROVED and unlinked (eligible for a retry).
+    if (parentId) await lockParentForCreationInTx(tx, parentId);
     const project = await tx.project.create({
       data: {
         title: data.title,
+        parentId: parentId ?? undefined,
         description: data.description,
         status: statusWrite.status,
         statusDefinitionId: statusWrite.statusDefinitionId,
@@ -1123,6 +1144,7 @@ export async function createProjectFromApprovedRequest(
   });
   } catch (err: unknown) {
     if (err instanceof SetupWorkspaceError) return { ok: false, error: { code: "invalid_workspace", message: err.message } };
+    if ((err instanceof ProjectParentError && err.code === "invalid_project_parent") || isParentForeignKeyViolation(err)) return { ok: false, error: { code: "invalid_project_parent" } };
     throw err;
   }
 
@@ -1134,6 +1156,9 @@ export async function createProjectFromApprovedRequest(
     return { ok: false, error: { code: "not_found" } };
   }
 
+  if (parentId && !alreadyExisted) {
+    logProjectParentAssociation({ source: "project_creation", actorId: userId, projectId: createdProjectId, previousParentId: null, newParentId: parentId });
+  }
   return { ok: true, projectId: createdProjectId, alreadyExisted };
 }
 

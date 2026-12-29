@@ -18,6 +18,11 @@
  *      refused, Department reassignment still refused;
  *   N  post-create navigation hint (viewerCanView / nextHref) uses the
  *      Project page's own read rule;
+ *   O  Manual Ownership contract (owner-approved 2026-12-22): an omitted
+ *      ownerIds makes the creator the Owner, and Owners get READ-ONLY
+ *      record access — from actual ownership, never from having created the
+ *      Project (a creator who assigns another Owner, or is later removed,
+ *      has none); ownership grants no edit / delete / membership / scope;
  *   I  Implemented by unchanged (active Departments of any Company; an
  *      inactive one still rejected);
  *   P  the /projects/new page: Belongs to = every active Department
@@ -88,9 +93,9 @@ async function main() {
   };
   const member = (userId: string, departmentId: string, customRoleId: string) =>
     membershipFixture.create({ data: { userId, departmentId, role: DepartmentRole.VIEWER, customRoleId, source: MembershipSource.MANUAL, isPrimary: false, isActive: true } });
-  const create = async (u: U, title: string, departmentId: string | undefined, impl: string[]) => {
+  const create = async (u: U, title: string, departmentId: string | undefined, impl: string[], extra: Record<string, unknown> = {}) => {
     as(u);
-    const r = await projectsRoute.POST(req({ title: `${title} ${RUN_ID}`, ...(departmentId !== undefined ? { departmentId } : {}), implementationWorkspaces: impl.map((d) => ({ departmentId: d })) }));
+    const r = await projectsRoute.POST(req({ title: `${title} ${RUN_ID}`, ...(departmentId !== undefined ? { departmentId } : {}), implementationWorkspaces: impl.map((d) => ({ departmentId: d })), ...extra }));
     const body = await r.json().catch(() => ({}));
     if (body?.id) ids.projects.push(body.id);
     return { status: r.status, body };
@@ -162,7 +167,10 @@ async function main() {
     const otherRef = { id: other.body.id, departmentId: B.id, projectRequestId: null };
     check("V6 Project in B implemented by A: readable through Implemented by (existing rule)", await hasProjectReadAccess(creatorA.id, Role.USER, gNone.id, otherRef));
     const cRef = { id: otherCo.body.id, departmentId: C.id, projectRequestId: null };
-    check("V7 Project in C implemented by C: NOT readable by its creator (creating grants nothing)", !(await hasProjectReadAccess(creatorA.id, Role.USER, gNone.id, cRef)));
+    // Manual Ownership: ownerIds omitted -> the creator is the (only) Owner, and Owners have read access.
+    const cOwners = await prisma.project.findUniqueOrThrow({ where: { id: otherCo.body.id }, select: { ownerId: true, owners: { select: { id: true } } } });
+    check("V7 Project in C implemented by C (ownerIds omitted): the creator is its only Owner", cOwners.ownerId === creatorA.id && cOwners.owners.map((o) => o.id).join() === creatorA.id);
+    check("V7b …readable by the creator only through that ownership (no Department / Implemented by rule reaches C)", (await hasProjectReadAccess(creatorA.id, Role.USER, gNone.id, cRef)) && !(await hasEffectiveEntityPermission(creatorA.id, Role.USER, gNone.id, C.id, "project.view")));
     as(creatorA);
     const patchC = await projectRoute.PATCH(req({ title: `renamed ${RUN_ID}` }, "PATCH"), ctx(otherCo.body.id));
     check("V8 creator cannot edit the Project created in C (403)", patchC.status === 403, String(patchC.status));
@@ -174,8 +182,37 @@ async function main() {
     check("V10b …still belongs to A", (await prisma.project.findUnique({ where: { id: own.body.id }, select: { departmentId: true } }))?.departmentId === A.id);
 
     console.log("\nN — post-create navigation...\n");
-    check("N1 not readable -> viewerCanView false, nextHref = /projects (creator can open the Project list)", otherCo.body.viewerCanView === false && otherCo.body.nextHref === "/projects", JSON.stringify({ v: otherCo.body.viewerCanView, n: otherCo.body.nextHref }));
-    check("N2 global creator without project.view -> nextHref = /dashboard", glob.body.viewerCanView === false && glob.body.nextHref === "/dashboard", JSON.stringify({ v: glob.body.viewerCanView, n: glob.body.nextHref }));
+    check("N1 creator = default Owner of the Project in C -> viewerCanView true, navigates to it", otherCo.body.viewerCanView === true && otherCo.body.nextHref === `/projects/${otherCo.body.id}`, JSON.stringify({ v: otherCo.body.viewerCanView, n: otherCo.body.nextHref }));
+    check("N2 global creator without project.view, default Owner -> navigates to the Project", glob.body.viewerCanView === true && glob.body.nextHref === `/projects/${glob.body.id}`, JSON.stringify({ v: glob.body.viewerCanView, n: glob.body.nextHref }));
+
+    console.log("\nO — read access comes from actual ownership, and nothing more...\n");
+    const handedOff = await create(creatorA, "handed off", C.id, [C.id], { ownerIds: [nobody.id] });
+    const hoRef = { id: handedOff.body.id, departmentId: C.id, projectRequestId: null };
+    check("O1 creator assigns another Owner -> 201, Owners = [that user] only", handedOff.status === 201 && (await prisma.project.findUniqueOrThrow({ where: { id: handedOff.body.id }, select: { owners: { select: { id: true } } } })).owners.map((o) => o.id).join() === nobody.id, JSON.stringify(handedOff.body).slice(0, 160));
+    check("O2 …the creator (no independent access to C) can NOT read it: creating grants nothing", !(await hasProjectReadAccess(creatorA.id, Role.USER, gNone.id, hoRef)));
+    check("O3 …so viewerCanView false, nextHref = /projects (the creator can open the Project list)", handedOff.body.viewerCanView === false && handedOff.body.nextHref === "/projects", JSON.stringify({ v: handedOff.body.viewerCanView, n: handedOff.body.nextHref }));
+    // globalCreator already owns the N2 Project, and Owners may open the Project lists (Manual Ownership) -> /projects.
+    const globHanded = await create(globalCreator, "global handed off", C.id, [B.id], { ownerIds: [nobody.id] });
+    check("O4 global creator (owns another Project) assigning another Owner -> not readable, nextHref = /projects (Owners may open the lists)", globHanded.status === 201 && globHanded.body.viewerCanView === false && globHanded.body.nextHref === "/projects", JSON.stringify({ v: globHanded.body.viewerCanView, n: globHanded.body.nextHref }));
+    const freshGlobal = await mkUser("globalcreator2", gCreateOnly.id);
+    const freshHanded = await create(freshGlobal, "fresh global handed off", C.id, [B.id], { ownerIds: [nobody.id] });
+    check("O4b global creator without project.view who owns nothing, assigning another Owner -> not readable, nextHref = /dashboard", freshHanded.status === 201 && freshHanded.body.viewerCanView === false && freshHanded.body.nextHref === "/dashboard", JSON.stringify({ v: freshHanded.body.viewerCanView, n: freshHanded.body.nextHref }));
+    check("O5 the assigned Owner (no permissions, no membership at all) CAN read it through ownership", await hasProjectReadAccess(nobody.id, Role.USER, gNone.id, hoRef));
+    as(nobody);
+    const ownerPatch = await projectRoute.PATCH(req({ title: `owner rename ${RUN_ID}` }, "PATCH"), ctx(handedOff.body.id));
+    const ownerOwners = await projectRoute.PATCH(req({ ownerIds: [nobody.id, creatorA.id] }, "PATCH"), ctx(handedOff.body.id));
+    const ownerMove = await projectRoute.PATCH(req({ departmentId: A.id }, "PATCH"), ctx(handedOff.body.id));
+    const ownerDel = await projectRoute.DELETE(new NextRequest("http://localhost/x", { method: "DELETE" }), ctx(handedOff.body.id));
+    const hoAfter = await prisma.project.findUnique({ where: { id: handedOff.body.id }, select: { title: true, departmentId: true, owners: { select: { id: true } } } });
+    check("O6 ownership grants no edit / Owner change / Department move / delete (all 403, Project unchanged)", [ownerPatch.status, ownerOwners.status, ownerMove.status].every((st) => st === 403) && (ownerDel.status === 403 || ownerDel.status === 404) && hoAfter?.title === `handed off ${RUN_ID}` && hoAfter?.departmentId === C.id && hoAfter?.owners.map((o) => o.id).join() === nobody.id, JSON.stringify([ownerPatch.status, ownerOwners.status, ownerMove.status, ownerDel.status]));
+    check("O7 ownership creates no Department membership", (await prisma.departmentMembership.count({ where: { userId: nobody.id } })) === 0);
+    let ownerPermLeak = false;
+    for (const key of ["project.view", "project.create", "project.edit", "project.delete"]) if (await hasEffectiveEntityPermission(nobody.id, Role.USER, gNone.id, C.id, key)) ownerPermLeak = true;
+    check("O8 ownership grants no Department permission in C (view / create / edit / delete) and no Department Project list", !ownerPermLeak && "denied" in ((await buildProjectListWhere(nobody.id, Role.USER, C.id)) as any));
+    check("O9 ownership grants no extra Project scope: the Owner cannot read another C Project it does not own", !(await hasProjectReadAccess(nobody.id, Role.USER, gNone.id, cRef)));
+    // Removing the creator from the Owners removes the access it gave (fixture-only Project).
+    await prisma.project.update({ where: { id: otherCo.body.id }, data: { ownerId: nobody.id, owners: { set: [{ id: nobody.id }] } } });
+    check("O10 creator removed as Owner of the C Project -> read access gone (it came from ownership, not creation)", !(await hasProjectReadAccess(creatorA.id, Role.USER, gNone.id, cRef)) && (await hasProjectReadAccess(nobody.id, Role.USER, gNone.id, cRef)));
 
     console.log("\nI — Implemented by unchanged...\n");
     const crossImpl = await create(creatorA, "cross impl", A.id, [B.id, C.id]);

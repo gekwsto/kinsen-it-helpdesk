@@ -208,19 +208,62 @@ export async function setProjectParent(input: SetProjectParentInput): Promise<Se
     });
 
   if (result.changed) {
-    console.info(
-      JSON.stringify({
-        event: "project_parent_association_changed",
-        source: input.source,
-        actorId: input.actorId,
-        projectId: input.projectId,
-        previousParentId: result.previousParentId,
-        newParentId: result.parent?.id ?? null,
-        at: new Date().toISOString(),
-      })
-    );
+    logProjectParentAssociation({ source: input.source, actorId: input.actorId, projectId: input.projectId, previousParentId: result.previousParentId, newParentId: result.parent?.id ?? null });
   }
   return result;
+}
+
+/** The one association audit line (emitted only AFTER the change has committed). */
+export function logProjectParentAssociation(e: {
+  source: SetProjectParentInput["source"] | "project_creation";
+  actorId: string;
+  projectId: string;
+  previousParentId: string | null;
+  newParentId: string | null;
+}) {
+  console.info(JSON.stringify({ event: "project_parent_association_changed", ...e, at: new Date().toISOString() }));
+}
+
+// ─── Association at Project creation (New Project / Complete Project Setup) ───
+// Authorization is decided by the caller (POST /api/projects:
+// projectParent.manage; request-origin setup: project.edit in the new
+// Project's final Department). These helpers only make the association part
+// of the SAME transaction that creates the Project.
+
+export const invalidCreationParent = () =>
+  new ProjectParentError("invalid_project_parent", 400, "The selected Project Parent no longer exists. Choose another Parent or none.", { field: "parentId" });
+
+/**
+ * Inside the creation transaction, BEFORE the Project insert: confirms the
+ * Parent exists and holds a KEY SHARE lock on it until commit, so a
+ * concurrent deleteProjectParent (FOR UPDATE + linked count) either commits
+ * first — and this throws — or waits and then sees the new link and refuses.
+ */
+export async function lockParentForCreationInTx(tx: Prisma.TransactionClient, parentId: string): Promise<{ id: string; name: string }> {
+  const rows = await tx.$queryRaw<{ id: string; name: string }[]>`SELECT "id", "name" FROM "ProjectParent" WHERE "id" = ${parentId} FOR KEY SHARE`;
+  if (rows.length === 0) throw invalidCreationParent();
+  return rows[0];
+}
+
+/** A Project.parentId foreign-key violation (Parent deleted mid-flight) — any other FK error is not ours. */
+export function isParentForeignKeyViolation(e: unknown): boolean {
+  if (!(e instanceof Prisma.PrismaClientKnownRequestError) || e.code !== "P2003") return false;
+  return /parent/i.test(String((e.meta as { field_name?: unknown } | undefined)?.field_name ?? e.message));
+}
+
+/**
+ * Reads the optional creation-time `parentId` from a raw request body.
+ * Omitted / null / "" = no Parent. Deliberately NOT part of
+ * createProjectSchema: updateProjectSchema is its .partial(), and PATCH
+ * /api/projects/[id] must never accept parentId (association changes go
+ * through setProjectParent only).
+ */
+export function parseCreationParentId(body: unknown): string | null {
+  const b = (body ?? {}) as Record<string, unknown>;
+  const v = b.parentId;
+  if (v === undefined || v === null || v === "") return null;
+  if (typeof v !== "string" || !v.trim()) throw new ProjectParentError("invalid_request", 400, "parentId must be a string or null.", { field: "parentId" });
+  return v.trim();
 }
 
 /** Reads the association fields of a mutation body; expectedCurrentParentId must be present (null allowed). */

@@ -3,7 +3,8 @@ import { listActiveDepartmentPickerOptions } from "@/lib/services/department-ser
 import { TEAM_CONCERNED_DEPARTMENTS_SELECT, teamConcernedDepartmentLabel } from "@/lib/project-request-team-concerned";
 import { prisma } from "@/lib/prisma";
 import { redirect } from "next/navigation";
-import { getAccessibleDepartmentSummaries, getNavVisibilityFlags, hasEffectiveEntityPermission } from "@/lib/services/department-scope-service";
+import { getAccessibleDepartmentSummaries, getNavVisibilityFlags, hasEffectiveEntityPermission, hasEffectiveProjectPermission } from "@/lib/services/department-scope-service";
+import { hasPermission } from "@/lib/permissions";
 import { getModuleWorkspace } from "@/lib/services/workspace-service";
 import { getFacilitiesServicesDepartmentId } from "@/lib/services/project-facilities-service";
 import { Button } from "@/components/ui/button";
@@ -94,6 +95,17 @@ export default async function NewProjectPage({
     const activeIds = new Set(implementationOptions.map((d) => d.id));
     const initialImplementedBy = request.teamConcernedDepartments.filter((d) => activeIds.has(d.id)).map((d) => d.id);
     const teamConcernedNotSelectable = request.teamConcernedDepartments.filter((d) => !activeIds.has(d.id)).map(teamConcernedDepartmentLabel);
+    // Optional Project Parent: the "Department Belongs to" options where the
+    // user holds effective project.edit — the same rule
+    // createProjectFromApprovedRequest enforces for parentId (and Project
+    // Details' "Link to Parent"). projectRequest.approve alone never grants it.
+    const projectParentDepartmentIds = (
+      await Promise.all(
+        belongsToOptions.map(async (d) =>
+          (await hasEffectiveProjectPermission(session.user.id, session.user.role, session.user.customRoleId, d.id, "project.edit")) ? d.id : null
+        )
+      )
+    ).filter((id): id is string => id !== null);
 
     return (
       // No max-width cap (previously max-w-2xl, then max-w-4xl) — a fixed
@@ -135,6 +147,7 @@ export default async function NewProjectPage({
           facilitiesServicesDepartmentId={facilitiesServicesDepartmentId}
           initialImplementedBy={initialImplementedBy}
           teamConcernedNotSelectable={teamConcernedNotSelectable}
+          projectParentDepartmentIds={projectParentDepartmentIds}
         />
       </div>
     );
@@ -193,6 +206,11 @@ export default async function NewProjectPage({
   // hasEffectiveEntityPermission(project.edit) can be true for this
   // scope-covered key; each is still confirmed by that exact resolver
   // (the one the attachments upload route enforces).
+  // Optional Project Parent on a manual Project: the same GLOBAL
+  // projectParent.manage permission as Administration -> Project Parent
+  // (re-checked by POST /api/projects).
+  const canAssociateProjectParent = await hasPermission(session.user.role, "projectParent.manage", session.user.customRoleId);
+
   const editCandidateIds = Array.from(new Set([...departments.map((d) => d.id), ...projectEditDepartments.map((d) => d.id)]));
   const editableDepartmentIds = (
     await Promise.all(
@@ -248,6 +266,7 @@ export default async function NewProjectPage({
         viewableDepartmentIds={projectViewDepartments.map((d) => d.id)}
         defaultDepartmentId={defaultDepartmentId}
         facilitiesServicesDepartmentId={facilitiesServicesDepartmentId}
+        projectParentDepartmentIds={canAssociateProjectParent ? "any" : undefined}
       />
     </div>
   );

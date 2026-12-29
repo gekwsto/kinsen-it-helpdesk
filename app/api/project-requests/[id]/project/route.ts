@@ -4,6 +4,7 @@ import { createProjectFromRequestSchema, facilitiesProjectFieldsSchema } from "@
 import { apiError, zodErrorResponse, unauthorizedResponse, forbiddenResponse, internalErrorResponse } from "@/lib/api-errors";
 import { createProjectFromApprovedRequest } from "@/lib/services/project-request-service";
 import { publishProjectListInvalidation } from "@/lib/realtime/project-list-invalidation";
+import { ProjectParentError, parseCreationParentId } from "@/lib/services/project-parent-service";
 
 // POST — turns an APPROVED Project Request into a real Project. A
 // deliberately SEPARATE mutation from POST .../approval and from the
@@ -26,7 +27,17 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     const parsed = createProjectFromRequestSchema.and(facilitiesProjectFieldsSchema).safeParse(body);
     if (!parsed.success) return zodErrorResponse(parsed.error);
 
-    const result = await createProjectFromApprovedRequest(id, session.user.id, session.user.role, session.user.customRoleId, parsed.data);
+    // Optional Project Parent — read from the raw body (not part of the
+    // shared Project schema); authorized and linked atomically by the service.
+    let parentId: string | null;
+    try {
+      parentId = parseCreationParentId(body);
+    } catch (e) {
+      if (e instanceof ProjectParentError) return NextResponse.json(apiError(e.code, e.message, { field: "parentId" }), { status: e.status });
+      throw e;
+    }
+
+    const result = await createProjectFromApprovedRequest(id, session.user.id, session.user.role, session.user.customRoleId, parsed.data, { parentId });
     if (!result.ok) {
       switch (result.error.code) {
         case "not_found":
@@ -100,6 +111,10 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
             apiError("invalid_member", "One or more selected members cannot be assigned to projects in this department.", { field: "memberIds" }),
             { status: 400 }
           );
+        case "forbidden_project_parent":
+          return NextResponse.json(apiError("forbidden_project_parent", "You don't have permission to link a Project Parent for the selected Department.", { field: "parentId" }), { status: 403 });
+        case "invalid_project_parent":
+          return NextResponse.json(apiError("invalid_project_parent", "The selected Project Parent no longer exists. Choose another Parent or none.", { field: "parentId" }), { status: 400 });
         case "facilities_fields_not_allowed":
           return NextResponse.json(
             apiError("facilities_fields_not_allowed", "Facilities-specific fields can only be set for a Project in the Facilities Services department."),
